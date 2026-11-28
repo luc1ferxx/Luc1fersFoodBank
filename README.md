@@ -1,5 +1,7 @@
 # Luc1fer's Food Bank
 
+English | [简体中文](README.zh-CN.md)
+
 <p align="center">
   <strong>A production-shaped food ordering platform built around the hardest part of ordering software: making checkout correct.</strong>
 </p>
