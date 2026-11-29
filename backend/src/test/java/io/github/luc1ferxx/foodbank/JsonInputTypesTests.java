@@ -1,11 +1,14 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.aftersales.OpenAfterSalesBody;
 import io.github.luc1ferxx.foodbank.cache.CacheInvalidationMessage;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.MerchantEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
+import io.github.luc1ferxx.foodbank.model.AddToCartBody;
+import io.github.luc1ferxx.foodbank.model.SetMenuItemStockBody;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.config.BeanDefinition;
@@ -73,6 +76,51 @@ class JsonInputTypesTests {
                     );
                     Assertions.assertTrue(mapper.readValue("{\"on_duty\":true}", PrimitiveBody.class).onDuty());
                     Assertions.assertNull(mapper.readValue("{\"name\":\"rider\"}", BoxedBody.class).onDuty());
+                });
+    }
+
+
+    /**
+     * Jackson's ACCEPT_FLOAT_AS_INT (on by default) would cut 5.5 to 5, and -0.5 to 0, before Bean Validation sees the
+     * value; application.yml turns it off, so a fraction (5.0 too) for a whole-number component fails to bind (400).
+     */
+    @Test
+    void springBootMapper_shouldRejectAFractionForAWholeNumberComponent() {
+        new ApplicationContextRunner()
+                .withInitializer(new ConfigDataApplicationContextInitializer())
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .run(context -> {
+                    JsonMapper mapper = context.getBean(JsonMapper.class);
+
+                    for (String remaining : List.of("5.5", "-0.5", "5.0")) {
+                        Assertions.assertThrows(
+                                MismatchedInputException.class,
+                                () -> mapper.readValue("{\"remaining\":" + remaining + "}", SetMenuItemStockBody.class),
+                                remaining
+                        );
+                    }
+                    Assertions.assertThrows(
+                            MismatchedInputException.class,
+                            () -> mapper.readValue("{\"menu_id\":3.7}", AddToCartBody.class)
+                    );
+                    String afterSalesBody = """
+                            {"scope": "ITEMS", "lines": [{"order_item_id": 7, "quantity": %s}],
+                             "reason_code": "MISSING_ITEM", "description": "One burger short"}
+                            """;
+                    Assertions.assertThrows(
+                            MismatchedInputException.class,
+                            () -> mapper.readValue(afterSalesBody.formatted("1.5"), OpenAfterSalesBody.class)
+                    );
+
+                    Assertions.assertEquals(
+                            5,
+                            mapper.readValue("{\"remaining\":5}", SetMenuItemStockBody.class).remaining()
+                    );
+                    Assertions.assertEquals(
+                            1,
+                            mapper.readValue(afterSalesBody.formatted("1"), OpenAfterSalesBody.class)
+                                    .lines().get(0).quantity()
+                    );
                 });
     }
 

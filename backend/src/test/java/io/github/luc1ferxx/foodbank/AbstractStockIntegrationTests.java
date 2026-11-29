@@ -495,9 +495,10 @@ abstract class AbstractStockIntegrationTests {
 
 
     /**
-     * A PUT needs a limit from 0 to 1,000,000 (a missing or misspelled one never removes the limit), an unknown item is
-     * the service's 404, and only admins pass the security rule: 401 signed out and 403 for a customer, on every
-     * method. None of them changes the limit or writes an audit entry.
+     * A PUT needs a whole number from 0 to 1,000,000 (a missing or misspelled one never removes the limit, and a
+     * fraction is refused, not cut to its whole part), an unknown item is the service's 404, and only admins pass the
+     * security rule: 401 signed out and 403 for a customer, on every method. None of them changes the limit or writes
+     * an audit entry.
      */
     @Test
     void theStockEndpoints_shouldRefuseBadLimitsUnknownItemsAndAnyoneButAnAdmin() throws Exception {
@@ -505,7 +506,14 @@ abstract class AbstractStockIntegrationTests {
         Customer kate = customer("stock-not-admin-");
         long burger = menuItem(restaurant(), "Burger", 3);
 
-        for (String body : List.of("{}", "{\"remaining\": -1}", "{\"remaining\": 1000001}", "{\"remainig\": 5}")) {
+        for (String body : List.of(
+                "{}",
+                "{\"remaining\": -1}",
+                "{\"remaining\": 1000001}",
+                "{\"remainig\": 5}",
+                "{\"remaining\": 2.5}",
+                "{\"remaining\": -0.5}"
+        )) {
             putStock(admin, burger, body).andExpect(status().isBadRequest());
         }
         for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.PUT, HttpMethod.DELETE)) {

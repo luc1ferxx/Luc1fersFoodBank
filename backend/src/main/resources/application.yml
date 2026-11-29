@@ -30,6 +30,9 @@ spring:
   jackson:
     default-property-inclusion: non_null
     property-naming-strategy: SNAKE_CASE
+    deserialization:
+      # 5.5 for an Integer or Long is a 400: by default Jackson cuts it to 5 before Bean Validation sees it.
+      accept-float-as-int: false
     mapper:
       # Jackson 3 sorts properties alphabetically by default (record components keep their order either way, and
       # every DTO here is a record); declaration order keeps the JSON of any other type as Jackson 2 wrote it.
