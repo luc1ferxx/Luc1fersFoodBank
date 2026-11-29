@@ -30,6 +30,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.ResultMatcher;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -61,6 +63,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureTracing
 @ActiveProfiles("h2")
 class ApiContractIntegrationTests {
+
+    private static final String CARD = """
+            {"cardholder_name": "Money User", "card_number": "4242424242424242", "expiry": "12/30", "cvv": "123"}
+            """;
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
@@ -183,6 +189,48 @@ class ApiContractIntegrationTests {
     }
 
 
+    /**
+     * An empty body, a parameter of the wrong type and a missing header get 400 with a fixed message, not the
+     * framework's: that names the controller method's Java signature for the missing body, quotes the value for the
+     * type mismatch and names the parameter's Java type for the missing header.
+     */
+    @Test
+    void malformedRequests_shouldAnswer400WithAFixedMessage() throws Exception {
+        String email = "malformed-" + System.nanoTime() + "@example.com";
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email": "%s", "password": "demo123", "first_name": "Malformed", "last_name": "User"}
+                                """.formatted(email)))
+                .andExpect(status().isCreated());
+        MockHttpSession session = (MockHttpSession) mockMvc.perform(post("/login")
+                        .param("username", email)
+                        .param("password", "demo123"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getRequest()
+                .getSession(false);
+        mockMvc.perform(post("/orders/{orderId}/cancel", 1).session(session))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Missing request header 'Idempotency-Key'"))
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Malformed or missing request body"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.path").value("/signup"));
+
+        mockMvc.perform(get("/restaurant/{restaurantId}/menu", "abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Invalid value for parameter 'restaurantId'"))
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+
     @Test
     void addToCart_whenCartHoldsAnotherRestaurant_shouldReturnConflictWithCartRestaurantCode() throws Exception {
         String email = "cart-contract-" + System.nanoTime() + "@example.com";
@@ -298,9 +346,11 @@ class ApiContractIntegrationTests {
                 .andExpect(jsonPath("$.currency").value("USD"))
                 .andExpect(jsonPath("$.order_items[0].price").value(4.89))
                 .andExpect(jsonPath("$.order_items[0].currency").value("USD"));
-        mockMvc.perform(post("/cart/checkout")
+        mockMvc.perform(post("/payments/checkout")
                         .session(session)
-                        .header("Idempotency-Key", "money-contract-" + System.nanoTime()))
+                        .header("Idempotency-Key", "money-contract-" + System.nanoTime())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(CARD))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total_price").value(9.78))
                 .andExpect(jsonPath("$.currency").value("USD"))
@@ -315,6 +365,45 @@ class ApiContractIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total_price").value(0))
                 .andExpect(jsonPath("$.currency").value("USD"));
+    }
+
+
+    /**
+     * Both checkouts take an Idempotency-Key of up to 255 characters, like the order and after-sales commands, and
+     * answer a longer one with their 400: on PostgreSQL a key of a few thousand characters can be too large for the
+     * unique index of idempotency_requests, a 500. The refusal writes nothing, so the same carts then check out.
+     */
+    @Test
+    void checkouts_shouldRefuseAnIdempotencyKeyOver255Characters() throws Exception {
+        MockHttpSession customer = signUpAndLogIn("long-key-");
+        MockHttpSession admin = logIn("demo@example.com", "demo123");
+        cartService.clearCart(jdbcTemplate.queryForObject(
+                "SELECT id FROM customers WHERE email = 'demo@example.com'", Long.class));
+        for (MockHttpSession session : List.of(customer, admin)) {
+            mockMvc.perform(post("/cart")
+                            .session(session)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"menu_id\": 1}"))
+                    .andExpect(status().isOk());
+        }
+        String tooLong = "k".repeat(256);
+        ResultMatcher[] refused = {
+                status().isBadRequest(),
+                jsonPath("$.code").value("BAD_REQUEST"),
+                jsonPath("$.message").value("Idempotency-Key header must be 255 characters or fewer")
+        };
+
+        mockMvc.perform(paidCheckout(customer, tooLong)).andExpectAll(refused);
+        mockMvc.perform(unpaidCheckout(admin, tooLong)).andExpectAll(refused);
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM idempotency_requests WHERE idempotency_key = ?", Integer.class, tooLong));
+        mockMvc.perform(paidCheckout(customer, "k".repeat(255)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"));
+        mockMvc.perform(unpaidCheckout(admin, "k".repeat(255)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PLACED"));
     }
 
 
@@ -537,6 +626,22 @@ class ApiContractIntegrationTests {
             }
         }
         throw new AssertionError("No element with " + field + " " + value + " in " + array);
+    }
+
+
+    private static MockHttpServletRequestBuilder paidCheckout(MockHttpSession session, String idempotencyKey) {
+        return post("/payments/checkout")
+                .session(session)
+                .header("Idempotency-Key", idempotencyKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(CARD);
+    }
+
+
+    private static MockHttpServletRequestBuilder unpaidCheckout(MockHttpSession admin, String idempotencyKey) {
+        return post("/cart/checkout")
+                .session(admin)
+                .header("Idempotency-Key", idempotencyKey);
     }
 
 

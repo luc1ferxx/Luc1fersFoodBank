@@ -10,6 +10,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
@@ -64,16 +68,78 @@ public class ApiExceptionHandler {
     }
 
 
-    @ExceptionHandler({
-            BadRequestException.class,
-            MissingRequestHeaderException.class,
-            MissingServletRequestParameterException.class,
-            MethodArgumentTypeMismatchException.class,
-            HttpMessageNotReadableException.class
-    })
-    public ResponseEntity<ApiErrorResponse> handleBadRequest(Exception ex, HttpServletRequest request) {
-        String code = ex instanceof BadRequestException badRequest ? badRequest.getCode() : BadRequestException.DEFAULT_CODE;
-        return build(code, safeMessage(ex, "Bad request"), HttpStatus.BAD_REQUEST, request);
+    @ExceptionHandler(BadRequestException.class)
+    public ResponseEntity<ApiErrorResponse> handleBadRequest(BadRequestException ex, HttpServletRequest request) {
+        return build(ex.getCode(), safeMessage(ex, "Bad request"), HttpStatus.BAD_REQUEST, request);
+    }
+
+
+    /**
+     * Names only the header: the framework's message also names the Java type of the controller's parameter.
+     */
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingHeader(
+            MissingRequestHeaderException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Missing request header '" + ex.getHeaderName() + "'",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
+    }
+
+
+    /**
+     * Names only the parameter, as for a missing header.
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingParameter(
+            MissingServletRequestParameterException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Missing request parameter '" + ex.getParameterName() + "'",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
+    }
+
+
+    /**
+     * A fixed message: the framework's names the controller method's full Java signature for a missing body, and
+     * Jackson's quotes the input and the Java types for a malformed one.
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiErrorResponse> handleUnreadableBody(
+            HttpMessageNotReadableException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Malformed or missing request body",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
+    }
+
+
+    /**
+     * Names only the parameter: the framework's message quotes the rejected value and the Java types.
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiErrorResponse> handleTypeMismatch(
+            MethodArgumentTypeMismatchException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Invalid value for parameter '" + ex.getName() + "'",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
     }
 
 
@@ -128,6 +194,32 @@ public class ApiExceptionHandler {
                 HttpStatus.SERVICE_UNAVAILABLE,
                 request
         );
+    }
+
+
+    /**
+     * A statement waited longer than lock_timeout for a lock (CannotAcquireLockException, see JdbcConfig), lost a
+     * deadlock, or ran past statement_timeout (QueryTimeoutException, also a Redis command timeout). The transaction
+     * rolled back, so the client can retry, with the same Idempotency-Key. One WARN line, since no metric tells these
+     * 503s from the pool's (Hikari counts those), with the route template, never the raw URI (log injection).
+     */
+    @ExceptionHandler({PessimisticLockingFailureException.class, QueryTimeoutException.class})
+    public ResponseEntity<ApiErrorResponse> handleDatabaseBusy(DataAccessException ex, HttpServletRequest request) {
+        Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        LOGGER.warn(
+                "Database busy, answered 503: {} {}: {}",
+                request.getMethod(),
+                route != null ? route : "?",
+                ex.toString()
+        );
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "1")
+                .body(errorResponseFactory.create(
+                        "SERVICE_UNAVAILABLE",
+                        "Service temporarily unavailable, please retry",
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        request
+                ));
     }
 
 

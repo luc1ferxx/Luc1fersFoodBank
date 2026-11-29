@@ -9,7 +9,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | Dashboards and alert rules | `deploy/observability/grafana/dashboards/`, `deploy/observability/prometheus/alerts.yml` |
 | Kubernetes | `deploy/k8s/` (kustomize base + `staging` and `prod` overlays) |
 | Read replicas (read/write splitting) | `backend/src/main/java/io/github/luc1ferxx/foodbank/datasource/`, section 11 |
-| Image | `Dockerfile` |
+| Image, heap dumps, runbook for out of memory, high CPU and deadlocks | `Dockerfile`, section 3 |
 | Time zone (the server runs in UTC) | `OnlineOrderApplication.main`, section 3 |
 | CI and CD | `.github/workflows/`, `.trivyignore` |
 | Event contracts, per-aggregate order | section 8 |
@@ -18,6 +18,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | After-sales refunds (runbook, V12 rollout, poller) | `backend/src/main/java/io/github/luc1ferxx/foodbank/aftersales/`, section 12 |
 | Push signals (SSE stream, Redis channel, ingress) | `backend/src/main/java/io/github/luc1ferxx/foodbank/push/`, section 13 |
 | Menu item stock (V15 rollout) | `backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java`, section 14 |
+| Login lookups (V16 rollout) | `backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`, section 15 |
 
 ## 1. Telemetry in the application
 
@@ -82,6 +83,22 @@ one DEBUG line from `ApiExceptionHandler` ("Client went away while the response 
 "Ignoring exception, response committed already"; the
 request still counts in `http_server_requests`, with the status the response already carried and `exception="none"`
 (the observation filter tags only an exception that escaped the dispatcher or was sent through `sendError`).
+
+A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
+read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
+`503 SERVICE_UNAVAILABLE` with `Retry-After: 1` (its transaction rolled back) and
+logs one WARN line from `ApiExceptionHandler` ("Database busy, answered 503: POST /payments/checkout:
+org.springframework.dao.CannotAcquireLockException: ...", with the matched route template), which tells it from the
+503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). A login's account lookup and its update of the
+account (`last_login_at`, or the failed attempts) run in the security filter chain (`AppConfig`), which
+`ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."). A right password records
+its login inside the authentication, before Spring Security saves the signed-in session, so a busy database fails
+that login as a whole: right and wrong passwords then get the same `503`, no session and no failed attempt, and the
+answer says nothing about the password (pods of the previous release still tell them apart, section 15). A lookup
+that times out also logs Spring Security's own ERROR line with its stack trace ("An internal error occurred while
+trying to authenticate the user."); keep that logger as it is, since it reports real faults too. A Kafka listener
+whose transaction fails that way retries the record as a transient failure for up to
+`KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port
 
@@ -268,8 +285,8 @@ Rate limiter failing open (`OnlineOrderRateLimiterFailingOpen`, docs/correctness
 - Check Redis: `redis-cli PING`; `INFO memory` (`used_memory` against `maxmemory`; with `maxmemory-policy noeviction`
   a full Redis refuses the script's `HSET`); `redis-cli --latency` and `LATENCY LATEST`; `INFO clients` against
   `maxclients`; and that the application's Redis user may run `EVALSHA` and `EVAL` (`ACL GETUSER <user>`). Redis also
-  holds the sessions and the catalog's L2 cache, so a full outage shows in the readiness probe and the 5xx rate too; a
-  failure that only the script hits shows only here.
+  holds the sessions and the catalog's L2 cache, so a full outage shows in `/actuator/health` (`DOWN`) and the 5xx
+  rate too (the readiness probe leaves Redis out, section 4); a failure that only the script hits shows only here.
 - It resolves about 8.5 minutes after the last failure. Nothing needs replaying: the requests let through ran normally.
   Buckets refuse again from the first successful check (a bucket whose key is gone starts full). Do not silence the
   alert with `SECURITY_RATE_LIMIT_ENABLED=false`: that removes the limits for good and hides the next failure.
@@ -280,8 +297,9 @@ The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm 
 `npm run build`), the jar in `gradle:9.9.1-jdk17-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
 `eclipse-temurin:17.0.21_9-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0
--XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to
-change them). Ports: 8080 application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
+-XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps
+-XX:HeapDumpGzipLevel=1 -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to change them). Ports: 8080
+application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
 
 `backend/Dockerfile` packages a jar built beforehand (`cd backend && ./gradlew bootJar`, then `docker build backend`)
 on the same pinned Java 17 runtime, layered and non-root. Use `docker build --platform linux/amd64 backend` to build
@@ -291,8 +309,8 @@ for another architecture.
 1792 MB of memory, or a single CPU, it takes Serial, otherwise G1. The base and staging pods (1Gi) would have run
 Serial and the production pods (2Gi) G1, so the image names G1. The heap is 75% of the limit (768 MiB at 1Gi) and
 starts at 50%. GC events go to `/tmp/gc.log` (rotated, 5 files of 8 MB), not to stdout, which stays the
-application's JSON log: `kubectl exec <pod> -- tail -f /tmp/gc.log`. `/tmp` is the pod's 256Mi `emptyDir`, too small
-for a heap dump, so an `OutOfMemoryError` only ends the process (`ExitOnOutOfMemoryError`) and the pod restarts.
+application's JSON log: `kubectl exec <pod> -- tail -f /tmp/gc.log`. An `OutOfMemoryError` writes a heap dump to
+`/dumps` before it ends the process (`ExitOnOutOfMemoryError`); the runbook below says what to do with it.
 
 Measured on 2026-11-26 in a container with the base pod's limits (1Gi, 2 CPUs, read-only root, a 256 MB `/tmp`)
 against fresh PostgreSQL, Redis and Kafka containers, with `load-tests/order-flow.js` for 90 s, rate limiting off
@@ -316,6 +334,56 @@ What it shows:
 - A pod with two CPUs serves about 120 req/s of this flow. At 100 VUs both CPUs are saturated: p95 passes one
   second, and Redis commands begin to exceed their 500 ms timeout, which fails 0.2-0.6% of the requests. Scale out
   on CPU before that (the HPA does), not on memory.
+
+**Runbook: out of memory, high CPU, a deadlock.**
+
+- Out of memory: the JVM writes its heap, gzip-compressed, to `/dumps/java_pid1.hprof.gz` (it is PID 1 in the
+  container), then exits with code 3, and the kubelet restarts the container in the same pod. `/dumps` is the pod's
+  1Gi `emptyDir`, so the dump outlives that restart, though not the pod: a deleted, evicted or rescheduled pod takes it
+  along. `kubectl logs <pod> --previous` shows "Dumping heap to /dumps/java_pid1.hprof.gz ..." and "Heap dump file
+  created". Copy the dump and remove it, since the JVM writes no other while it exists ("Unable to create
+  /dumps/java_pid1.hprof.gz: File exists"), then unpack it and open the `.hprof` in Eclipse MAT (Leak Suspects, the
+  dominator tree). The GC log of the run that ran out is the newest rotated `/tmp/gc.log.<n>`.
+
+  A dump holds whatever the JVM had in memory: the values of `onlineorder-secrets` (the database, Redis and Kafka
+  credentials), session ids, and the passwords of logins and the card numbers and CVVs of payment checkouts in
+  flight. Treat it like that Secret. Only operators who may read the Secret should have `pods/exec` (which
+  `kubectl cp` uses too) and `pods/ephemeralcontainers` (`kubectl debug`, below) in the namespace. Copy and analyse a
+  dump only on a restricted machine, delete every copy (the `.hprof.gz` and the unpacked `.hprof`) once the analysis
+  is done, and rotate the credentials if a copy left that machine. The same goes for a dump `jcmd` writes (below).
+
+  ```sh
+  kubectl -n <ns> cp <pod>:/dumps/java_pid1.hprof.gz java_pid1.hprof.gz
+  kubectl -n <ns> exec <pod> -- rm /dumps/java_pid1.hprof.gz
+  gunzip java_pid1.hprof.gz
+  ```
+
+  Compressed, a dump is a fraction of the heap (5 MB for a full 16 MB heap of small objects, 22 MB uncompressed), so
+  the volume holds one of a production pod's 1.5 GiB heap as well, unless that heap is mostly incompressible bytes: a
+  volume over its limit gets the pod evicted, dump included.
+- High CPU or a deadlock: take thread dumps. The image is a JRE without `jcmd` or `jstack`, but `kill -3` makes the
+  JVM print one to its standard output, between the JSON log lines, with each thread's CPU time (`cpu=`) and, at the
+  end, any Java-level deadlock it found ("Found one Java-level deadlock"). For CPU take two or three, ten seconds
+  apart: the busy threads are those whose `cpu=` grows. `top -H` shows them too, with their thread id in decimal (the
+  dump's `nid=0x...` is the same id in hex).
+
+  ```sh
+  kubectl -n <ns> exec <pod> -- kill -3 1
+  kubectl -n <ns> logs <pod> --since=1m
+  kubectl -n <ns> exec <pod> -- top -H -b -n 1 -p 1
+  ```
+
+  `jcmd` (`Thread.print`, `GC.class_histogram`, `GC.heap_dump -gz=1 /dumps/live.hprof.gz`) runs from a JDK image in an
+  ephemeral container that targets the application container's processes. It runs as the pod's uid 10001, as
+  attaching to the JVM requires, and `--profile=restricted` meets the namespaces' Pod Security level. JDK 17's `jcmd`
+  looks for the attach socket of a JVM that shares its PID namespace in its own `/tmp`, not in the JVM's, so the
+  command first starts the JVM's attach listener through the JVM's `/tmp` (`/proc/1/root/tmp`) and links the socket:
+
+  ```sh
+  kubectl -n <ns> debug -it <pod> --profile=restricted --target=onlineorder \
+    --image=eclipse-temurin:17.0.21_9-jdk-noble -- sh -c 'touch /proc/1/root/tmp/.attach_pid1 && kill -3 1 &&
+      sleep 2 && ln -s /proc/1/root/tmp/.java_pid1 /tmp/.java_pid1 && jcmd 1 Thread.print'
+  ```
 
 **Time zone.** The server runs in UTC: `OnlineOrderApplication.main` makes UTC the JVM's default zone before Spring
 starts, so neither the host's or container's `TZ` nor `-Duser.timezone` in `JAVA_OPTS` changes it (the image sets
@@ -345,13 +413,17 @@ docker build -t onlineorder:local .
 | Trace sampling | 1.0 | 0.1 |
 | Host | `staging.onlineorder.example.com` | `onlineorder.example.com` |
 
-Pod details: non-root uid 10001, read-only root filesystem with an `emptyDir` on `/tmp`, all capabilities dropped,
-RuntimeDefault seccomp, no service account token. Startup probe `/actuator/health/liveness` on 8081 (up to 3 minutes
-for Flyway), liveness the same, readiness `/actuator/health/readiness` (readiness state, database, Redis). Shutdown:
-`preStop` sleeps 10s so the endpoint removal reaches kube-proxy and the Ingress, then SIGTERM starts Spring's graceful
-shutdown (`SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=30s`); `terminationGracePeriodSeconds: 60` covers both.
-Prometheus scrapes pods through `prometheus.io/scrape|port|path` annotations (8081, `/actuator/prometheus`); the
-NetworkPolicy opens 8081 only to the `monitoring` namespace.
+Pod details: non-root uid 10001, read-only root filesystem with `emptyDir` volumes on `/tmp` (256Mi) and `/dumps`
+(1Gi, heap dumps, section 3), all capabilities dropped, RuntimeDefault seccomp, no service account token. Startup
+probe `/actuator/health/liveness` on 8081 (up to 3 minutes for Flyway), liveness the same, readiness
+`/actuator/health/readiness` with the readiness state only
+(`MANAGEMENT_HEALTH_READINESS_INCLUDE`): a database or Redis outage reaches every pod at once, and failing readiness on
+all of them would leave the Service without endpoints, so that the Ingress would answer `503` even for the static
+assets and the cached catalog (which falls back to L1 and the database when Redis fails). `/actuator/health` still
+reports both. Shutdown: `preStop` sleeps 10s so the endpoint removal reaches kube-proxy and the Ingress, then SIGTERM
+starts Spring's graceful shutdown (`SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=30s`);
+`terminationGracePeriodSeconds: 60` covers both. Prometheus scrapes pods through `prometheus.io/scrape|port|path`
+annotations (8081, `/actuator/prometheus`); the NetworkPolicy opens 8081 only to the `monitoring` namespace.
 
 PostgreSQL, Redis and Kafka are managed services. Replace the `example.internal` addresses in the overlays, then
 create the Secret (never commit it; use your secret manager or External Secrets in real clusters):
@@ -388,7 +460,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `DATABASE_REPLICA_USERNAME`, `DATABASE_REPLICA_PASSWORD` | the primary's login | Secret, only for a separate replica login |
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
 | `REDIS_SESSION_NAMESPACE` | `onlineorder:session` (the session format version `:v2` is always appended) | - |
-| `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ORDER_TOPIC_REPLICAS` | localhost:9092, 1 | ConfigMap (3 replicas) |
+| `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ORDER_TOPIC_REPLICAS` | localhost:9092, 1 | ConfigMap (3 replicas, so `min.insync.replicas=2`; section 8) |
 | `MANAGEMENT_SERVER_PORT` | unset (actuator on 8080) | ConfigMap and observability compose: 8081 |
 | `TRACING_EXPORT_ENABLED` | false | ConfigMap: true |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | ConfigMap: in-cluster collector |
@@ -709,6 +781,25 @@ WHERE o.id = m.order_id AND m.order_no IS NULL AND m.status IN ('PAID', 'ACCEPTE
 UPDATE deliveries d SET order_no = o.order_no
 FROM orders o
 WHERE o.id = d.order_id AND d.order_no IS NULL AND d.status IN ('ASSIGNED', 'PICKED_UP');
+```
+
+**Topics and `min.insync.replicas`.** At startup the application creates its five topics (by default `order-events`,
+`order-events.dlt`, `delivery-events`, `merchant-events` and `after-sales-events`) with `KAFKA_ORDER_TOPIC_REPLICAS`
+replicas (3 on Kubernetes) and, from 3 replicas on, `min.insync.replicas=2` (1 below that). The producers send with
+`acks=all`, which waits for the in-sync replicas only, so with the broker default of 1 an acknowledged event could sit
+on the leader alone and be lost with it. With two of the three replicas down or out of sync, sends fail
+(`NOT_ENOUGH_REPLICAS`) and the events stay in the outbox, retried as after any failed publish. KafkaAdmin applies topic
+configs only to the topics it creates, so topics that already exist (created by an earlier release or by hand) keep
+what they have; set it on them once (`--command-config` holds the client settings of a managed cluster, its SASL
+credentials for example):
+
+```sh
+for topic in order-events order-events.dlt delivery-events merchant-events after-sales-events; do
+  bin/kafka-configs.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+    --entity-type topics --entity-name "$topic" --alter --add-config min.insync.replicas=2
+done
+bin/kafka-configs.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+  --entity-type topics --entity-name order-events --describe
 ```
 
 **A blocked aggregate** (`OnlineOrderOutboxAggregatesBlocked`): the publisher only claims the head of each aggregate,
@@ -1153,7 +1244,7 @@ the defaults; 0 still disables it).
 | Pool exhausted | That read waits `pool.connection-timeout`, then runs on the primary; the replica stays in rotation | `reason="replica_failed"` reads |
 | Promoted, or not a standby | Never gets reads (`NOT_STANDBY`): its data diverges from the primary's | routable 0 |
 | Primary unreachable | No lag can be measured, every replica leaves rotation (`PRIMARY_UNKNOWN`); reads fail with the primary, as without replicas | routable 0 |
-| Query cancelled by recovery | A long replica read can be cancelled when it conflicts with replayed WAL; `hot_standby_feedback=on` (the compose replica sets it) avoids most | 500 on that read |
+| Query cancelled by recovery | A long replica read can be cancelled when it conflicts with replayed WAL (SQL state 40001, a `CannotAcquireLockException`); `hot_standby_feedback=on` (the compose replica sets it) avoids most | `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` on that read, and the WARN "Database busy, answered 503" (section 1) |
 
 A read that is in the middle of its transaction on a replica when the replica dies fails like any query on a failing
 database; there is no transparent retry. New reads fall back to the primary.
@@ -1737,3 +1828,51 @@ Pods of the previous release may run next to it, with two effects:
   menu on a cache miss, the lines of an order list) fail once per connection ("cached plan must not change result
   type"), as after V11 (section 10), and on a read replica's pool once the replica has replayed V15. Those requests
   answer `500`; a rollout with no old pod running (steps 2-4 of "Deploying the release with V7-V7_2") avoids it.
+
+## 15. Login lookups (V16)
+
+A login reads its account and its authorities by `LOWER(email)` (`AppConfig`) and records the attempt by it
+(`CustomerRepository`); staff provisioning checks the email the same way. The `UNIQUE` constraint on `customers.email`
+cannot serve that and `authorities.email` had no index, so every login scanned `customers` twice and `authorities` once.
+V16 (`backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`) adds `idx_customers_lower_email` and
+`idx_authorities_lower_email` on `LOWER(email)`; H2 cannot index an expression and only records the version.
+`LoginEmailIndexPostgresTests` checks that those statements use them.
+
+### Rollout (V16)
+
+Like V3, both are plain `CREATE INDEX` statements in Flyway's transaction, and each takes a `SHARE` lock on its table.
+Reads pass (the login lookups among them, and the foreign key checks of other tables' writes), but every write to
+`customers`, and from the second statement on to `authorities`, queues behind V16 from the moment it asks for that
+lock until it commits. Signups, staff provisioning and the update every login makes (`last_login_at`, or the failed
+attempts) therefore wait for both builds, measured at 0.8 s each for a million customers on PostgreSQL 16, and give up
+after the pool's `lock_timeout` (3 s), so above about two million customers logins fail until V16 commits: deploy it
+in a quiet period then. Only pods of the previous release serve meanwhile (the pod that runs V16 opens its ports
+after Flyway), and they answer these with their old errors, not section 1's `503`: a signup or a wrong password gets
+`401` "Authentication required", staff provisioning `500`, and a right password `500` with the client signed in all
+the same; none carries `Retry-After`, and the log shows `UncategorizedSQLException` (SQL state `55P03`) instead of the
+"Database busy" WARN line. Those answers tell a right password from a wrong one and count no wrong one, the gap this
+release closes for itself (section 1), so keep the window shut: with step 1 below no write fails while V16 waits for
+its lock, and above about two million customers, where the builds alone outlast 3 s, take `POST /login` offline at
+the ingress until V16 has committed.
+
+The wait for the lock can outlast the builds. Flyway's connections have no `lock_timeout` (section 14), so V16 waits
+without limit behind any session that holds a conflicting lock on `customers`: an uncommitted write (a `psql` session
+idle in transaction), a manual `VACUUM` or `ANALYZE`, or an autovacuum that prevents wraparound, which unlike the
+others does not give way. Writes fail for as long as that session holds on, past 3 minutes the startup probe restarts
+the container, and the next start queues again. So:
+
+1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '2s'"` for this release (step 1 of "Deploying the release with
+   V7-V7_2", section 7). It is below the pool's 3 s: a lock held longer fails V16 after 2 s, before any write queued
+   behind it gives up, and V16 rolls back and is retried when the pod restarts, while the queued writes go through.
+2. Just before the deploy, look for sessions V16 would queue behind. Every row is one; let it finish or end it:
+
+   ```sql
+   SELECT a.pid, a.backend_type, a.state, a.xact_start, l.relation::regclass, l.mode, left(a.query, 80) AS query
+   FROM pg_locks l
+   JOIN pg_stat_activity a ON a.pid = l.pid
+   WHERE l.relation IN ('customers'::regclass, 'authorities'::regclass)
+     AND l.mode NOT IN ('AccessShareLock', 'RowShareLock');
+   ```
+
+Pods of the previous release may run next to it: the indexes change no result, and their statements use them as soon
+as V16 commits.

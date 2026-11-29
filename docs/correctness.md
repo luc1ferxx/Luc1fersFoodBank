@@ -2,10 +2,12 @@
 
 ## Checkout
 
-- Checkout requires an `Idempotency-Key` header.
+- Checkout requires an `Idempotency-Key` header of at most 255 characters (a longer one is `400`, as for the order and after-sales commands).
 - The backend stores one durable idempotency record per customer, checkout scope, and key.
 - Repeating the same logical request returns the stored order result.
 - Reusing the same key with a different request fingerprint returns a conflict.
+- The payment checkout's fingerprint hashes the customer, the cardholder name, the card's last four digits and the expiry, never the whole card number: the checkout keeps a hash of it in `idempotency_requests.request_hash` for `CLEANUP_IDEMPOTENCY_RETENTION` (3d), and an unkeyed hash of a whole card number with a known BIN and Luhn digit gives the number back to anyone who tries the rest. A retry with the same key and a card that differs only in the middle digits is the same request.
+- Fingerprints of the previous release took the whole card number. A retry, with the same key, of a payment checkout that release completed is also compared with that fingerprint, which the checkout computes from the retry's own body and never stores (`PaymentService`), so it still gets its order. The other way round cannot match: during the rollout, a retry that reaches a pod of the previous release for a checkout a new pod completed gets `409 CONFLICT` ("Idempotency key was already used with a different request") instead of its order, and after a rollback so does every retry of a checkout this release completed, until its record expires; the UI keeps the key while the form is unchanged, so it shows that 409 on every retry. The order exists all the same (`GET /orders` lists it), and it emptied the cart, so a retry with a new key gets `400` ("Your cart is empty") unless the cart was filled again: nothing is paid twice. A rollout with no old pod running (steps 2-4 of "Deploying the release with V7-V7_2", [docs/operations.md](operations.md) section 7) leaves only the rollback case.
 - Checkout locks the cart row, creates the order, snapshots order items, writes the outbox event, clears the cart, takes the stock of limited items ("Stock" below), and stores the idempotency result in one database transaction.
 - If the transaction fails before commit, all checkout writes roll back together.
 
@@ -70,10 +72,10 @@ would be stale by the time it is read.
   its idempotency row while it waits, and each take keeps the row until its checkout commits. A cart with two hot
   items holds the lower one's row while it queues for the higher one, so their queues chain, and cancels queue for the
   row too, holding the order row and their command's row. A request that waits longer than `lock_timeout` (3 s)
-  fails with a 500 (a lock timeout is not mapped to 503 today). The pool's `connection-timeout` (2 s) is shorter,
-  though, so when checkouts of one item arrive faster than its row commits them, the waiters can fill the pool (30
-  connections, shared with the Kafka listeners, the outbox publisher and cleanup) first, and unrelated requests on that
-  instance then get `503 SERVICE_UNAVAILABLE`.
+  gets `503 SERVICE_UNAVAILABLE` with `Retry-After: 1`: its transaction rolled back, so a retry with the same
+  `Idempotency-Key` is safe. The pool's `connection-timeout` (2 s) is shorter, though, so when checkouts of one item
+  arrive faster than its row commits them, the waiters can fill the pool (30 connections, shared with the Kafka
+  listeners, the outbox publisher and cleanup) first, and unrelated requests on that instance then get a 503 too.
 - **Measured.** `load-tests/stock-race.js` against the stack of `load-tests/catalog-bench.compose.yml` (Kafka off),
   on the laptop of the README's "Measured" section: 400 buyers, each with one unit in the cart, paid at the same
   instant for an item limited to 100. In each of three runs exactly 100 were paid, the other 300 got
@@ -96,13 +98,13 @@ would be stale by the time it is read.
   cancel gives nothing back (the `orders.picked_up_at` read of the refund rule, made once under the same lock).
 - **`PLACED` orders hold stock too.** `POST /cart/checkout` takes stock like `POST /payments/checkout`, because an
   admin can mark a `PLACED` order paid (`ADMIN_MARK_PAID`): if only paid checkouts took stock, that path would oversell.
-  The order keeps the stock once it is paid and gives it back when it is cancelled, by the customer, an admin or the
-  payment timeout (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). `POST /cart/checkout` needs only a login
-  and no payment (the UI never calls it), so any account can take an item off sale this way: one cart line can ask for
-  the whole remainder (cart quantities have no upper bound) and hold it until the payment timeout, which never comes
-  on `h2`, then check out again; the early 409, which takes no lock, lets it find the remainder by trying quantities.
-  That is an accepted limit ([limitations](limitations.md)); closing it would mean taking a `PLACED` order's stock only
-  when an admin marks it paid, or capping what unpaid orders hold.
+  The order keeps the stock once it is paid and gives it back when it is cancelled, by its owner, an admin or the
+  payment timeout (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). Nothing is paid for such an order, so
+  `POST /cart/checkout` is admin-only (`AppConfig`; the UI never calls it): unpaid orders are an admin's tool, for
+  example for a phone order. Open to every login, it would let any account take an item off sale for free, since one
+  cart line can ask for the whole remainder (cart quantities have no upper bound) and hold it until the payment
+  timeout, which never comes on `h2`. A customer's attempt is `403` and takes nothing, so a customer holds stock only
+  with a paid order.
 - **Admin API.** `GET`, `PUT` (`{"remaining": 10}`, from 0 to 1,000,000) and `DELETE` on
   `/admin/menu-items/{menuItemId}/stock` read, set and remove a limit ([API](api.md#admin-and-recovery-apis)). A limit
   is an absolute value: how many can still be ordered. The three are admin-only (`/admin/menu-items/*/stock` in
@@ -416,7 +418,7 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
 
 - Authentication uses server-side sessions backed by Redis, under a namespace that carries the session format version (`onlineorder:session:v2`), so pods of two releases never read each other's sessions during a rolling update or rollback.
 - Customer accounts track status, failed login count, lockout time, last login, and audit timestamps.
-- Login lookup is case-insensitive.
+- Login lookup is case-insensitive; on PostgreSQL, indexes on `LOWER(email)` serve it (V16).
 - Every write endpoint of the API controllers has a token bucket (`POST /logout` and the dev-only H2 console have none) in `RateLimitingFilter` (Redis): login and signup per remote IP, the rest per login (per IP when the request is anonymous, before its `401`). Each bucket refills fully in a minute; a refused request answers `429 RATE_LIMITED` before its handler runs, with `Retry-After` in seconds, and counts in `onlineorder_security_rate_limit_rejected_total{route}`. `Retry-After` is the time one request's tokens take to come back, ceil(cost x refill period / refill tokens) in whole seconds and at least 1, so with every request costing one token it is the refill interval of the table below (1 for `cart`, 3 for `cart-checkout`, 6 for `login`, 12 for `signup`). It is an upper bound: the refusal takes no token, and the bucket may already hold part of one. The UI tells the user to try again in that many seconds. A replay with the same `Idempotency-Key` takes a token like any request. The ids of these routes are decimal digits only (`{id:\d+}` in the mapping), so another spelling of the same number (`+42`, `0x2A`) is `404` instead of reaching the handler past the limit. `RateLimitedRouteMappingTests` checks both for every controller mapping.
 
   | Bucket | Requests | Capacity, refill |
@@ -424,7 +426,7 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
   | `login` (IP) | `POST /login` | 10, one every 6 s |
   | `signup` (IP) | `POST /signup` | 5, one every 12 s |
   | `cart` | `POST /cart`, `DELETE /cart`, `PUT` and `DELETE /cart/items/{id}` | 60, one every second |
-  | `cart-checkout` | `POST /cart/checkout` | 20, one every 3 s |
+  | `cart-checkout` | `POST /cart/checkout` (admin) | 20, one every 3 s |
   | `payment-checkout` | `POST /payments/checkout` | 10, one every 6 s |
   | `order-cancel` | `POST /orders/{id}/cancel` | 20, one every 3 s |
   | `customer-after-sales` | `POST /orders/{id}/after-sales`, `POST /after-sales/cases/{id}/accept-offer`, `decline-offer`, `escalate`, `withdraw` | 20, one every 3 s |
@@ -441,5 +443,5 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
   | `refund-retry` | `POST /admin/refunds/{id}/retry` | 10, one every 6 s |
   | `outbox-retry`, `outbox-abandon` | `POST /admin/outbox/events/{id}/retry`, `abandon` (one bucket each) | 10, one every 6 s |
   | `dead-letter-replay` | `POST /dead-letters/{id}/replay` | 10, one every 6 s |
-- Roles: `ROLE_USER` (customers), `ROLE_ADMIN`, `ROLE_MERCHANT` (`/merchant/**`, own restaurant only) and `ROLE_RIDER` (`/rider/**`, own deliveries only). Merchant and rider requests re-check the account's active flag, so a deactivation applies to existing sessions on their next request.
+- Roles: `ROLE_USER` (customers), `ROLE_ADMIN` (`/admin/**`, including an `/admin` route without a rule of its own in `AppConfig`; a route outside `/admin` without one needs only a login), `ROLE_MERCHANT` (`/merchant/**`, own restaurant only) and `ROLE_RIDER` (`/rider/**`, own deliveries only). Merchant and rider requests re-check the account's active flag, so a deactivation applies to existing sessions on their next request.
 - Redis rate-limit store failures fail open and emit metrics instead of blocking core flows: when the bucket check fails (Redis down, unreachable, slower than `REDIS_TIMEOUT`, or refusing the script), the request goes through unchecked, logs a WARN and counts in `onlineorder_security_rate_limit_store_failure_total{route}`. Only the requests whose check failed go unlimited; when every check fails (Redis down for all instances) no bucket refuses anything, login and signup included. Failures seen in 8 of the last 20 half-minutes raise `OnlineOrderRateLimiterFailingOpen`: about 4 minutes into an outage, or within about 8 minutes when sparse traffic keeps failing (one rate-limited request every 3 minutes); a blip of up to about a minute and a half does not, and it resolves about 8.5 minutes after the last failure (runbook in [docs/operations.md](operations.md) section 2).

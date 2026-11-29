@@ -53,6 +53,7 @@ public class CartService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CartService.class);
 
+    private static final int IDEMPOTENCY_KEY_MAX_LENGTH = 255;
     private static final String IDEMPOTENCY_STATUS_PROCESSING = "PROCESSING";
     private static final String IDEMPOTENCY_STATUS_SUCCEEDED = "SUCCEEDED";
 
@@ -239,6 +240,22 @@ public class CartService {
 
     @Transactional
     public OrderDto checkoutWithIdempotency(Long customerId, String status, String idempotencyKey, String requestHash) {
+        return checkoutWithIdempotency(customerId, status, idempotencyKey, requestHash, null);
+    }
+
+
+    /**
+     * {@code previousRequestHash}, unless null, is the fingerprint the previous release computed for the same request:
+     * a checkout it completed returns its order to a replay that matches it. It is only compared, never stored.
+     */
+    @Transactional
+    public OrderDto checkoutWithIdempotency(
+            Long customerId,
+            String status,
+            String idempotencyKey,
+            String requestHash,
+            String previousRequestHash
+    ) {
         return recordCheckoutAttempt(customerId, status, () -> {
             String normalizedStatus = normalizeStatus(status);
             String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
@@ -269,6 +286,10 @@ public class CartService {
                 if (IDEMPOTENCY_STATUS_SUCCEEDED.equals(request.status()) && request.orderId() != null) {
                     String persistedOrderRequestHash = buildCheckoutRequestHashForOrder(cart.id(), requestHash, normalizedStatus, request.orderId());
                     if (request.requestHash().equals(persistedOrderRequestHash)) {
+                        return getRequiredOrderDto(request.orderId());
+                    }
+                    if (previousRequestHash != null && request.requestHash().equals(buildCheckoutRequestHashForOrder(
+                            cart.id(), previousRequestHash, normalizedStatus, request.orderId()))) {
                         return getRequiredOrderDto(request.orderId());
                     }
                 }
@@ -554,7 +575,12 @@ public class CartService {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new BadRequestException("Idempotency-Key header is required");
         }
-        return idempotencyKey.trim();
+        String normalizedKey = idempotencyKey.trim();
+        // A key of a few thousand characters can be too large for PostgreSQL's unique index on the key (a 500).
+        if (normalizedKey.length() > IDEMPOTENCY_KEY_MAX_LENGTH) {
+            throw new BadRequestException("Idempotency-Key header must be 255 characters or fewer");
+        }
+        return normalizedKey;
     }
 
 

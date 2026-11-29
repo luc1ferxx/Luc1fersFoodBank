@@ -94,7 +94,9 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
-          # readinessState + db + redis (management.endpoint.health.group.readiness).
+          # The readiness state only (management.endpoint.health.group.readiness): a database or Redis outage
+          # reaches every pod at once, and failing them all would leave the Service without endpoints.
+          # /actuator/health still reports both.
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
@@ -112,7 +114,15 @@ spec:
             # Tomcat work directories and JVM temp files; the root filesystem is read-only.
             - name: tmp
               mountPath: /tmp
+            # The heap dump an OutOfMemoryError writes (JAVA_OPTS in the image); it outlives the container's restart
+            # but not the pod (docs/operations.md section 3).
+            - name: dumps
+              mountPath: /dumps
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        # One gzip-compressed dump at a time: the JVM writes no other while /dumps/java_pid1.hprof.gz exists.
+        - name: dumps
+          emptyDir:
+            sizeLimit: 1Gi

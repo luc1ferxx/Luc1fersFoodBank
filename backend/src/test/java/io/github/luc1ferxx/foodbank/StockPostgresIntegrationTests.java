@@ -5,6 +5,7 @@ import io.github.luc1ferxx.foodbank.PostgresRowLocks.RowLockHolder;
 import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.model.MenuItemStockDto;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.model.PaymentCheckoutBody;
 import io.github.luc1ferxx.foodbank.service.PaymentService;
@@ -14,16 +15,26 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.kafka.listener.ListenerExecutionFailedException;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 
+import javax.sql.DataSource;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +45,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 
 /**
@@ -81,6 +99,9 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
     @Autowired
     private PaymentService paymentService;
+
+    @Autowired
+    private DataSource dataSource;
 
 
     /**
@@ -403,7 +424,168 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
     }
 
 
+    /**
+     * A checkout that waits on its item's row longer than lock_timeout (3 s) gets 503 SERVICE_UNAVAILABLE with a
+     * Retry-After, not a 500: the lock timeout (55P03) is a CannotAcquireLockException (JdbcConfig). Its transaction
+     * rolled back, so it leaves nothing behind and the retry with the same key pays.
+     */
+    @Test
+    void aCheckoutWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter_andItsRetryShouldPay() throws Exception {
+        Customer customer = customer("stock-lock-timeout-");
+        long burger = menuItem(restaurant(), "Burger", 5);
+        addToCart(customer.id(), burger, 1);
+        String key = "pay-" + customer.id();
+        String fullCart = cart(customer.id());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (RowLockHolder row = PostgresRowLocks.holdRowLock(
+                executor, transactionManager, jdbcTemplate, "menu_items", burger)) {
+            payAndCheckout(customer, key)
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
+                    .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"))
+                    .andExpect(jsonPath("$.status").value(503));
+            row.release();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Assertions.assertEquals(fullCart, cart(customer.id()));
+        Assertions.assertEquals(0, orders(customer.id()));
+        Assertions.assertEquals(0, idempotencyRecords(customer.id(), key));
+        Assertions.assertEquals(5, stock(burger));
+        payAndCheckout(customer, key)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"));
+        Assertions.assertEquals(4, stock(burger));
+    }
+
+
+    /**
+     * The same lock timeout in a Kafka listener, here the order-delivery listener's pickup record (delivery.picked_up)
+     * behind a held order row: a transient database failure, which the listeners retry for minutes
+     * (KafkaListenerConfig) instead of dead-lettering the event after their three quick retries.
+     */
+    @Test
+    void aLockTimeoutInAKafkaListener_shouldBeATransientFailure() throws Exception {
+        long customer = signUp("stock-lock-timeout-" + System.nanoTime() + "@example.com");
+        OrderDto paid = order(customer, "PAID", menuItem(restaurant(), "Burger", 5), 1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (RowLockHolder row = PostgresRowLocks.holdRowLock(
+                executor, transactionManager, jdbcTemplate, "orders", paid.id())) {
+            CannotAcquireLockException timedOut = Assertions.assertThrows(CannotAcquireLockException.class,
+                    () -> orderLifecycleCommands.recordPickup(paid.id(), LocalDateTime.now(), OrderActor.system()));
+            SQLException cause = Assertions.assertInstanceOf(SQLException.class, timedOut.getMostSpecificCause());
+            Assertions.assertEquals("55P03", cause.getSQLState());
+            // Wrapped as DeliveryCompletionConsumer and the listener container wrap it.
+            Assertions.assertTrue(KafkaListenerConfig.isTransientDatabaseFailure(new ListenerExecutionFailedException(
+                    "Listener method threw exception",
+                    new IllegalStateException("Unable to process delivery event for the order", timedOut)
+            )));
+            row.release();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+
+    /**
+     * The same lock timeout in a signup and in the update every login makes, behind the SHARE lock that V16's
+     * CREATE INDEX holds on customers (reads pass, writes wait). The signup's inserts run through
+     * JdbcUserDetailsManager and the login's update in the security filter chain, which ApiExceptionHandler does not
+     * reach, yet each gets the 503. A right and a wrong password get the same answer and leave the client's session
+     * as it was: none is created, and a signed-in one is neither replaced nor dropped (in production any of that
+     * would show in a Set-Cookie header and tell the right password apart). Nothing is left behind: no account and
+     * no failed attempt.
+     */
+    @Test
+    void aSignupOrALoginWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter() throws Exception {
+        String member = "stock-login-lock-timeout-" + System.nanoTime() + "@example.com";
+        signUp(member);
+        MockHttpSession signedIn = login(member, "demo123");
+        String newcomer = "stock-signup-lock-timeout-" + System.nanoTime() + "@example.com";
+        String signup = "{\"email\": \"" + newcomer + "\", \"password\": \"demo123\"}";
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement statement = holder.createStatement()) {
+                statement.execute("LOCK TABLE customers IN SHARE MODE");
+                assertDatabaseBusy(mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup)));
+                for (String password : List.of("demo123", "wrong")) {
+                    ResultActions login = mockMvc.perform(post("/login")
+                            .param("username", member)
+                            .param("password", password));
+                    assertDatabaseBusy(login);
+                    Assertions.assertNull(login.andReturn().getRequest().getSession(false),
+                            "a login answered 503 must not create a session (password " + password + ")");
+                    assertDatabaseBusy(mockMvc.perform(post("/login")
+                            .session(signedIn)
+                            .param("username", member)
+                            .param("password", password)));
+                    Assertions.assertFalse(signedIn.isInvalid(),
+                            "a login answered 503 must leave the session it came with (password " + password + ")");
+                }
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, newcomer));
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT failed_login_attempts FROM customers WHERE email = ?", Integer.class, member));
+        mockMvc.perform(get("/me").session(signedIn)).andExpect(status().isOk());
+        mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(signup))
+                .andExpect(status().isCreated());
+        login(member, "demo123");
+    }
+
+
+    /**
+     * A login whose account lookup itself waits out lock_timeout never checked the password: it gets the same 503 and
+     * counts no failed attempt. The lock is on authorities only, which the lookup reads second, so the update that
+     * would count a failed attempt (on customers) would get through: a 401 or a counted attempt would show here.
+     */
+    @Test
+    void aLoginWhoseLookupWaitsLongerThanTheLockTimeout_shouldGet503AndCountNothing() throws Exception {
+        String member = "stock-lookup-lock-timeout-" + System.nanoTime() + "@example.com";
+        signUp(member);
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement statement = holder.createStatement()) {
+                statement.execute("LOCK TABLE authorities IN ACCESS EXCLUSIVE MODE");
+                for (String password : List.of("demo123", "wrong")) {
+                    ResultActions login = mockMvc.perform(post("/login")
+                            .param("username", member)
+                            .param("password", password));
+                    assertDatabaseBusy(login);
+                    Assertions.assertNull(login.andReturn().getRequest().getSession(false),
+                            "a login answered 503 must not create a session (password " + password + ")");
+                }
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT failed_login_attempts FROM customers WHERE email = ?", Integer.class, member));
+        login(member, "demo123");
+    }
+
+
     // ---- helpers ----
+
+
+    /**
+     * The 503 of a statement that waited longer than lock_timeout, with its Retry-After.
+     */
+    private static void assertDatabaseBusy(ResultActions result) throws Exception {
+        result.andExpect(status().isServiceUnavailable())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"));
+    }
 
 
     /**

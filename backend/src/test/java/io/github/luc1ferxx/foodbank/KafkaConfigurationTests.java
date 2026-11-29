@@ -1,14 +1,18 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.aftersales.AfterSalesKafkaConfig;
+import io.github.luc1ferxx.foodbank.fulfilment.FulfilmentKafkaConfig;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventConsumer;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventSchemaViolationException;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventDeadLetterConsumer;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -123,6 +127,19 @@ class KafkaConfigurationTests {
                             Binder.get(context.getEnvironment()).bind("app.kafka.publish-timeout", Duration.class).get()
                     );
                 });
+    }
+
+
+    @Test
+    void topics_shouldNeedTwoInSyncReplicasOnceTheyHaveThree() {
+        ApplicationContextRunner topics = contextRunner
+                .withUserConfiguration(KafkaConfig.class, FulfilmentKafkaConfig.class, AfterSalesKafkaConfig.class)
+                // No broker here: KafkaAdmin would try to create the topics.
+                .withPropertyValues("spring.kafka.admin.auto-create=false");
+
+        topics.run(context -> assertTopics(context, 1, "1"));
+        topics.withPropertyValues("KAFKA_ORDER_TOPIC_REPLICAS=2").run(context -> assertTopics(context, 2, "1"));
+        topics.withPropertyValues("KAFKA_ORDER_TOPIC_REPLICAS=3").run(context -> assertTopics(context, 3, "2"));
     }
 
 
@@ -303,6 +320,20 @@ class KafkaConfigurationTests {
     private static Map<String, Object> producerConfig(ApplicationContext context) {
         ProducerFactory<?, ?> producerFactory = context.getBean(ProducerFactory.class);
         return producerFactory.getConfigurationProperties();
+    }
+
+
+    private static void assertTopics(ApplicationContext context, int replicas, String minInSyncReplicas) {
+        Map<String, NewTopic> topics = context.getBeansOfType(NewTopic.class);
+        Assertions.assertEquals(5, topics.size(), topics.keySet().toString());
+        for (NewTopic topic : topics.values()) {
+            Assertions.assertEquals(replicas, topic.replicationFactor(), topic.name());
+            Assertions.assertEquals(
+                    Map.of(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, minInSyncReplicas),
+                    topic.configs(),
+                    topic.name()
+            );
+        }
     }
 
 

@@ -73,9 +73,10 @@ public class ReadYourWritesTracker implements TransactionExecutionListener {
 
     /**
      * Starts the window for the current request and its session; a no-op outside an HTTP request. Never throws: it runs
-     * after the commit, and a session store that cannot be reached must not turn a committed write into an error.
+     * after the commit, and a session store that cannot be reached must not turn a committed write into an error. The
+     * login calls it again once it has a session, since its write commits before Spring Security saves one.
      */
-    void recordWrite() {
+    public void recordWrite() {
         HttpServletRequest request = currentRequest();
         if (windowMillis == 0 || request == null) {
             return;

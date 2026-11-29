@@ -69,6 +69,9 @@ class MetricsConfigurationTests {
         assertSample(scrape, "tomcat_threads_busy_threads\\{");
         assertSample(scrape, "http_server_requests_seconds_bucket\\{[^}]*le=\"0\\.25\"");
         assertSample(scrape, "http_server_requests_seconds_bucket\\{[^}]*le=\"2\\.0\"");
+        // The login above, in Spring Security's authentication observation, tagged with the manager that checked the
+        // password: AppConfig observes its ProviderManager, not the wrapper that records the login.
+        assertSample(scrape, "spring_security_authentications_seconds_count\\{[^}]*authentication_method=\"ProviderManager\"");
 
         // The six SLO boundaries plus +Inf would satisfy the two samples above on their own; the
         // percentiles histogram is what adds the finer buckets that p95/p99 queries need.

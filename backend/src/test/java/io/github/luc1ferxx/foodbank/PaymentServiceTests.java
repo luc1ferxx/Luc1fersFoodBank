@@ -55,13 +55,13 @@ public class PaymentServiceTests {
                 LocalDateTime.of(2026, 4, 4, 12, 0),
                 List.of()
         );
-        Mockito.when(cartService.checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString()))
+        Mockito.when(cartService.checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString(), Mockito.anyString()))
                 .thenReturn(paidOrder);
 
         OrderDto result = paymentService.payAndCheckout(1L, "key-1", body);
 
         Assertions.assertEquals("PAID", result.status());
-        Mockito.verify(cartService).checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString());
+        Mockito.verify(cartService).checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString(), Mockito.anyString());
     }
 
 

@@ -28,21 +28,28 @@ Build the backend jar with embedded frontend assets:
 The test suite covers:
 
 - checkout idempotency, rollback, and concurrent checkout behavior
-- menu item stock on PostgreSQL and H2 (`StockH2IntegrationTests`, `StockPostgresIntegrationTests`): paid and unpaid
-  checkouts taking it, `409 OUT_OF_STOCK` from the early check and from the take leaving nothing behind (a retry with
-  the same key then goes through), replays taking nothing more, every cancel path giving it back once but not after
-  the pickup, limits changed after the order, the take and the give-back in ascending menu item id whatever order the
-  cart had, the check constraint, and the admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
+- menu item stock on PostgreSQL and H2 (`StockH2IntegrationTests`, `StockPostgresIntegrationTests`): paid checkouts
+  and an admin's unpaid one taking it (a customer's unpaid checkout is `403` and takes nothing), `409 OUT_OF_STOCK`
+  from the early check and from the take leaving nothing behind (a retry with the same key then goes through),
+  replays taking nothing more, every cancel path giving it back once but not after the pickup, limits changed after
+  the order, the take and the give-back in ascending menu item id whatever order the cart had, the check constraint,
+  and the admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
   the last unit, a checkout refused for its second item, a checkout racing a cancel and a limit removed while a
   checkout waits, each in both serial orders (`PostgresRowLocks`), the item rows a waiting take or give-back already
-  holds (a `NOWAIT` probe), a cart add next to an uncommitted take, and a burst of concurrent checkouts selling exactly
-  what is left; the service's branches (`StockServiceTests`)
+  holds (a `NOWAIT` probe), a cart add next to an uncommitted take, a burst of concurrent checkouts selling exactly
+  what is left, and a checkout waiting longer than `lock_timeout` answered `503` with `Retry-After` (its retry with
+  the same key pays), the same lock timeout being a transient failure for the Kafka listeners; the service's branches
+  (`StockServiceTests`)
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
 - Kafka consumer deduplication and notification idempotency
 - dead-letter replay behavior
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
-- authentication, login lockout, session handling, and rate limiting: every write mapping covered by a bucket and
+- authentication, login lockout, session handling, a signup and both login outcomes waiting longer than
+  `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`, a right and a wrong
+  password alike, neither creating, replacing nor dropping a session, and a login whose account lookup times out
+  answered the same without counting a failed attempt (`StockPostgresIntegrationTests`), the login lookups using the `LOWER(email)` indexes on PostgreSQL
+  (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)

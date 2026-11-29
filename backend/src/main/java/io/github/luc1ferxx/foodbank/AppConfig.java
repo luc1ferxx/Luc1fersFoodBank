@@ -1,22 +1,37 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.datasource.ReadYourWritesTracker;
 import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.security.autoconfigure.web.servlet.PathRequest;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.config.ObjectPostProcessor;
+import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
 import org.springframework.security.authentication.LockedException;
 import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
@@ -28,28 +43,41 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
 
 
-import javax.sql.DataSource;
+import java.io.IOException;
 
 
 @Configuration
 public class AppConfig {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(AppConfig.class);
 
+    // Both lookups of a login; V16's indexes on LOWER(email) serve them (LoginEmailIndexPostgresTests).
+    static final String USERS_BY_EMAIL_QUERY = """
+            SELECT email,
+                   password,
+                   (enabled
+                       AND account_status = 'ACTIVE'
+                       AND (locked_until IS NULL OR locked_until <= CURRENT_TIMESTAMP)) AS enabled
+            FROM customers
+            WHERE LOWER(email) = LOWER(?)
+            """;
+
+    static final String AUTHORITIES_BY_EMAIL_QUERY = "SELECT email, authority FROM authorities WHERE LOWER(email) = LOWER(?)";
+
+
+    /**
+     * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a lock timeout
+     * in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
+     * UncategorizedSQLException (500).
+     */
     @Bean
-    UserDetailsManager users(DataSource dataSource) {
-        JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager(dataSource);
+    UserDetailsManager users(JdbcTemplate jdbcTemplate) {
+        JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager();
+        userDetailsManager.setJdbcTemplate(jdbcTemplate);
         userDetailsManager.setCreateUserSql("INSERT INTO customers (email, password, enabled) VALUES (?,?,?)");
         userDetailsManager.setCreateAuthoritySql("INSERT INTO authorities (email, authority) values (?,?)");
-        userDetailsManager.setUsersByUsernameQuery("""
-                SELECT email,
-                       password,
-                       (enabled
-                           AND account_status = 'ACTIVE'
-                           AND (locked_until IS NULL OR locked_until <= CURRENT_TIMESTAMP)) AS enabled
-                FROM customers
-                WHERE LOWER(email) = LOWER(?)
-                """);
-        userDetailsManager.setAuthoritiesByUsernameQuery("SELECT email, authority FROM authorities WHERE LOWER(email) = LOWER(?)");
+        userDetailsManager.setUsersByUsernameQuery(USERS_BY_EMAIL_QUERY);
+        userDetailsManager.setAuthoritiesByUsernameQuery(AUTHORITIES_BY_EMAIL_QUERY);
         return userDetailsManager;
     }
 
@@ -63,11 +91,34 @@ public class AppConfig {
     @Bean
     public SecurityFilterChain filterChain(
             HttpSecurity http,
+            AuthenticationConfiguration authenticationConfiguration,
+            ObjectProvider<ObjectPostProcessor<AuthenticationManager>> authenticationManagerPostProcessor,
+            ObjectProvider<ReadYourWritesTracker> readYourWrites,
             RateLimitingFilter rateLimitingFilter,
             CustomerService customerService,
             ApiErrorResponseWriter apiErrorResponseWriter
     ) throws Exception {
+        // The password check (a ProviderManager) goes through the post-processor that adds Spring Security's
+        // authentication observation, as the manager HttpSecurity builds by default does: the observation covers the
+        // same work and keeps its authentication_method tag.
+        AuthenticationManager passwordCheck = authenticationManagerPostProcessor
+                .getIfUnique(ObjectPostProcessor::identity)
+                .postProcess(authenticationConfiguration.getAuthenticationManager());
+        // A login records itself (last_login_at, its failed attempts reset) inside the authentication, before Spring
+        // Security saves the signed-in session. When the database is too busy for that update, the login fails as a
+        // whole: the failure handler answers 503 and no session exists, as for a wrong password it cannot count, so
+        // the answer never tells a right password from a wrong one.
+        AuthenticationManager recordingLogin = authentication -> {
+            Authentication result = passwordCheck.authenticate(authentication);
+            try {
+                customerService.recordSuccessfulLogin(result.getName());
+            } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
+                throw new AuthenticationServiceException("The login could not be recorded", busy);
+            }
+            return result;
+        };
         http
+                .authenticationManager(recordingLogin)
                 // No CSRF token (CodeQL java/spring-disabled-csrf-protection, accepted): the API is JSON over fetch
                 // from the same origin, and the session cookie is SameSite=Lax (application.yml), so a browser sends
                 // it on no cross-site POST, PUT, PATCH or DELETE, the login form included. What Lax leaves open is
@@ -108,6 +159,9 @@ public class AppConfig {
                                 .requestMatchers(HttpMethod.PATCH, "/admin/menu-items/*", "/admin/restaurants/*").hasRole("ADMIN")
                                 .requestMatchers("/admin/menu-items/*/stock").hasRole("ADMIN")
                                 .requestMatchers(HttpMethod.PATCH, "/orders/*/status").hasRole("ADMIN")
+                                // An unpaid PLACED order takes stock that only its cancel gives back: an admin tool
+                                // (a phone order), or any login could hold an item's remainder without paying.
+                                .requestMatchers(HttpMethod.POST, "/cart/checkout").hasRole("ADMIN")
                                 .requestMatchers(HttpMethod.POST, "/dead-letters/*/replay").hasRole("ADMIN")
                                 .requestMatchers("/admin/audit-log").hasRole("ADMIN")
                                 // Fulfilment: merchant endpoints are scoped to the merchant's restaurant in the service.
@@ -121,6 +175,8 @@ public class AppConfig {
                                 .requestMatchers("/admin/after-sales/**", "/admin/after-sales").hasRole("ADMIN")
                                 .requestMatchers("/admin/refunds/**", "/admin/refunds").hasRole("ADMIN")
                                 .requestMatchers("/rider/**").hasRole("RIDER")
+                                // A new /admin route without a rule of its own above is still admin-only.
+                                .requestMatchers("/admin/**").hasRole("ADMIN")
                                 .anyRequest().authenticated()
                 )
                 .exceptionHandling(exception -> exception
@@ -148,12 +204,27 @@ public class AppConfig {
                 )
                 .formLogin(form -> form
                         .successHandler((req, res, auth) -> {
-                            customerService.recordSuccessfulLogin(auth.getName());
+                            // recordingLogin's update committed before the session existed: its read-your-writes
+                            // window goes into the session now (the tracker exists only with read replicas).
+                            readYourWrites.ifAvailable(ReadYourWritesTracker::recordWrite);
                             res.setStatus(HttpStatus.OK.value());
                         })
                         .failureHandler((req, res, ex) -> {
-                            if (!(ex instanceof LockedException) && !(ex instanceof DisabledException)) {
-                                customerService.recordFailedLoginAttempt(req.getParameter("username"));
+                            // The account lookup or the login's own update (recordingLogin) waited out the database:
+                            // the attempt has no outcome to count.
+                            if (ex instanceof AuthenticationServiceException
+                                    && (ex.getCause() instanceof PessimisticLockingFailureException
+                                    || ex.getCause() instanceof QueryTimeoutException)) {
+                                writeDatabaseBusy(apiErrorResponseWriter, req, res, ex.getCause());
+                                return;
+                            }
+                            try {
+                                if (!(ex instanceof LockedException) && !(ex instanceof DisabledException)) {
+                                    customerService.recordFailedLoginAttempt(req.getParameter("username"));
+                                }
+                            } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
+                                writeDatabaseBusy(apiErrorResponseWriter, req, res, busy);
+                                return;
                             }
                             apiErrorResponseWriter.write(
                                     req,
@@ -169,5 +240,28 @@ public class AppConfig {
                         .logoutSuccessHandler(new HttpStatusReturningLogoutSuccessHandler(HttpStatus.OK))
                 );
         return http.build();
+    }
+
+
+    /**
+     * The login's account lookup or update hit lock_timeout, a deadlock or statement_timeout: the 503 and the WARN line
+     * of ApiExceptionHandler, which does not reach the form login's handlers in the security filter chain.
+     */
+    private static void writeDatabaseBusy(
+            ApiErrorResponseWriter apiErrorResponseWriter,
+            HttpServletRequest request,
+            HttpServletResponse response,
+            Throwable ex
+    ) throws IOException {
+        LOGGER.warn("Database busy, answered 503: POST /login: {}", ex.toString());
+        // Before the body: a header set once the writer has committed the response is dropped.
+        response.setHeader(HttpHeaders.RETRY_AFTER, "1");
+        apiErrorResponseWriter.write(
+                request,
+                response,
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "Service temporarily unavailable, please retry"
+        );
     }
 }

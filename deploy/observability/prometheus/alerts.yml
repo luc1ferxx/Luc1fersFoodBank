@@ -67,7 +67,7 @@ groups:
           severity: critical
         annotations:
           summary: More than 5% of OnlineOrder requests fail with 5xx
-          description: '{{ $value | humanizePercentage }} of requests answered 5xx over the last 5 minutes. 503 SERVICE_UNAVAILABLE means the Hikari pool is saturated; check the Hikari pending panel.'
+          description: '{{ $value | humanizePercentage }} of requests answered 5xx over the last 5 minutes. 503 SERVICE_UNAVAILABLE means the Hikari pool is saturated (check the Hikari pending panel) or statements hit lock_timeout or statement_timeout (WARN lines "Database busy, answered 503").'
 
       # Multi-window burn rate on the latency objective (1% budget): 14.4x burns 2% of a 30-day budget in an hour.
       - alert: OnlineOrderLatencySLOFastBurn

@@ -19,6 +19,9 @@ import org.springframework.test.context.DynamicPropertySource;
 
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Map;
 
 
@@ -152,6 +155,76 @@ class H2CartCheckoutIntegrationTests {
                 customerId, placed.id(), "PAID", "h2-admin-paid-key-" + System.nanoTime()).status());
         Assertions.assertEquals(0, countPayments(placed.id()));
         Assertions.assertEquals(1, countPayments(paid.id()));
+    }
+
+
+    /**
+     * The payment's idempotency fingerprint takes only the card's last four digits, so the hash the checkout stores is
+     * the same for two cards that differ only in the middle digits, and a replay with such a card is the same request.
+     * Other last four digits make another request.
+     */
+    @Test
+    void paymentCheckout_shouldFingerprintTheCardByItsLastFourDigitsOnly() {
+        Long customerId = customerId("demo@example.com");
+        cartService.clearCart(customerId);
+        String first = "h2-card-first-" + System.nanoTime();
+        String second = "h2-card-second-" + System.nanoTime();
+
+        cartService.addMenuItemToCart(customerId, 1L);
+        OrderDto paid = paymentService.payAndCheckout(customerId, first, card("4242424242424242"));
+        cartService.addMenuItemToCart(customerId, 1L);
+        paymentService.payAndCheckout(customerId, second, card("4242000000004242"));
+
+        Assertions.assertEquals(storedRequestHash(customerId, first), storedRequestHash(customerId, second));
+        Assertions.assertEquals(paid.id(),
+                paymentService.payAndCheckout(customerId, first, card("5555666677774242")).id());
+        Assertions.assertThrows(ConflictException.class,
+                () -> paymentService.payAndCheckout(customerId, first, card("4242424242424243")));
+    }
+
+
+    /**
+     * The previous release fingerprinted the whole card number. A replay with the same key and card of a checkout it
+     * completed is compared with that fingerprint too, computed from the replay and never stored, so it gets its order;
+     * a card that differs in any digit is still another request.
+     */
+    @Test
+    void paymentCheckout_shouldReplayACheckoutThePreviousReleaseCompleted() throws Exception {
+        Long customerId = customerId("demo@example.com");
+        cartService.clearCart(customerId);
+        String key = "h2-previous-release-" + System.nanoTime();
+
+        cartService.addMenuItemToCart(customerId, 1L);
+        // The fingerprint the previous release's PaymentService passed for this card.
+        OrderDto paid = cartService.checkoutWithIdempotency(
+                customerId, "PAID", key, sha256Hex(customerId + "|Demo User|4242424242424242|12/30"));
+        String stored = storedRequestHash(customerId, key);
+
+        Assertions.assertEquals(paid.id(), paymentService.payAndCheckout(customerId, key, card("4242424242424242")).id());
+        Assertions.assertEquals(stored, storedRequestHash(customerId, key));
+        Assertions.assertThrows(ConflictException.class,
+                () -> paymentService.payAndCheckout(customerId, key, card("4242000000004242")));
+    }
+
+
+    private static PaymentCheckoutBody card(String cardNumber) {
+        return new PaymentCheckoutBody("Demo User", cardNumber, "12/30", "123");
+    }
+
+
+    private static String sha256Hex(String value) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(hash);
+    }
+
+
+    private String storedRequestHash(Long customerId, String idempotencyKey) {
+        return jdbcTemplate.queryForObject(
+                "SELECT request_hash FROM idempotency_requests WHERE customer_id = ? AND idempotency_key = ?",
+                String.class,
+                customerId,
+                idempotencyKey
+        );
     }
 
 

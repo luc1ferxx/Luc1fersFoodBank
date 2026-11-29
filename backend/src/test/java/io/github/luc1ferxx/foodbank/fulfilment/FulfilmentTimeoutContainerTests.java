@@ -28,8 +28,8 @@ import java.util.Map;
 /**
  * The timeout paths end to end on PostgreSQL, Redis and Kafka: pay at a staffed restaurant -> no accept ->
  * auto-cancelled (MERCHANT_TIMEOUT); pay at a restaurant without a merchant account -> never auto-cancelled; and an
- * unpaid order cancelled by the payment timeout. Own class (and containers) because its timeouts are short; the happy
- * paths in {@link FulfilmentFlowContainerTests} run with a long accept timeout.
+ * admin's unpaid order cancelled by the payment timeout. Own class (and containers) because its timeouts are short;
+ * the happy paths in {@link FulfilmentFlowContainerTests} run with a long accept timeout.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers(disabledWithoutDocker = true)
@@ -66,8 +66,9 @@ class FulfilmentTimeoutContainerTests extends FulfilmentContainerTestSupport {
         Long paidOrderId = payForItemOf(customer, "Fashion Wok", "e2e-timeout-" + System.nanoTime());
         String otherCustomer = signUpAndLogin();
         Long unstaffedOrderId = payForItemOf(otherCustomer, newRestaurantWithoutStaff(), "e2e-unstaffed-" + System.nanoTime());
-        addToCart(customer, menuItemOf("SGD Tofu House"));
-        HttpHeaders checkoutHeaders = headers(customer);
+        // Only an admin can place an unpaid order.
+        addToCart(admin, menuItemOf("SGD Tofu House"));
+        HttpHeaders checkoutHeaders = headers(admin);
         checkoutHeaders.set("Idempotency-Key", "e2e-placed-" + System.nanoTime());
         ResponseEntity<Map> placed = restTemplate.exchange(
                 url("/cart/checkout"), HttpMethod.POST, new HttpEntity<>(null, checkoutHeaders), Map.class);
@@ -83,8 +84,8 @@ class FulfilmentTimeoutContainerTests extends FulfilmentContainerTestSupport {
                 "CANCELLED".equals(orderOf(customer, paidOrderId).get("status")));
         Assertions.assertEquals("MERCHANT_TIMEOUT", orderOf(customer, paidOrderId).get("cancel_reason"));
         await("the payment timeout to cancel the placed order", timeoutWait, () ->
-                "CANCELLED".equals(orderOf(customer, placedOrderId).get("status")));
-        Assertions.assertEquals("PAYMENT_TIMEOUT", orderOf(customer, placedOrderId).get("cancel_reason"));
+                "CANCELLED".equals(orderOf(admin, placedOrderId).get("status")));
+        Assertions.assertEquals("PAYMENT_TIMEOUT", orderOf(admin, placedOrderId).get("cancel_reason"));
 
         Map<?, ?> notification = awaitValue("the timeout notification", EVENT_WAIT, () -> {
             Map<?, ?> cancelled = notificationOf(customer, paidOrderId, "order.cancelled");
