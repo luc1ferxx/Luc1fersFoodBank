@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -298,7 +299,7 @@ class StaffAuditIntegrationTests {
         customerService.signUp(email, "demo123", "Audit", "Customer");
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
-        return cartService.checkout(customerId, "PAID");
+        return cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
     }
 
 

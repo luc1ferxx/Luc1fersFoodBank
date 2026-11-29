@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.fulfilment.order;
 
 
 import io.github.luc1ferxx.foodbank.audit.AuditLogService;
+import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
@@ -52,6 +53,7 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 @ExtendWith(MockitoExtension.class)
@@ -451,11 +453,12 @@ class OrderLifecycleCommandsTests {
 
 
     @Test
-    void cancelOrder_byCustomer_shouldRecordCustomerCancelledReason() {
+    void customerCancel_shouldRecordCustomerCancelledReason() {
+        stubFirstIdempotentAttempt(1L, "cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(ORDER_ID, 1L)).thenReturn(order("PAID", RESTAURANT_ID));
         stubCompareAndSet();
 
-        OrderDto cancelled = orderService.cancelOrder(1L, ORDER_ID);
+        OrderDto cancelled = orderService.idempotentCancelOrder(1L, ORDER_ID, "cancel-key");
 
         Assertions.assertEquals(OrderLifecycleCommands.CUSTOMER_CANCELLED, cancelled.cancelReason());
     }
@@ -741,11 +744,12 @@ class OrderLifecycleCommandsTests {
 
 
     @Test
-    void cancelOrder_byCustomer_shouldRecordTheCustomer() {
+    void customerCancel_shouldRecordTheCustomer() {
+        stubFirstIdempotentAttempt(1L, "cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(ORDER_ID, 1L)).thenReturn(order("PAID", RESTAURANT_ID));
         stubCompareAndSet();
 
-        orderService.cancelOrder(1L, ORDER_ID);
+        orderService.idempotentCancelOrder(1L, ORDER_ID, "cancel-key");
 
         Mockito.verify(orderStatusHistoryService).record(
                 Mockito.eq(ORDER_ID),
@@ -911,6 +915,27 @@ class OrderLifecycleCommandsTests {
 
         Mockito.verifyNoInteractions(orderRepository, orderEventOutboxService, orderStatusHistoryService,
                 cancellationRefunds);
+    }
+
+
+    /**
+     * The first attempt with this key: the PROCESSING row is inserted and then read back with the hash it was
+     * inserted with.
+     */
+    private void stubFirstIdempotentAttempt(Long actorCustomerId, String key) {
+        AtomicReference<String> insertedHash = new AtomicReference<>();
+        Mockito.when(idempotencyRequestInitializer.insertIfAbsent(
+                Mockito.eq(actorCustomerId), Mockito.anyString(), Mockito.eq(key), Mockito.anyString(),
+                Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any()
+        )).thenAnswer(invocation -> {
+            insertedHash.set(invocation.getArgument(3));
+            return 1;
+        });
+        Mockito.when(idempotencyRequestRepository.lockByCustomerIdAndScopeAndIdempotencyKey(
+                Mockito.eq(actorCustomerId), Mockito.anyString(), Mockito.eq(key)
+        )).thenAnswer(invocation -> new IdempotencyRequestEntity(
+                77L, actorCustomerId, invocation.getArgument(1), key, insertedHash.get(), "PROCESSING", null,
+                LocalDateTime.now(), LocalDateTime.now()));
     }
 
 

@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -350,7 +351,7 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
                 String inRound = "round " + round;
                 long burger = menuItem(restaurant, "Burger " + round, 2);
                 long owner = shopper(burger, 1);
-                OrderDto o = cartService.checkout(owner, "PAID");
+                OrderDto o = cartService.checkoutWithIdempotency(owner, "PAID", UUID.randomUUID().toString());
                 Assertions.assertEquals(1, stock(burger), inRound);
                 long z = shopper(burger, 1);
                 Callable<String> cancelCommand =

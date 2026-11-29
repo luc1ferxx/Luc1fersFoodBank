@@ -15,6 +15,7 @@ import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.EventSequenceTracker;
@@ -434,7 +435,8 @@ class StaleEventPostgresIntegrationTests {
                 JOIN restaurants ON restaurants.id = menu_items.restaurant_id
                 WHERE restaurants.name = 'Burger King'
                 """, Long.class));
-        return new PaidOrder(cartService.checkout(customerId, "PAID").id(), customerId);
+        return new PaidOrder(
+                cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString()).id(), customerId);
     }
 
 
@@ -499,7 +501,7 @@ class StaleEventPostgresIntegrationTests {
     private long openedAfterSalesCase() {
         PaidOrder order = paidBurgerKingOrder();
         for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(order.id(), status);
+            orderService.transitionOrderStatus(order.id(), status, OrderActor.system());
         }
         Long orderId = order.id();
         return afterSalesCustomerService.open(

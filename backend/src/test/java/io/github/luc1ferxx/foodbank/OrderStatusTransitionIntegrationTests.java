@@ -7,6 +7,7 @@ import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderHistoryItemEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.repository.CartRepository;
 import io.github.luc1ferxx.foodbank.repository.CustomerRepository;
 import io.github.luc1ferxx.foodbank.repository.MenuItemRepository;
@@ -80,7 +81,7 @@ class OrderStatusTransitionIntegrationTests {
     void transitionOrderStatus_whenSuccessful_shouldCommitUpdatedOrderAndOutboxEventTogether() throws Exception {
         SeededOrder seededOrder = createPaidOrderWithHistory();
 
-        orderService.transitionOrderStatus(seededOrder.orderId(), "ACCEPTED");
+        orderService.transitionOrderStatus(seededOrder.orderId(), "ACCEPTED", OrderActor.system());
 
         OrderEntity updatedOrder = orderRepository.findById(seededOrder.orderId()).orElseThrow();
         Assertions.assertEquals("ACCEPTED", updatedOrder.status());
@@ -102,7 +103,7 @@ class OrderStatusTransitionIntegrationTests {
 
         Assertions.assertThrows(
                 ConflictException.class,
-                () -> orderService.transitionOrderStatus(seededOrder.orderId(), "CANCELLED")
+                () -> orderService.transitionOrderStatus(seededOrder.orderId(), "CANCELLED", OrderActor.system())
         );
 
         OrderEntity unchangedOrder = orderRepository.findById(seededOrder.orderId()).orElseThrow();

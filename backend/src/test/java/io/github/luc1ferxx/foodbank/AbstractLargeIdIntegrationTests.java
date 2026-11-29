@@ -32,6 +32,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 /**
@@ -197,7 +198,7 @@ abstract class AbstractLargeIdIntegrationTests {
                 "SELECT COUNT(*) FROM order_payments WHERE order_id = ?", Long.class, orderId));
         Assertions.assertEquals(
                 List.of(orderId),
-                orderService.getOrdersByCustomerId(customerId).stream().map(OrderDto::id).toList()
+                orderService.getOrdersByCustomerId(customerId, 50).stream().map(OrderDto::id).toList()
         );
 
         // The consumers of order.paid: notifications, merchant inbox, deadlines.
@@ -238,7 +239,8 @@ abstract class AbstractLargeIdIntegrationTests {
 
         // A second order, left unpaid until its payment deadline fires.
         cartService.addMenuItemToCart(customerId, menuItemId);
-        long placedOrderId = cartService.checkout(customerId, "PLACED").id();
+        long placedOrderId =
+                cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString()).id();
         Assertions.assertEquals(0L, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM order_payments WHERE order_id = ?", Long.class, placedOrderId));
         orderDeadlineService.handle(latestOrderEvent(placedOrderId, "order.created"));

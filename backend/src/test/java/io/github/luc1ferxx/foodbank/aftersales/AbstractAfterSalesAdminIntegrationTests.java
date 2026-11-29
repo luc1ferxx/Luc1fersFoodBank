@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 
@@ -582,9 +584,9 @@ abstract class AbstractAfterSalesAdminIntegrationTests {
         for (Long menuItemId : menuItemIds) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        OrderDto paid = cartService.checkout(customer.id(), "PAID");
+        OrderDto paid = cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
         for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), status);
+            orderService.transitionOrderStatus(paid.id(), status, OrderActor.system());
         }
         OrderEntity completed = orderRepository.findById(paid.id()).orElseThrow();
         return new CompletedOrder(paid.id(), completed.orderNo(), completed.total());

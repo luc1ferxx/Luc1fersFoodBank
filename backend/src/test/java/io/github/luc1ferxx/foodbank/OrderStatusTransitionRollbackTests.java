@@ -6,6 +6,7 @@ import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.entity.MenuItemEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderHistoryItemEntity;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.repository.CartRepository;
 import io.github.luc1ferxx.foodbank.repository.CustomerRepository;
 import io.github.luc1ferxx.foodbank.repository.MenuItemRepository;
@@ -96,7 +97,7 @@ class OrderStatusTransitionRollbackTests {
 
         IllegalStateException ex = Assertions.assertThrows(
                 IllegalStateException.class,
-                () -> orderService.transitionOrderStatus(seededOrder.orderId(), "ACCEPTED")
+                () -> orderService.transitionOrderStatus(seededOrder.orderId(), "ACCEPTED", OrderActor.system())
         );
 
         Assertions.assertTrue(ex.getMessage().contains("forced outbox failure during status transition"));

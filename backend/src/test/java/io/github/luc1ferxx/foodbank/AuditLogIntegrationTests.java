@@ -9,6 +9,7 @@ import io.github.luc1ferxx.foodbank.aftersales.AfterSalesTransitions;
 import io.github.luc1ferxx.foodbank.aftersales.AfterSalesTrigger;
 import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.audit.AuditLogService;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
@@ -36,6 +37,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -441,7 +443,7 @@ class AuditLogIntegrationTests {
         String email = signUp();
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
-        return cartService.checkout(customerId, "PAID");
+        return cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
     }
 
 
@@ -460,9 +462,9 @@ class AuditLogIntegrationTests {
         String email = signUp();
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
-        OrderDto order = cartService.checkout(customerId, "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
         for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(order.id(), status);
+            orderService.transitionOrderStatus(order.id(), status, OrderActor.system());
         }
         MockHttpSession customer = login(email, "demo123");
         String opened = mockMvc.perform(post("/orders/{id}/after-sales", order.id())

@@ -215,24 +215,6 @@ public class CartService {
 
 
     @Transactional
-    public OrderDto checkout(Long customerId) {
-        return recordCheckoutAttempt(customerId, "PLACED", () -> {
-            CartEntity cart = getRequiredLockedCart(customerId);
-            return checkoutInternal(customerId, cart, "PLACED", null);
-        });
-    }
-
-
-    @Transactional
-    public OrderDto checkout(Long customerId, String status) {
-        return recordCheckoutAttempt(customerId, status, () -> {
-            CartEntity cart = getRequiredLockedCart(customerId);
-            return checkoutInternal(customerId, cart, status, null);
-        });
-    }
-
-
-    @Transactional
     public OrderDto checkoutWithIdempotency(Long customerId, String status, String idempotencyKey) {
         return checkoutWithIdempotency(customerId, status, idempotencyKey, buildDefaultRequestHash(status));
     }

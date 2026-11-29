@@ -39,6 +39,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 
@@ -233,7 +234,7 @@ abstract class AbstractStockIntegrationTests {
         Assertions.assertTrue(burger < shake, "taken in ascending id order, so the burger first");
         addToCart(erin.id(), burger, 1);
         addToCart(erin.id(), shake, 1);
-        OrderDto order = cartService.checkout(erin.id(), "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(erin.id(), "PAID", UUID.randomUUID().toString());
         limit(burger, 5);
         limit(shake, 0);
         List<OrderItemEntity> lines = order.items().stream()
@@ -308,7 +309,7 @@ abstract class AbstractStockIntegrationTests {
         addToCart(mia.id(), burger, 1);
 
         Assertions.assertEquals(List.of(burger, shake), menuItemRepository.findStockLimitedIds(List.of(shake, burger)));
-        OrderDto order = cartService.checkout(mia.id(), "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(mia.id(), "PAID", UUID.randomUUID().toString());
         List<OrderHistoryItemEntity> reserved = orderHistoryItemRepository.findStockReservedByOrderId(order.id());
 
         Assertions.assertEquals(List.of(burger, shake), reserved.stream().map(OrderHistoryItemEntity::menuItemId).toList());
@@ -672,7 +673,7 @@ abstract class AbstractStockIntegrationTests {
      */
     OrderDto order(long customerId, String status, long menuItemId, int quantity) {
         addToCart(customerId, menuItemId, quantity);
-        OrderDto order = cartService.checkout(customerId, status);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, status, UUID.randomUUID().toString());
         Assertions.assertEquals(status, order.status());
         return order;
     }

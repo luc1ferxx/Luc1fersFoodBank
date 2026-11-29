@@ -132,12 +132,6 @@ public class OrderService implements OrderLifecycleCommands {
     }
 
 
-    @Transactional(readOnly = true)
-    public List<OrderDto> getOrdersByCustomerId(Long customerId) {
-        return getOrdersByCustomerId(customerId, 50);
-    }
-
-
     /**
      * The customer's newest orders with their items (GET /orders). Read-only: a replica read when replicas are
      * configured, except within the customer's read-your-writes window after their own checkout or cancel.
@@ -174,15 +168,9 @@ public class OrderService implements OrderLifecycleCommands {
 
 
     /**
-     * A status change without a known actor (recorded as SYSTEM). The admin endpoint uses
+     * A status change by {@code actor}, with no idempotency record or audit entry. The admin endpoint uses
      * {@link #idempotentTransitionOrderStatus}.
      */
-    @Transactional
-    public OrderDto transitionOrderStatus(Long orderId, String targetStatus) {
-        return transitionOrderStatus(orderId, targetStatus, OrderActor.system());
-    }
-
-
     @Transactional
     public OrderDto transitionOrderStatus(Long orderId, String targetStatus, OrderActor actor) {
         OrderEntity order = orderRepository.lockById(orderId);
@@ -250,22 +238,6 @@ public class OrderService implements OrderLifecycleCommands {
                     return result.order();
                 }
         );
-    }
-
-
-    @Transactional
-    public OrderDto cancelOrder(Long customerId, Long orderId) {
-        OrderEntity order = orderRepository.lockByIdAndCustomerId(orderId, customerId);
-        if (order == null) {
-            throw new ResourceNotFoundException("Order not found");
-        }
-        return transitionLockedOrder(
-                order,
-                OrderTrigger.CUSTOMER_CANCEL,
-                OrderStatus.CANCELLED,
-                OrderLifecycleCommands.CUSTOMER_CANCELLED,
-                OrderActor.customer(customerId)
-        ).order();
     }
 
 

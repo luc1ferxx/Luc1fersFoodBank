@@ -105,7 +105,7 @@ class OrderNumberPostgresIntegrationTests {
         long before = System.currentTimeMillis();
         cartService.addMenuItemToCart(customerId, 1L);
 
-        OrderDto order = cartService.checkout(customerId);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
 
         Assertions.assertNotNull(order.orderNo());
         Assertions.assertNotEquals(order.id(), order.orderNo());
@@ -130,7 +130,7 @@ class OrderNumberPostgresIntegrationTests {
     void notifications_shouldNameTheOrderByItsPublicNumber() throws Exception {
         Long customerId = customerId();
         cartService.addMenuItemToCart(customerId, 1L);
-        OrderDto order = cartService.checkout(customerId);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
 
         List<OrderEventItem> items = order.items().stream()
                 .map(item -> new OrderEventItem(

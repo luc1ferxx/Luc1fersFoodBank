@@ -12,6 +12,7 @@ import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.service.CartService;
@@ -40,6 +41,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -421,9 +423,9 @@ class ApiContractIntegrationTests {
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
         cartService.addMenuItemToCart(customerId, 1L);
-        OrderDto order = cartService.checkout(customerId, "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
         for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(order.id(), status);
+            orderService.transitionOrderStatus(order.id(), status, OrderActor.system());
         }
 
         JsonNode overview = json(mockMvc.perform(get("/after-sales/cases").session(session))
@@ -562,7 +564,7 @@ class ApiContractIntegrationTests {
         signUpAndLogInAs(email);
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
-        OrderDto order = cartService.checkout(customerId, "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
         String orderNo = String.valueOf(order.orderNo());
         merchantInboxService.handle(latestOrderEvent(order.id(), "order.paid"));
         MockHttpSession merchant = logIn("merchant.burgerking@example.com", "merchant123");

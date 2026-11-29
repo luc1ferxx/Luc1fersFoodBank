@@ -5,6 +5,7 @@ import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
@@ -39,6 +40,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
@@ -364,7 +366,7 @@ abstract class AbstractAfterSalesDeadlineIntegrationTests {
         Customer frank = customer("after-sales-micros-");
         OrderDto paid = paidOrder(frank);
         for (String next : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), next);
+            orderService.transitionOrderStatus(paid.id(), next, OrderActor.system());
         }
         AfterSalesCustomerService customers = new AfterSalesCustomerService(
                 caseRepository,
@@ -459,7 +461,7 @@ abstract class AbstractAfterSalesDeadlineIntegrationTests {
                 """, Long.class, BURGER_KING)) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        return cartService.checkout(customer.id(), "PAID");
+        return cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
     }
 
 
@@ -470,7 +472,7 @@ abstract class AbstractAfterSalesDeadlineIntegrationTests {
     AfterSalesCaseEntity caseIn(Customer customer, AfterSalesStatus status) {
         OrderDto paid = paidOrder(customer);
         for (String next : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), next);
+            orderService.transitionOrderStatus(paid.id(), next, OrderActor.system());
         }
         long caseId = afterSalesCustomerService.open(customer.id(), paid.id(), new OpenAfterSalesBody(
                 "WHOLE_ORDER", List.of(), "MISSING_ITEM", "The fries were missing."), "open-" + paid.id()).id();

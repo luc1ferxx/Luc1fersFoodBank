@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -801,7 +802,7 @@ class StaffAccountsPostgresIntegrationTests {
                 WHERE restaurants.name = ?
                 """, Long.class, restaurantName);
         cartService.addMenuItemToCart(customerId, menuItemId);
-        OrderDto order = cartService.checkout(customerId, "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
         // Only the order.accepted event matters here, so the accept is recorded as a SYSTEM transition.
         orderLifecycleCommands.transitionRestaurantOrder(
                 order.id(), order.restaurantId(), OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());

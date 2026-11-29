@@ -4,6 +4,7 @@ package io.github.luc1ferxx.foodbank.aftersales;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
@@ -34,6 +35,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -516,7 +518,7 @@ abstract class AbstractRefundExecutorIntegrationTests {
                 """, Long.class, BURGER_KING)) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        return cartService.checkout(customer.id(), "PAID");
+        return cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
     }
 
 
@@ -540,7 +542,7 @@ abstract class AbstractRefundExecutorIntegrationTests {
     AfterSalesCaseEntity approvedRequest(Customer customer) {
         OrderDto paid = paidOrder(customer);
         for (String next : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), next);
+            orderService.transitionOrderStatus(paid.id(), next, OrderActor.system());
         }
         long caseId = afterSalesCustomerService.open(customer.id(), paid.id(), new OpenAfterSalesBody(
                 "WHOLE_ORDER", List.of(), "MISSING_ITEM", "The fries were missing."), "open-" + paid.id()).id();

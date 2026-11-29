@@ -52,6 +52,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 @ExtendWith(MockitoExtension.class)
@@ -204,8 +205,9 @@ public class CartServiceTests {
                             order.createdAt(), order.restaurantId(), order.cancelReason());
                 });
         Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        OrderDto orderDto = cartService.checkout(customerId, "PAID");
+        OrderDto orderDto = cartService.checkoutWithIdempotency(customerId, "PAID", "checkout-key");
 
         ArgumentCaptor<OrderEntity> savedOrder = ArgumentCaptor.forClass(OrderEntity.class);
         Mockito.verify(orderRepository).save(savedOrder.capture());
@@ -215,7 +217,7 @@ public class CartServiceTests {
         Mockito.verify(orderEventOutboxService).enqueueOrderEvent(
                 Mockito.argThat(order -> Long.valueOf(9L).equals(order.restaurantId())),
                 Mockito.anyList(),
-                Mockito.isNull(),
+                Mockito.eq("checkout-key"),
                 Mockito.any()
         );
         // The creation is the order's first history entry, by the customer who checked out.
@@ -250,8 +252,9 @@ public class CartServiceTests {
                             order.createdAt(), order.restaurantId(), order.cancelReason());
                 });
         Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        cartService.checkout(customerId, "PAID");
+        cartService.checkoutWithIdempotency(customerId, "PAID", "checkout-key");
 
         // The capture is written after the order (its foreign key) and before the order event, in the checkout's
         // transaction.
@@ -260,8 +263,8 @@ public class CartServiceTests {
         InOrder inOrder = Mockito.inOrder(orderRepository, orderPaymentRepository, orderEventOutboxService);
         inOrder.verify(orderRepository).save(savedOrder.capture());
         inOrder.verify(orderPaymentRepository).save(payment.capture());
-        inOrder.verify(orderEventOutboxService).enqueueOrderEvent(Mockito.any(), Mockito.anyList(), Mockito.isNull(),
-                Mockito.any());
+        inOrder.verify(orderEventOutboxService).enqueueOrderEvent(Mockito.any(), Mockito.anyList(),
+                Mockito.eq("checkout-key"), Mockito.any());
         Assertions.assertNull(payment.getValue().id());
         Assertions.assertEquals(4L, payment.getValue().orderId());
         Assertions.assertEquals(customerId, payment.getValue().customerId());
@@ -288,8 +291,10 @@ public class CartServiceTests {
         Mockito.when(orderRepository.save(Mockito.any(OrderEntity.class)))
                 .thenReturn(new OrderEntity(4L, customerId, usd("10.00"), "PLACED", LocalDateTime.of(2026, 4, 4, 12, 0)));
         Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        Assertions.assertEquals("PLACED", cartService.checkout(customerId, "PLACED").status());
+        Assertions.assertEquals("PLACED",
+                cartService.checkoutWithIdempotency(customerId, "PLACED", "checkout-key").status());
 
         Mockito.verifyNoInteractions(orderPaymentRepository);
     }
@@ -312,10 +317,11 @@ public class CartServiceTests {
         Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
         Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(cartItems);
         Mockito.when(menuItemRepository.findAllById(List.of(3L, 4L))).thenReturn(menuItems);
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
         ConflictException conflict = Assertions.assertThrows(
                 ConflictException.class,
-                () -> cartService.checkout(customerId)
+                () -> cartService.checkoutWithIdempotency(customerId, "PLACED", "checkout-key")
         );
 
         Assertions.assertEquals(CartService.CART_HAS_MULTIPLE_RESTAURANTS, conflict.getCode());
@@ -350,15 +356,17 @@ public class CartServiceTests {
                             order.createdAt(), order.restaurantId(), order.cancelReason());
                 });
         Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        Assertions.assertEquals(status, cartService.checkout(customerId, status).status());
+        Assertions.assertEquals(status,
+                cartService.checkoutWithIdempotency(customerId, status, "checkout-key").status());
 
         InOrder steps = Mockito.inOrder(stockService, orderRepository, orderEventOutboxService, orderItemRepository,
                 cartRepository);
         steps.verify(stockService).requireInStock(List.of(cartItem), Map.of(menuItemId, menuItem));
         steps.verify(orderRepository).save(Mockito.any(OrderEntity.class));
-        steps.verify(orderEventOutboxService).enqueueOrderEvent(Mockito.any(), Mockito.anyList(), Mockito.isNull(),
-                Mockito.any());
+        steps.verify(orderEventOutboxService).enqueueOrderEvent(Mockito.any(), Mockito.anyList(),
+                Mockito.eq("checkout-key"), Mockito.any());
         steps.verify(orderItemRepository).deleteByCartId(cartId);
         steps.verify(cartRepository).updateTotal(cartId, amount("0.00"), "USD");
         steps.verify(stockService).reserve(4L, List.of(cartItem), Map.of(menuItemId, menuItem));
@@ -380,10 +388,11 @@ public class CartServiceTests {
         Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of(cartItem));
         Mockito.when(menuItemRepository.findAllById(List.of(menuItemId))).thenReturn(List.of(menuItem));
         Mockito.doThrow(outOfStock).when(stockService).requireInStock(List.of(cartItem), Map.of(menuItemId, menuItem));
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
         ConflictException conflict = Assertions.assertThrows(
                 ConflictException.class,
-                () -> cartService.checkout(customerId, "PAID")
+                () -> cartService.checkoutWithIdempotency(customerId, "PAID", "checkout-key")
         );
 
         Assertions.assertSame(outOfStock, conflict);
@@ -499,13 +508,15 @@ public class CartServiceTests {
         Mockito.when(menuItemRepository.findAllById(List.of(menuItemId))).thenReturn(List.of(menuItem));
         Mockito.when(orderRepository.save(Mockito.any(OrderEntity.class))).thenReturn(savedOrder);
         Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of(savedHistoryItem));
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        OrderDto orderDto = cartService.checkout(customerId);
+        OrderDto orderDto = cartService.checkoutWithIdempotency(customerId, "PLACED", "checkout-key");
 
         Assertions.assertEquals(orderId, orderDto.id());
         Assertions.assertEquals("PLACED", orderDto.status());
         Assertions.assertEquals(1, orderDto.items().size());
-        Mockito.verify(orderEventOutboxService).enqueueOrderEvent(savedOrder, orderDto.items(), null, savedOrder.createdAt());
+        Mockito.verify(orderEventOutboxService).enqueueOrderEvent(savedOrder, orderDto.items(), "checkout-key",
+                savedOrder.createdAt());
         Mockito.verify(metricsService).recordCheckoutSuccess("PLACED");
         Mockito.verify(orderItemRepository).deleteByCartId(cartId);
         Mockito.verify(cartRepository).updateTotal(cartId, amount("0.00"), "USD");
@@ -520,10 +531,11 @@ public class CartServiceTests {
 
         Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
         Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
         Assertions.assertThrows(
                 io.github.luc1ferxx.foodbank.exception.BadRequestException.class,
-                () -> cartService.checkout(customerId)
+                () -> cartService.checkoutWithIdempotency(customerId, "PLACED", "checkout-key")
         );
 
         Mockito.verify(metricsService).recordCheckoutFailure("BadRequestException");
@@ -771,8 +783,9 @@ public class CartServiceTests {
                 });
         Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        OrderDto order = cartService.checkout(customerId, "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", "checkout-key");
 
         Assertions.assertEquals(new BigDecimal("0.50"), order.totalPrice());
         Assertions.assertEquals("EUR", order.currency());
@@ -803,8 +816,10 @@ public class CartServiceTests {
         Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(usdCart);
         Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(cartItems);
         Mockito.when(menuItemRepository.findAllById(List.of(3L, 4L))).thenReturn(menuItems);
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
 
-        Assertions.assertThrows(CurrencyMismatchException.class, () -> cartService.checkout(customerId));
+        Assertions.assertThrows(CurrencyMismatchException.class,
+                () -> cartService.checkoutWithIdempotency(customerId, "PLACED", "checkout-key"));
 
         Mockito.verify(orderRepository, Mockito.never()).save(Mockito.any());
         Mockito.verifyNoInteractions(orderEventOutboxService);
@@ -831,6 +846,27 @@ public class CartServiceTests {
 
         Assertions.assertEquals(CartService.CART_TOTAL_TOO_LARGE, rejected.getCode());
         Mockito.verify(cartRepository, Mockito.never()).updateTotal(Mockito.anyLong(), Mockito.any(), Mockito.any());
+    }
+
+
+    /**
+     * The first attempt with this key: the PROCESSING row is inserted and then read back with the hash it was
+     * inserted with.
+     */
+    private void stubFirstIdempotentAttempt(Long customerId, String key) {
+        AtomicReference<String> insertedHash = new AtomicReference<>();
+        Mockito.when(idempotencyRequestInitializer.insertIfAbsent(
+                Mockito.eq(customerId), Mockito.anyString(), Mockito.eq(key), Mockito.anyString(),
+                Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any()
+        )).thenAnswer(invocation -> {
+            insertedHash.set(invocation.getArgument(3));
+            return 1;
+        });
+        Mockito.when(idempotencyRequestRepository.lockByCustomerIdAndScopeAndIdempotencyKey(
+                Mockito.eq(customerId), Mockito.anyString(), Mockito.eq(key)
+        )).thenAnswer(invocation -> new IdempotencyRequestEntity(
+                10L, customerId, invocation.getArgument(1), key, insertedHash.get(), "PROCESSING", null,
+                LocalDateTime.now(), LocalDateTime.now()));
     }
 
 

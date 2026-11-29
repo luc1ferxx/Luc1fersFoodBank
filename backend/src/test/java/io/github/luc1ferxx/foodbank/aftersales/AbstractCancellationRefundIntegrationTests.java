@@ -9,6 +9,7 @@ import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
@@ -34,6 +35,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -133,7 +135,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
     void customerCancel_afterThePickup_shouldRefundHalfOfTheOrder() throws Exception {
         Customer frank = customer("cancel-refund-pickup-");
         OrderDto paid = paidOrder(frank, menuItem(BURGER_KING, 0), menuItem(BURGER_KING, 1));
-        orderService.transitionOrderStatus(paid.id(), "ACCEPTED");
+        orderService.transitionOrderStatus(paid.id(), "ACCEPTED", OrderActor.system());
         LocalDateTime pickedUpAt = LocalDateTime.of(2026, 10, 21, 9, 30, 15);
         deliveryCompletionService.handle(pickedUp(paid.id(), "pickup-" + paid.id(), pickedUpAt));
         // A second pickup (a reassigned delivery) keeps the first one.
@@ -159,7 +161,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
     void pickupAfterTheCancelOrTheCompletion_shouldNotBeRecorded() throws Exception {
         Customer hana = customer("cancel-refund-late-pickup-");
         OrderDto paid = paidOrder(hana, menuItem(BURGER_KING, 0));
-        orderService.transitionOrderStatus(paid.id(), "ACCEPTED");
+        orderService.transitionOrderStatus(paid.id(), "ACCEPTED", OrderActor.system());
         cancel(hana, paid.id(), "cancel-" + paid.id()).andExpect(status().isOk());
 
         deliveryCompletionService.handle(
@@ -170,9 +172,9 @@ abstract class AbstractCancellationRefundIntegrationTests {
         assertRefundOpened(paid.id());
 
         OrderDto completed = paidOrder(hana, menuItem(BURGER_KING, 1));
-        orderService.transitionOrderStatus(completed.id(), "ACCEPTED");
-        orderService.transitionOrderStatus(completed.id(), "PREPARING");
-        orderService.transitionOrderStatus(completed.id(), "COMPLETED");
+        orderService.transitionOrderStatus(completed.id(), "ACCEPTED", OrderActor.system());
+        orderService.transitionOrderStatus(completed.id(), "PREPARING", OrderActor.system());
+        orderService.transitionOrderStatus(completed.id(), "COMPLETED", OrderActor.system());
         deliveryCompletionService.handle(
                 pickedUp(completed.id(), "late-pickup-" + completed.id(), LocalDateTime.of(2026, 10, 21, 9, 0)));
         Assertions.assertNull(jdbcTemplate.queryForObject(
@@ -187,7 +189,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
     void adminCancel_afterThePickup_shouldRefundTheWholeOrder() throws Exception {
         Customer gina = customer("cancel-refund-pickup-admin-");
         OrderDto paid = paidOrder(gina, menuItem(BURGER_KING, 0));
-        orderService.transitionOrderStatus(paid.id(), "ACCEPTED");
+        orderService.transitionOrderStatus(paid.id(), "ACCEPTED", OrderActor.system());
         deliveryCompletionService.handle(
                 pickedUp(paid.id(), "pickup-" + paid.id(), LocalDateTime.of(2026, 10, 21, 9, 0)));
 
@@ -223,7 +225,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
     void cancel_ofAPaidOrderWithoutACaptureOrOfZero_shouldOpenNothing() throws Exception {
         Customer carol = customer("cancel-refund-nothing-");
         OrderDto markedPaid = placedOrder(carol, menuItem(BURGER_KING, 0));
-        orderService.transitionOrderStatus(markedPaid.id(), "PAID");
+        orderService.transitionOrderStatus(markedPaid.id(), "PAID", OrderActor.admin(adminId()));
         OrderDto free = paidOrder(carol, freeMenuItem(BURGER_KING));
         Assertions.assertEquals(Money.of("0.00", "USD"), Money.of(free.totalPrice(), free.currency()));
         Assertions.assertEquals(1, jdbcTemplate.queryForObject(
@@ -287,7 +289,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
 
         OrderDto completed = paidOrder(dave, menuItem(BURGER_KING, 1));
         for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(completed.id(), status);
+            orderService.transitionOrderStatus(completed.id(), status, OrderActor.system());
         }
         long requestId = json(openRequest(dave, completed.id(), "request-" + completed.id())
                 .andExpect(status().isOk())).get("id").asLong();
@@ -529,7 +531,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
         for (Long menuItemId : menuItemIds) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        OrderDto paid = cartService.checkout(customer.id(), "PAID");
+        OrderDto paid = cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
         Assertions.assertEquals("PAID", paid.status());
         return paid;
     }
@@ -542,7 +544,7 @@ abstract class AbstractCancellationRefundIntegrationTests {
         for (Long menuItemId : menuItemIds) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        OrderDto placed = cartService.checkout(customer.id());
+        OrderDto placed = cartService.checkoutWithIdempotency(customer.id(), "PLACED", UUID.randomUUID().toString());
         Assertions.assertEquals("PLACED", placed.status());
         return placed;
     }
