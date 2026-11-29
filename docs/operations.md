@@ -1325,7 +1325,9 @@ side.
   whose executor died is reclaimed after its lease and called again with the same key. `SimulatedRefundGateway`, the
   implementation in this repository, is idempotent: it answers `SIMREF-` and a hash of the key. It fails the first
   `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS` (0) attempts of every refund as retryable, for demos and tests. A
-  real gateway has to deduplicate on the key too.
+  real gateway has to deduplicate on the key too, and before one is connected the key needs a part unique to the
+  database or environment: case ids repeat after a restore from an older backup and across environments
+  (docs/after-sales.md "Refund execution").
 
 | Setting (`app.after-sales.*`) | Default | Variable |
 | --- | --- | --- |

@@ -178,7 +178,11 @@ gateway key, so a retry after an attempt that did refund gets the same refund ba
 The gateway here is `SimulatedRefundGateway`. It refunds every request with the reference `SIMREF-` followed by the
 first 20 hex digits of the SHA-256 of the gateway key (so the same key always gets the same refund), and fails the
 first `refund-gateway.fail-first-attempts` attempts of every refund with a retryable "simulated gateway timeout". It
-never fails permanently. A real provider would implement `RefundGateway`.
+never fails permanently. A real provider would implement `RefundGateway`. Case ids are unique only within one
+database, so after a restore from an older backup, or in a second environment on the same gateway account, a new case
+can repeat an earlier case's key, and the provider would answer its refund as a replay of the earlier one instead of
+paying it. Before a real provider is connected, the key must also carry something unique to the database or
+environment.
 
 ## After-sales APIs
 
