@@ -27,7 +27,7 @@
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/cart/checkout` | Check out the admin's own cart as an unpaid `PLACED` order (for example a phone order, marked paid later with `PATCH /orders/{orderId}/status`), with idempotency key; it takes stock like a paid checkout, with the same `409 OUT_OF_STOCK`; `403` without `ROLE_ADMIN` |
+| `POST` | `/cart/checkout` | Check out the admin's own cart as an unpaid `PLACED` order (for example a phone order, marked paid later with `PATCH /orders/{orderId}/status`), with idempotency key; it takes stock like a paid checkout, with the same `409 OUT_OF_STOCK`; `403` without `ROLE_ADMIN`; not audited: the order is the admin's own, and its status history records the admin's login as the customer who placed it |
 | `PATCH` | `/orders/{orderId}/status` | Move order through the status state machine |
 | `GET` | `/admin/outbox/events/failed?limit=50` | Inspect failed outbox events |
 | `POST` | `/admin/outbox/events/{eventId}/retry` | Reset failed outbox event to `PENDING` |
@@ -41,7 +41,7 @@
 | `GET`, `POST` | `/admin/merchants`, `/admin/riders` | List or provision merchant and rider logins (see [Provisioning merchants and riders](fulfilment.md#provisioning-merchants-and-riders)) |
 | `PATCH` | `/admin/merchants/{merchantId}`, `/admin/riders/{riderId}` | Activate or deactivate a merchant or rider, body `{"active": false}` |
 | `GET`, `POST` | `/admin/after-sales/**`, `/admin/refunds/**` | After-sales queue and arbitration, refunds and the retry of a failed one (see [After-Sales Refunds](after-sales.md#after-sales-refunds)) |
-| `GET` | `/admin/audit-log?limit=50&before_id=` | Audit log of the admin actions above and of the riders' own changes (see [Order State](correctness.md#order-state)), newest first; pass the last entry's `id` as `before_id` for the next page |
+| `GET` | `/admin/audit-log?limit=50&before_id=` | Audit log of the admin actions above but the unpaid checkout, and of the riders' own changes (see [Order State](correctness.md#order-state)), newest first; pass the last entry's `id` as `before_id` for the next page |
 
 ## Operational APIs
 
