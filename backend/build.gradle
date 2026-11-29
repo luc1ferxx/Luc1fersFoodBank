@@ -112,6 +112,8 @@ tasks.named('test') {
     def shard = findProperty('testShard')
     if (shard) {
         def (index, count) = shard.toString().split('/').collect { it as Integer }
+        // doFirst runs after the up-to-date check, so the shard is an input: else 2/4 after 1/4 keeps 1/4's results.
+        inputs.property('testShard', shard.toString())
         doFirst {
             def names = testClassesDirs.files.findAll { it.isDirectory() }.collectMany { dir ->
                 project.fileTree(dir) { include '**/*.class'; exclude '**/*$*.class' }.files.collect { f ->
