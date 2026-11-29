@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.datasource.ReadYourWritesTracker;
 import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
@@ -92,6 +93,7 @@ public class AppConfig {
             HttpSecurity http,
             AuthenticationConfiguration authenticationConfiguration,
             ObjectProvider<ObjectPostProcessor<AuthenticationManager>> authenticationManagerPostProcessor,
+            ObjectProvider<ReadYourWritesTracker> readYourWrites,
             RateLimitingFilter rateLimitingFilter,
             CustomerService customerService,
             ApiErrorResponseWriter apiErrorResponseWriter
@@ -199,7 +201,12 @@ public class AppConfig {
                         .sessionFixation(sessionFixation -> sessionFixation.migrateSession())
                 )
                 .formLogin(form -> form
-                        .successHandler((req, res, auth) -> res.setStatus(HttpStatus.OK.value()))
+                        .successHandler((req, res, auth) -> {
+                            // recordingLogin's update committed before the session existed: its read-your-writes
+                            // window goes into the session now (the tracker exists only with read replicas).
+                            readYourWrites.ifAvailable(ReadYourWritesTracker::recordWrite);
+                            res.setStatus(HttpStatus.OK.value());
+                        })
                         .failureHandler((req, res, ex) -> {
                             // The account lookup or the login's own update (recordingLogin) waited out the database:
                             // the attempt has no outcome to count.
