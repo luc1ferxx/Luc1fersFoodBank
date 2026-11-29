@@ -18,6 +18,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | After-sales refunds (runbook, V12 rollout, poller) | `backend/src/main/java/io/github/luc1ferxx/foodbank/aftersales/`, section 12 |
 | Push signals (SSE stream, Redis channel, ingress) | `backend/src/main/java/io/github/luc1ferxx/foodbank/push/`, section 13 |
 | Menu item stock (V15 rollout) | `backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java`, section 14 |
+| Login lookups (V16 rollout) | `backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`, section 15 |
 
 ## 1. Telemetry in the application
 
@@ -1748,3 +1749,21 @@ Pods of the previous release may run next to it, with two effects:
   menu on a cache miss, the lines of an order list) fail once per connection ("cached plan must not change result
   type"), as after V11 (section 10), and on a read replica's pool once the replica has replayed V15. Those requests
   answer `500`; a rollout with no old pod running (steps 2-4 of "Deploying the release with V7-V7_2") avoids it.
+
+## 15. Login lookups (V16)
+
+A login reads its account and its authorities by `LOWER(email)` (`AppConfig`) and records the attempt by it
+(`CustomerRepository`); staff provisioning checks the email the same way. The `UNIQUE` constraint on `customers.email`
+cannot serve that and `authorities.email` had no index, so every login scanned `customers` twice and `authorities` once.
+V16 (`backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`) adds `idx_customers_lower_email` and
+`idx_authorities_lower_email` on `LOWER(email)`; H2 cannot index an expression and only records the version.
+`LoginEmailIndexPostgresTests` checks that those statements use them.
+
+### Rollout (V16)
+
+Like V3, both are plain `CREATE INDEX` statements in Flyway's transaction: from its build until V16 commits, each table
+serves reads (the login lookups among them) but holds back every write. Signups, staff provisioning and the update every
+login makes (`last_login_at`, or the failed attempts) therefore wait for both builds, measured at 0.8 s each for a
+million customers on PostgreSQL 16. That update gives up after the pool's `lock_timeout` (3 s), so above about two
+million customers logins fail until V16 commits: deploy it in a quiet period then. Pods of the previous release may run
+next to it: the indexes change no result, and their statements use them as soon as V16 commits.

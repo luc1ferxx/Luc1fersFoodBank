@@ -34,22 +34,27 @@ import javax.sql.DataSource;
 @Configuration
 public class AppConfig {
 
+    // Both lookups of a login; V16's indexes on LOWER(email) serve them (LoginEmailIndexPostgresTests).
+    static final String USERS_BY_EMAIL_QUERY = """
+            SELECT email,
+                   password,
+                   (enabled
+                       AND account_status = 'ACTIVE'
+                       AND (locked_until IS NULL OR locked_until <= CURRENT_TIMESTAMP)) AS enabled
+            FROM customers
+            WHERE LOWER(email) = LOWER(?)
+            """;
+
+    static final String AUTHORITIES_BY_EMAIL_QUERY = "SELECT email, authority FROM authorities WHERE LOWER(email) = LOWER(?)";
+
 
     @Bean
     UserDetailsManager users(DataSource dataSource) {
         JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager(dataSource);
         userDetailsManager.setCreateUserSql("INSERT INTO customers (email, password, enabled) VALUES (?,?,?)");
         userDetailsManager.setCreateAuthoritySql("INSERT INTO authorities (email, authority) values (?,?)");
-        userDetailsManager.setUsersByUsernameQuery("""
-                SELECT email,
-                       password,
-                       (enabled
-                           AND account_status = 'ACTIVE'
-                           AND (locked_until IS NULL OR locked_until <= CURRENT_TIMESTAMP)) AS enabled
-                FROM customers
-                WHERE LOWER(email) = LOWER(?)
-                """);
-        userDetailsManager.setAuthoritiesByUsernameQuery("SELECT email, authority FROM authorities WHERE LOWER(email) = LOWER(?)");
+        userDetailsManager.setUsersByUsernameQuery(USERS_BY_EMAIL_QUERY);
+        userDetailsManager.setAuthoritiesByUsernameQuery(AUTHORITIES_BY_EMAIL_QUERY);
         return userDetailsManager;
     }
 

@@ -45,7 +45,8 @@ The test suite covers:
 - Kafka consumer deduplication and notification idempotency
 - dead-letter replay behavior
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
-- authentication, login lockout, session handling, and rate limiting: every write mapping covered by a bucket and
+- authentication, login lockout, session handling, the login lookups using the `LOWER(email)` indexes on PostgreSQL
+  (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)
