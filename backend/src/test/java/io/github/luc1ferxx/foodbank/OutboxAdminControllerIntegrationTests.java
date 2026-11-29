@@ -73,6 +73,33 @@ class OutboxAdminControllerIntegrationTests {
 
 
     @Test
+    void adminPathWithoutARuleOfItsOwn_shouldStillRequireAdminRole() {
+        // No AppConfig matcher names it and no handler serves it: only the /admin/** rule guards it.
+        String path = "/admin/outbox/events";
+        Assertions.assertEquals(
+                HttpStatus.UNAUTHORIZED,
+                restTemplate.getForEntity(url(path), String.class).getStatusCode()
+        );
+
+        ResponseEntity<String> userResponse = restTemplate.exchange(
+                url(path),
+                HttpMethod.GET,
+                new HttpEntity<>(headersWithCookie(signupAndLoginUser())),
+                String.class
+        );
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatusCode());
+
+        ResponseEntity<String> adminResponse = restTemplate.exchange(
+                url(path),
+                HttpMethod.GET,
+                new HttpEntity<>(headersWithCookie(login("demo@example.com", "demo123"))),
+                String.class
+        );
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, adminResponse.getStatusCode());
+    }
+
+
+    @Test
     void retryFailedEvent_shouldOnlyRetryFailedEventsAndClearRetryState() {
         String adminCookie = login("demo@example.com", "demo123");
         Long failedEventId = insertOutboxEvent("FAILED", 10, "Kafka unavailable", LocalDateTime.now());

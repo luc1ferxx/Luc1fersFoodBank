@@ -129,6 +129,8 @@ public class AppConfig {
                                 .requestMatchers("/admin/after-sales/**", "/admin/after-sales").hasRole("ADMIN")
                                 .requestMatchers("/admin/refunds/**", "/admin/refunds").hasRole("ADMIN")
                                 .requestMatchers("/rider/**").hasRole("RIDER")
+                                // A new /admin route without a rule of its own above is still admin-only.
+                                .requestMatchers("/admin/**").hasRole("ADMIN")
                                 .anyRequest().authenticated()
                 )
                 .exceptionHandling(exception -> exception
