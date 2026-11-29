@@ -9,7 +9,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | Dashboards and alert rules | `deploy/observability/grafana/dashboards/`, `deploy/observability/prometheus/alerts.yml` |
 | Kubernetes | `deploy/k8s/` (kustomize base + `staging` and `prod` overlays) |
 | Read replicas (read/write splitting) | `backend/src/main/java/io/github/luc1ferxx/foodbank/datasource/`, section 11 |
-| Image | `Dockerfile` |
+| Image, heap dumps, runbook for out of memory, high CPU and deadlocks | `Dockerfile`, section 3 |
 | Time zone (the server runs in UTC) | `OnlineOrderApplication.main`, section 3 |
 | CI and CD | `.github/workflows/`, `.trivyignore` |
 | Event contracts, per-aggregate order | section 8 |
@@ -289,8 +289,9 @@ The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm 
 `npm run build`), the jar in `gradle:9.9.1-jdk17-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
 `eclipse-temurin:17.0.21_9-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0
--XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to
-change them). Ports: 8080 application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
+-XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps
+-XX:HeapDumpGzipLevel=1 -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to change them). Ports: 8080
+application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
 
 `backend/Dockerfile` packages a jar built beforehand (`cd backend && ./gradlew bootJar`, then `docker build backend`)
 on the same pinned Java 17 runtime, layered and non-root. Use `docker build --platform linux/amd64 backend` to build
@@ -300,8 +301,8 @@ for another architecture.
 1792 MB of memory, or a single CPU, it takes Serial, otherwise G1. The base and staging pods (1Gi) would have run
 Serial and the production pods (2Gi) G1, so the image names G1. The heap is 75% of the limit (768 MiB at 1Gi) and
 starts at 50%. GC events go to `/tmp/gc.log` (rotated, 5 files of 8 MB), not to stdout, which stays the
-application's JSON log: `kubectl exec <pod> -- tail -f /tmp/gc.log`. `/tmp` is the pod's 256Mi `emptyDir`, too small
-for a heap dump, so an `OutOfMemoryError` only ends the process (`ExitOnOutOfMemoryError`) and the pod restarts.
+application's JSON log: `kubectl exec <pod> -- tail -f /tmp/gc.log`. An `OutOfMemoryError` writes a heap dump to
+`/dumps` before it ends the process (`ExitOnOutOfMemoryError`); the runbook below says what to do with it.
 
 Measured on 2026-11-26 in a container with the base pod's limits (1Gi, 2 CPUs, read-only root, a 256 MB `/tmp`)
 against fresh PostgreSQL, Redis and Kafka containers, with `load-tests/order-flow.js` for 90 s, rate limiting off
@@ -325,6 +326,49 @@ What it shows:
 - A pod with two CPUs serves about 120 req/s of this flow. At 100 VUs both CPUs are saturated: p95 passes one
   second, and Redis commands begin to exceed their 500 ms timeout, which fails 0.2-0.6% of the requests. Scale out
   on CPU before that (the HPA does), not on memory.
+
+**Runbook: out of memory, high CPU, a deadlock.**
+
+- Out of memory: the JVM writes its heap, gzip-compressed, to `/dumps/java_pid1.hprof.gz` (it is PID 1 in the
+  container), then exits with code 3, and the kubelet restarts the container in the same pod. `/dumps` is the pod's
+  1Gi `emptyDir`, so the dump outlives that restart, though not the pod: a deleted, evicted or rescheduled pod takes it
+  along. `kubectl logs <pod> --previous` shows "Dumping heap to /dumps/java_pid1.hprof.gz ..." and "Heap dump file
+  created". Copy the dump and remove it, since the JVM writes no other while it exists ("Unable to create
+  /dumps/java_pid1.hprof.gz: File exists"), then unpack it and open the `.hprof` in Eclipse MAT (Leak Suspects, the
+  dominator tree). The GC log of the run that ran out is the newest rotated `/tmp/gc.log.<n>`.
+
+  ```sh
+  kubectl -n <ns> cp <pod>:/dumps/java_pid1.hprof.gz java_pid1.hprof.gz
+  kubectl -n <ns> exec <pod> -- rm /dumps/java_pid1.hprof.gz
+  gunzip java_pid1.hprof.gz
+  ```
+
+  Compressed, a dump is a fraction of the heap (5 MB for a full 16 MB heap of small objects, 22 MB uncompressed), so
+  the volume holds one of a production pod's 1.5 GiB heap as well, unless that heap is mostly incompressible bytes: a
+  volume over its limit gets the pod evicted, dump included.
+- High CPU or a deadlock: take thread dumps. The image is a JRE without `jcmd` or `jstack`, but `kill -3` makes the
+  JVM print one to its standard output, between the JSON log lines, with each thread's CPU time (`cpu=`) and, at the
+  end, any Java-level deadlock it found ("Found one Java-level deadlock"). For CPU take two or three, ten seconds
+  apart: the busy threads are those whose `cpu=` grows. `top -H` shows them too, with their thread id in decimal (the
+  dump's `nid=0x...` is the same id in hex).
+
+  ```sh
+  kubectl -n <ns> exec <pod> -- kill -3 1
+  kubectl -n <ns> logs <pod> --since=1m
+  kubectl -n <ns> exec <pod> -- top -H -b -n 1 -p 1
+  ```
+
+  `jcmd` (`Thread.print`, `GC.class_histogram`, `GC.heap_dump -gz=1 /dumps/live.hprof.gz`) runs from a JDK image in an
+  ephemeral container that targets the application container's processes. It runs as the pod's uid 10001, as
+  attaching to the JVM requires, and `--profile=restricted` meets the namespaces' Pod Security level. JDK 17's `jcmd`
+  looks for the attach socket of a JVM that shares its PID namespace in its own `/tmp`, not in the JVM's, so the
+  command first starts the JVM's attach listener through the JVM's `/tmp` (`/proc/1/root/tmp`) and links the socket:
+
+  ```sh
+  kubectl -n <ns> debug -it <pod> --profile=restricted --target=onlineorder \
+    --image=eclipse-temurin:17.0.21_9-jdk-noble -- sh -c 'touch /proc/1/root/tmp/.attach_pid1 && kill -3 1 &&
+      sleep 2 && ln -s /proc/1/root/tmp/.java_pid1 /tmp/.java_pid1 && jcmd 1 Thread.print'
+  ```
 
 **Time zone.** The server runs in UTC: `OnlineOrderApplication.main` makes UTC the JVM's default zone before Spring
 starts, so neither the host's or container's `TZ` nor `-Duser.timezone` in `JAVA_OPTS` changes it (the image sets
@@ -354,9 +398,10 @@ docker build -t onlineorder:local .
 | Trace sampling | 1.0 | 0.1 |
 | Host | `staging.onlineorder.example.com` | `onlineorder.example.com` |
 
-Pod details: non-root uid 10001, read-only root filesystem with an `emptyDir` on `/tmp`, all capabilities dropped,
-RuntimeDefault seccomp, no service account token. Startup probe `/actuator/health/liveness` on 8081 (up to 3 minutes
-for Flyway), liveness the same, readiness `/actuator/health/readiness` with the readiness state only
+Pod details: non-root uid 10001, read-only root filesystem with `emptyDir` volumes on `/tmp` (256Mi) and `/dumps`
+(1Gi, heap dumps, section 3), all capabilities dropped, RuntimeDefault seccomp, no service account token. Startup
+probe `/actuator/health/liveness` on 8081 (up to 3 minutes for Flyway), liveness the same, readiness
+`/actuator/health/readiness` with the readiness state only
 (`MANAGEMENT_HEALTH_READINESS_INCLUDE`): a database or Redis outage reaches every pod at once, and failing readiness on
 all of them would leave the Service without endpoints, so that the Ingress would answer `503` even for the static
 assets and the cached catalog (which falls back to L1 and the database when Redis fails). `/actuator/health` still
