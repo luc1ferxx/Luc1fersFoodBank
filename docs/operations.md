@@ -491,20 +491,20 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 - `backend-coverage`: downloads the shards' JaCoCo files into `backend/build/jacoco/shards` and runs
   `./gradlew jacocoTestReport jacocoTestCoverageVerification -PjacocoShards -x test ...`. The job summary shows the coverage table;
   the report is uploaded as `backend-coverage-report`.
+  - Coverage minimums: 95% lines, 86% branches, one point below the coverage measured with Docker available, rounded
+    down (96.5% / 87.4% in 2026-11, after v0.3.0). Without Docker the container suites skip and the verification
+    fails; raise the minimums as coverage grows.
 - `backend-static`: `./gradlew spotbugsMain ...`; the report is uploaded as `backend-spotbugs-report`.
-- `package-backend`: builds the jar with the embedded frontend, independently of the test jobs.
-  - Coverage minimums: 87% lines, 72% branches (measured 88.6% / 73.9% with Docker available). Without Docker the
-    container suites skip and the verification fails; raise the minimums as coverage grows.
   - SpotBugs scans production classes; `backend/config/spotbugs/exclude.xml` is the reviewed baseline. Its first entry
     excludes `EI_EXPOSE_REP`/`EI_EXPOSE_REP2` for every class (constructor-injected beans and records carrying
     lists, 46 of the 49 findings at introduction, and any later ones of those two patterns); the other entries are
     pattern + class. New findings of any other pattern fail the build.
+- `package-backend`: builds the jar with the embedded frontend, independently of the test jobs.
 - `config-lint`: promtool check and rule tests, compose config, dashboard JSON, kustomize + kubeconform for base and
   both overlays, actionlint, and that every Dockerfile and compose image is published for linux/amd64 and
   linux/arm64 (a tag without arm64 makes Docker on Apple Silicon fall back to linux/arm/v7, where the JVM fails at
   startup).
 - `frontend-build`: `npm ci`, `npm run typecheck` (strict TypeScript), `npm run lint`, `npm test`, `npm run build`.
-  `package-backend`: unchanged.
 
 Other workflows:
 

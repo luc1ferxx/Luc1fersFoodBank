@@ -182,9 +182,10 @@ tasks.named('processResources') {
 }
 
 
-// Quality gates run by CI (see docs/operations.md). The coverage minimums sit just below the values
-// measured with Docker available (2026-10: 88.6% of lines, 73.9% of branches), so the Testcontainers suites
-// count; without Docker those suites skip and jacocoTestCoverageVerification fails. Raise them as coverage grows.
+// Quality gates run by CI (see docs/operations.md). The coverage minimums sit one point below the values measured
+// with Docker available, rounded down (2026-11, after v0.3.0: 96.5% of lines, 87.4% of branches), so the
+// Testcontainers suites count; without Docker those suites skip and jacocoTestCoverageVerification fails. Raise them
+// as coverage grows.
 jacoco {
     toolVersion = '0.8.13'
 }
@@ -216,12 +217,12 @@ tasks.named('jacocoTestCoverageVerification') {
             limit {
                 counter = 'LINE'
                 value = 'COVEREDRATIO'
-                minimum = 0.87
+                minimum = 0.95
             }
             limit {
                 counter = 'BRANCH'
                 value = 'COVEREDRATIO'
-                minimum = 0.72
+                minimum = 0.86
             }
         }
     }
