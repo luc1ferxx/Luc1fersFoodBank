@@ -29,7 +29,7 @@ four roles share one Spring Boot backend and one React app.
 - **Transactional outbox → Kafka**: order changes and their events commit together. Events stay in order per order,
   follow published JSON schemas, and are deduplicated by every consumer.
 - **Event-driven fulfilment**: merchant inbox, deadlines, rider dispatch and order completion run as separate modules
-  that only talk through events.
+  that react to Kafka events and change an order's state only through one command interface, `OrderLifecycleCommands`.
 - **Declared state machines** for orders, deliveries, after-sales cases and refunds.
 - **After-sales refunds**: merchant answers, counter-offers, platform arbitration, deadlines, and retried refunds.
 - **Live consoles**: the server pushes change signals over SSE, and a slower poll is kept as a fallback.
@@ -73,7 +73,7 @@ On one 15-core laptop that also ran k6 and the Docker services. Each row links t
 | Consumer threads per listener, 500 VUs | a paid order reaches the merchant inbox in 2.2 s (p95) with 3 threads, in 44 s with 1 | same |
 | Stock race: 400 buyers pay at the same instant for the last 100 units of one dish | exactly 100 paid, 300 got `409 OUT_OF_STOCK`, no other error and 0 left, in each of 3 runs; all 400 answered within 0.37 s | [Stock](docs/correctness.md#stock) |
 | Outbox claim query, 100k unpublished events behind 1M published ones | 115-225 ms → 0.1 ms with the partial index | [ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured) |
-| One pod at the base limits (1Gi, 2 CPUs), G1 | about 120 req/s of the order flow; GC pauses of 5 ms on average, 9 ms at most, below saturation; 644 MiB at peak | [Container image](docs/operations.md#3-container-image) |
+| One pod at the base limits (1Gi, 2 CPUs), G1 | at 30 VUs, 79 req/s of the order flow with GC pauses of 5 ms on average and 9 ms at most; saturated at about 120 req/s (100 VUs: p95 1.2 s, 0.18% failed, 696 MiB at peak) | [Container image](docs/operations.md#3-container-image) |
 
 ---
 
@@ -85,11 +85,14 @@ You need Java 17, Node 24 and Docker.
 # 1. PostgreSQL (5433), Redis (6379) and Kafka (9092)
 (cd backend && docker compose up -d)
 
-# 2. Backend with demo restaurants and accounts
+# 2. Frontend dependencies, first: starting the backend builds the frontend
+(cd frontend && npm ci)
+
+# 3. Backend with demo restaurants and accounts
 (cd backend && FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo ./gradlew bootRun)
 
-# 3. Frontend dev server
-(cd frontend && npm ci && npm start)
+# 4. Frontend dev server
+(cd frontend && npm start)
 ```
 
 Open:
@@ -103,8 +106,8 @@ Open:
 The demo seed (`backend/src/main/resources/db/demo`) also creates a merchant login per restaurant and three rider
 logins.
 
-**Without PostgreSQL and Kafka:** `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs the backend on
-H2. Redis is still needed. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
+**Without PostgreSQL and Kafka:** after step 2, `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs
+the backend on H2. Redis is still needed. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
 [docs/after-sales.md](docs/after-sales.md#after-sales-demo).
 
 ### What each role sees
@@ -128,7 +131,7 @@ A user with several roles switches between workspaces with tabs. Details:
 (cd backend && ./gradlew test -x buildFrontend -x syncFrontendBuild --no-daemon)
 
 # Frontend
-(cd frontend && npm run typecheck && npm run lint && npm test && npm run build)
+(cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build)
 ```
 
 CI also runs coverage gates, SpotBugs, CodeQL and config linting. See [docs/testing.md](docs/testing.md) for every
@@ -161,7 +164,7 @@ docs/           design notes, operations runbook and ADRs
 | Frontend workspaces | [docs/frontend-workspaces.md](docs/frontend-workspaces.md) |
 | Tests and useful commands | [docs/testing.md](docs/testing.md) |
 | Deployment, observability, CI/CD, runbooks | [docs/operations.md](docs/operations.md) |
-| Design decisions | [docs/adr/](docs/adr/) (0001 sharding, 0002 state machines and after-sales, 0003 push signals) |
+| Design decisions | [docs/adr/](docs/adr/) (0001 sharding, 0002 state machines and after-sales in Chinese with an English summary, 0003 push signals) |
 | Known limitations | [docs/limitations.md](docs/limitations.md) |
 | Working on the code | [AGENTS.md](AGENTS.md) |
 

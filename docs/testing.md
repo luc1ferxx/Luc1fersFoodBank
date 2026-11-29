@@ -109,6 +109,7 @@ The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-bo
 | --- | --- |
 | Start infrastructure | `cd backend && docker compose up -d` |
 | Run backend tests | `cd backend && ./gradlew test -x buildFrontend -x syncFrontendBuild --no-daemon` |
+| Install frontend dependencies (before any `bootRun` or `bootJar`, which build the frontend) | `cd frontend && npm ci` |
 | Run backend with demo seed | `cd backend && FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo ./gradlew bootRun` |
 | Run backend with H2 profile | `cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun` |
 | Run the after-sales demo on H2 | `cd backend && SPRING_PROFILES_ACTIVE=h2,demo ./gradlew bootRun` |
