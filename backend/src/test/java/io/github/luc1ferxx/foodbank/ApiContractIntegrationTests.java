@@ -183,6 +183,27 @@ class ApiContractIntegrationTests {
     }
 
 
+    /**
+     * An empty body and a parameter of the wrong type get 400 with a fixed message, not the framework's: that names
+     * the controller method's Java signature for the missing body and quotes the value for the type mismatch.
+     */
+    @Test
+    void malformedRequests_shouldAnswer400WithAFixedMessage() throws Exception {
+        mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Malformed or missing request body"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.path").value("/signup"));
+
+        mockMvc.perform(get("/restaurant/{restaurantId}/menu", "abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Invalid value for parameter 'restaurantId'"))
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+
     @Test
     void addToCart_whenCartHoldsAnotherRestaurant_shouldReturnConflictWithCartRestaurantCode() throws Exception {
         String email = "cart-contract-" + System.nanoTime() + "@example.com";

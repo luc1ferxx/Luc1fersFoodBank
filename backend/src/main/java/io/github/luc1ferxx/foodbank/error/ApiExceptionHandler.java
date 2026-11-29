@@ -71,13 +71,46 @@ public class ApiExceptionHandler {
     @ExceptionHandler({
             BadRequestException.class,
             MissingRequestHeaderException.class,
-            MissingServletRequestParameterException.class,
-            MethodArgumentTypeMismatchException.class,
-            HttpMessageNotReadableException.class
+            MissingServletRequestParameterException.class
     })
     public ResponseEntity<ApiErrorResponse> handleBadRequest(Exception ex, HttpServletRequest request) {
         String code = ex instanceof BadRequestException badRequest ? badRequest.getCode() : BadRequestException.DEFAULT_CODE;
         return build(code, safeMessage(ex, "Bad request"), HttpStatus.BAD_REQUEST, request);
+    }
+
+
+    /**
+     * A fixed message: the framework's names the controller method's full Java signature for a missing body, and
+     * Jackson's quotes the input and the Java types for a malformed one.
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiErrorResponse> handleUnreadableBody(
+            HttpMessageNotReadableException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Malformed or missing request body",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
+    }
+
+
+    /**
+     * Names only the parameter: the framework's message quotes the rejected value and the Java types.
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiErrorResponse> handleTypeMismatch(
+            MethodArgumentTypeMismatchException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Invalid value for parameter '" + ex.getName() + "'",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
     }
 
 
