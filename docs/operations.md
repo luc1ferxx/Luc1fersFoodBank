@@ -1842,8 +1842,12 @@ Reads pass (the login lookups among them, and the foreign key checks of other ta
 `customers`, and from the second statement on to `authorities`, queues behind V16 from the moment it asks for that
 lock until it commits. Signups, staff provisioning and the update every login makes (`last_login_at`, or the failed
 attempts) therefore wait for both builds, measured at 0.8 s each for a million customers on PostgreSQL 16, and give up
-with a `503` after the pool's `lock_timeout` (3 s), so above about two million customers logins fail until V16
-commits: deploy it in a quiet period then.
+after the pool's `lock_timeout` (3 s), so above about two million customers logins fail until V16 commits: deploy it
+in a quiet period then. Only pods of the previous release serve meanwhile (the pod that runs V16 opens its ports
+after Flyway), and they answer these with their old errors, not section 1's `503`: a signup or a wrong password gets
+`401` "Authentication required", staff provisioning `500`, and a right password `500` with the client signed in all
+the same; none carries `Retry-After`, and the log shows `UncategorizedSQLException` (SQL state `55P03`) instead of the
+"Database busy" WARN line.
 
 The wait for the lock can outlast the builds. Flyway's connections have no `lock_timeout` (section 14), so V16 waits
 without limit behind any session that holds a conflicting lock on `customers`: an uncommitted write (a `psql` session
