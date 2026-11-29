@@ -52,3 +52,5 @@ backend/.gradle/
 backend/build/
 backend/bin/
 backend/data/
+# processResources leaves public/ out of the jar and embeds frontend/build instead (backend/build.gradle).
+backend/src/main/resources/public/

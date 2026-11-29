@@ -9,7 +9,7 @@ const backendTarget = process.env.DEV_PROXY_TARGET || "http://localhost:8080";
 export default defineConfig({
   plugins: [react()],
   build: {
-    // Gradle (buildFrontend/syncFrontendBuild) and `npm run deploy:backend` read frontend/build.
+    // Gradle (buildFrontend/syncFrontendBuild) reads frontend/build and embeds it in the jar.
     outDir: "build",
     emptyOutDir: true,
     // The backend only permits anonymous GETs for /static/** among hashed assets.

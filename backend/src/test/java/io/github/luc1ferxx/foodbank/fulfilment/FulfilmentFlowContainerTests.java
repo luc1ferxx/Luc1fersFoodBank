@@ -8,11 +8,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -120,7 +120,7 @@ class FulfilmentFlowContainerTests extends FulfilmentContainerTestSupport {
             merchantStream.awaitSignal("merchant.orders", EVENT_WAIT);
             customerStream.awaitSignal("notifications", EVENT_WAIT);
             Assertions.assertEquals(
-                    HttpStatus.OK, post("/merchant/orders/" + orderId + "/accept", burgerKing).getStatusCode());
+                    HttpStatus.OK, post("/merchant/orders/" + orderId + "/accept", burgerKing).getStatus());
             merchantStream.awaitSignal("merchant.orders", EVENT_WAIT);
 
             // order.accepted -> dispatch assigns a rider (rider.deliveries) -> "Rider assigned" (notifications).
@@ -154,15 +154,15 @@ class FulfilmentFlowContainerTests extends FulfilmentContainerTestSupport {
                 orderId
         ) == 1);
         Assertions.assertNull(findById(getList("/merchant/orders", sgdTofu), "order_id", orderId));
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, post("/merchant/orders/" + orderId + "/accept", sgdTofu).getStatusCode());
-        Assertions.assertEquals(HttpStatus.FORBIDDEN, post("/merchant/orders/" + orderId + "/accept", customer).getStatusCode());
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, post("/merchant/orders/" + orderId + "/accept", sgdTofu).getStatus());
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, post("/merchant/orders/" + orderId + "/accept", customer).getStatus());
 
-        ResponseEntity<Map> accepted = post("/merchant/orders/" + orderId + "/accept", burgerKing);
-        Assertions.assertEquals(HttpStatus.OK, accepted.getStatusCode());
-        Assertions.assertEquals("ACCEPTED", accepted.getBody().get("status"));
+        EntityExchangeResult<Map> accepted = post("/merchant/orders/" + orderId + "/accept", burgerKing);
+        Assertions.assertEquals(HttpStatus.OK, accepted.getStatus());
+        Assertions.assertEquals("ACCEPTED", accepted.getResponseBody().get("status"));
         if (merchantMarksPreparing) {
-            ResponseEntity<Map> preparing = post("/merchant/orders/" + orderId + "/preparing", burgerKing);
-            Assertions.assertEquals("PREPARING", preparing.getBody().get("status"));
+            EntityExchangeResult<Map> preparing = post("/merchant/orders/" + orderId + "/preparing", burgerKing);
+            Assertions.assertEquals("PREPARING", preparing.getResponseBody().get("status"));
         }
 
         // order.accepted -> rider assigned (dispatch consumer group) -> delivery.assigned notification.
@@ -178,7 +178,7 @@ class FulfilmentFlowContainerTests extends FulfilmentContainerTestSupport {
                 "SELECT COUNT(*) FROM order_deadlines WHERE order_id = ?", Integer.class, orderId) == 0);
 
         Assertions.assertEquals(HttpStatus.FORBIDDEN,
-                post("/admin/deliveries/" + deliveryId + "/picked-up", customer).getStatusCode());
+                post("/admin/deliveries/" + deliveryId + "/picked-up", customer).getStatus());
         // The demo riders have logins: with the merchant path, the assigned rider works the delivery through the rider
         // API; otherwise the admin endpoints simulate the rider.
         String rider = login(jdbcTemplate.queryForObject("""
@@ -191,14 +191,14 @@ class FulfilmentFlowContainerTests extends FulfilmentContainerTestSupport {
         Assertions.assertNotNull(riderView, "the delivery in the assigned rider's list");
         Assertions.assertEquals("Burger King", riderView.get("restaurant_name"));
         Assertions.assertEquals(HttpStatus.FORBIDDEN,
-                post("/rider/deliveries/" + deliveryId + "/picked-up", customer).getStatusCode());
+                post("/rider/deliveries/" + deliveryId + "/picked-up", customer).getStatus());
         String actions = merchantMarksPreparing ? "/rider/deliveries/" : "/admin/deliveries/";
         String actor = merchantMarksPreparing ? rider : admin;
         Assertions.assertEquals("PICKED_UP",
-                post(actions + deliveryId + "/picked-up", actor).getBody().get("status"));
+                post(actions + deliveryId + "/picked-up", actor).getResponseBody().get("status"));
         Assertions.assertEquals(merchantMarksPreparing ? "PREPARING" : "ACCEPTED", orderOf(customer, orderId).get("status"));
         Assertions.assertEquals("DELIVERED",
-                post(actions + deliveryId + "/delivered", actor).getBody().get("status"));
+                post(actions + deliveryId + "/delivered", actor).getResponseBody().get("status"));
 
         // delivery.delivered -> order COMPLETED (order-delivery consumer group) -> notifications. Without the
         // merchant's PREPARING, completion moves ACCEPTED -> PREPARING -> COMPLETED in one transaction.

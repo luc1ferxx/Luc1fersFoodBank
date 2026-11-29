@@ -3,10 +3,13 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAfterSalesInboxService;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import io.github.luc1ferxx.foodbank.service.CartService;
@@ -34,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -566,7 +570,8 @@ abstract class AbstractAfterSalesApiIntegrationTests {
         Assertions.assertEquals(List.of(), caseRepository.findAllByOrderId(unopened.orderId()));
         Assertions.assertEquals("PENDING_MERCHANT", caseRepository.findById(caseId).orElseThrow().status());
         Assertions.assertEquals(1, jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM idempotency_requests WHERE customer_id = ?", Integer.class, erin.id()));
+                "SELECT COUNT(*) FROM idempotency_requests WHERE customer_id = ? AND scope LIKE 'after-sales-%'",
+                Integer.class, erin.id()));
         command(erin, caseId, "withdraw", "withdraw-" + caseId)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CLOSED"));
@@ -682,15 +687,18 @@ abstract class AbstractAfterSalesApiIntegrationTests {
         for (Long menuItemId : menuItemIds) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        return cartService.checkout(customer.id(), "PAID");
+        return cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
     }
 
 
     CompletedOrder completedOrder(Customer customer, Long... menuItemIds) {
         OrderDto paid = paidOrder(customer, menuItemIds);
-        for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), status);
-        }
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(paid.id(), OrderActor.system()));
         OrderEntity completed = orderRepository.findById(paid.id()).orElseThrow();
         List<Long> itemIds = jdbcTemplate.queryForList(
                 "SELECT id FROM order_history_items WHERE order_id = ? ORDER BY id", Long.class, paid.id());

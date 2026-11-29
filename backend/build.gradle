@@ -80,13 +80,14 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.springframework.boot:spring-boot-micrometer-metrics-test'
-    testImplementation 'org.springframework.boot:spring-boot-restclient'
     testImplementation 'org.springframework.boot:spring-boot-micrometer-tracing-test'
     testImplementation 'io.micrometer:micrometer-tracing-bridge-otel'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
     testImplementation 'org.testcontainers:testcontainers-postgresql'
     testImplementation 'org.testcontainers:testcontainers-kafka'
     testImplementation 'io.opentelemetry:opentelemetry-sdk-testing'
+    // The module boundaries of AGENTS.md (ArchitectureTests); Spring Boot does not manage its version.
+    testImplementation 'com.tngtech.archunit:archunit:1.5.1'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

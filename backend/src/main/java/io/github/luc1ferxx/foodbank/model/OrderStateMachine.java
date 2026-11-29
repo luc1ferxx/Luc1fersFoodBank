@@ -127,8 +127,7 @@ public final class OrderStateMachine {
 
 
     /**
-     * The trigger of an admin PATCH (or a status change without a known actor) to {@code target}: one ADMIN_* trigger
-     * per status.
+     * The trigger of an admin PATCH to {@code target}: one ADMIN_* trigger per status.
      */
     public static OrderTrigger adminTrigger(OrderStatus target) {
         return switch (target) {

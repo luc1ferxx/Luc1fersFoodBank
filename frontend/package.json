@@ -15,8 +15,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint . --max-warnings=0 && prettier --check .",
-    "format": "prettier --write .",
-    "deploy:backend": "npm run build && node scripts/sync-build-to-backend.js"
+    "format": "prettier --write ."
   },
   "dependencies": {
     "react": "^19.3.0",

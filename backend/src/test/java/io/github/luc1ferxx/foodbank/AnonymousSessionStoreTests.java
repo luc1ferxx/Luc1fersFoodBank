@@ -7,24 +7,22 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.session.MapSessionRepository;
 import org.springframework.session.Session;
 import org.springframework.session.config.annotation.web.http.EnableSpringHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
@@ -42,7 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("h2")
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class AnonymousSessionStoreTests {
 
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
@@ -60,7 +58,7 @@ class AnonymousSessionStoreTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
 
     @BeforeEach
@@ -72,14 +70,13 @@ class AnonymousSessionStoreTests {
     @ParameterizedTest
     @ValueSource(strings = {"/cart", "/orders", "/me", "/notifications", "/actuator/metrics", "/unknown-spa-route"})
     void anonymousGet_toProtectedPath_shouldNotStoreSessionOrIssueSessionCookie(String path) {
-        ResponseEntity<String> response = restTemplate.exchange(
-                url(path),
-                HttpMethod.GET,
-                new HttpEntity<>(browserHeaders()),
-                String.class
-        );
+        EntityExchangeResult<String> response = restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(browserHeaders()))
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, response.getStatus());
         assertNoSessionCreated(response);
     }
 
@@ -89,42 +86,40 @@ class AnonymousSessionStoreTests {
         HttpHeaders headers = browserHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
-        ResponseEntity<String> response = restTemplate.exchange(
-                url("/cart"),
-                HttpMethod.POST,
-                new HttpEntity<>("{\"menu_id\":1}", headers),
-                String.class
-        );
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/cart"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body("{\"menu_id\":1}")
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, response.getStatus());
         assertNoSessionCreated(response);
     }
 
 
     @Test
     void anonymousGet_toPublicEndpoint_shouldNotStoreSessionOrIssueSessionCookie() {
-        ResponseEntity<String> response = restTemplate.exchange(
-                url("/restaurants/menu"),
-                HttpMethod.GET,
-                new HttpEntity<>(browserHeaders()),
-                String.class
-        );
+        EntityExchangeResult<String> response = restTestClient.get()
+                .uri(url("/restaurants/menu"))
+                .headers(requestHeaders -> requestHeaders.addAll(browserHeaders()))
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
         assertNoSessionCreated(response);
     }
 
 
     @Test
     void anonymousLogout_shouldNotStoreSessionOrIssueSessionCookie() {
-        ResponseEntity<String> response = restTemplate.exchange(
-                url("/logout"),
-                HttpMethod.POST,
-                new HttpEntity<>(browserHeaders()),
-                String.class
-        );
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/logout"))
+                .headers(requestHeaders -> requestHeaders.addAll(browserHeaders()))
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
         assertNoSessionCreated(response);
     }
 
@@ -134,58 +129,62 @@ class AnonymousSessionStoreTests {
         HttpHeaders headers = browserHeaders();
         headers.setContentType(MediaType.TEXT_PLAIN);
 
-        ResponseEntity<String> response = restTemplate.exchange(
-                url("/signup"),
-                HttpMethod.POST,
-                new HttpEntity<>("not json", headers),
-                String.class
-        );
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/signup"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body("not json")
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertTrue(response.getStatusCode().is4xxClientError());
+        Assertions.assertTrue(response.getStatus().is4xxClientError());
         assertNoSessionCreated(response);
     }
 
 
     @Test
     void failedLogin_shouldNotStoreSessionOrIssueSessionCookie() {
-        ResponseEntity<String> response = login("missing-" + System.nanoTime() + "@example.com", "wrong-password");
+        EntityExchangeResult<String> response = login("missing-" + System.nanoTime() + "@example.com", "wrong-password");
 
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, response.getStatus());
         assertNoSessionCreated(response);
     }
 
 
     @Test
     void successfulLogin_shouldStoreOneSessionThatAuthorizesTheNextRequest() {
-        ResponseEntity<String> loginResponse = login("demo@example.com", "demo123");
+        EntityExchangeResult<String> loginResponse = login("demo@example.com", "demo123");
 
-        Assertions.assertEquals(HttpStatus.OK, loginResponse.getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, loginResponse.getStatus());
         Assertions.assertEquals(1, SESSIONS.size());
         String sessionCookie = extractSessionCookie(loginResponse);
         Assertions.assertNotNull(sessionCookie);
 
         HttpHeaders headers = browserHeaders();
         headers.add(HttpHeaders.COOKIE, sessionCookie);
-        ResponseEntity<String> cartResponse = restTemplate.exchange(
-                url("/cart"),
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                String.class
-        );
+        EntityExchangeResult<String> cartResponse = restTestClient.get()
+                .uri(url("/cart"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.OK, cartResponse.getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, cartResponse.getStatus());
         Assertions.assertEquals(1, SESSIONS.size());
     }
 
 
-    private ResponseEntity<String> login(String email, String password) {
+    private EntityExchangeResult<String> login(String email, String password) {
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("username", email);
         form.add("password", password);
 
         HttpHeaders headers = browserHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        return restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
+        return restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
     }
 
 
@@ -203,14 +202,14 @@ class AnonymousSessionStoreTests {
     /**
      * A cookie-clearing Set-Cookie with an empty value, as logout sends, is not a session cookie.
      */
-    private void assertNoSessionCreated(ResponseEntity<String> response) {
+    private void assertNoSessionCreated(EntityExchangeResult<String> response) {
         Assertions.assertTrue(SESSIONS.isEmpty(), "Unexpected stored sessions: " + SESSIONS.keySet());
         Assertions.assertNull(extractSessionCookie(response));
     }
 
 
-    private String extractSessionCookie(ResponseEntity<String> response) {
-        List<String> setCookies = response.getHeaders().getOrEmpty(HttpHeaders.SET_COOKIE);
+    private String extractSessionCookie(EntityExchangeResult<String> response) {
+        List<String> setCookies = response.getResponseHeaders().getOrEmpty(HttpHeaders.SET_COOKIE);
         return setCookies.stream()
                 .map(setCookie -> setCookie.split(";", 2)[0])
                 .filter(cookie -> cookie.matches("^(SESSION|JSESSIONID)=.+"))

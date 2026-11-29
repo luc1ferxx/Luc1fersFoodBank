@@ -4,20 +4,18 @@ package io.github.luc1ferxx.foodbank.fulfilment;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.testcontainers.containers.GenericContainer;
@@ -43,7 +41,7 @@ import java.util.function.Supplier;
  * next class's broker, those stale consumers join the new broker's consumer groups and take partitions away from the
  * next class's listeners.
  */
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 @DirtiesContext
 abstract class FulfilmentContainerTestSupport {
 
@@ -104,7 +102,7 @@ abstract class FulfilmentContainerTestSupport {
     private int port;
 
     @Autowired
-    protected TestRestTemplate restTemplate;
+    protected RestTestClient restTestClient;
 
     @Autowired
     protected JdbcTemplate jdbcTemplate;
@@ -127,26 +125,31 @@ abstract class FulfilmentContainerTestSupport {
         addToCart(session, menuItemOf(restaurantName));
         HttpHeaders headers = headers(session);
         headers.set("Idempotency-Key", idempotencyKey);
-        ResponseEntity<Map> paid = restTemplate.postForEntity(
-                url("/payments/checkout"),
-                new HttpEntity<>(Map.of(
+        EntityExchangeResult<Map> paid = restTestClient.post()
+                .uri(url("/payments/checkout"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(Map.of(
                         "cardholder_name", "Fulfilment Customer",
                         "card_number", "4242 4242 4242 4242",
                         "expiry", "12/30",
                         "cvv", "123"
-                ), headers),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, paid.getStatusCode());
-        Assertions.assertEquals("PAID", paid.getBody().get("status"));
-        return ((Number) paid.getBody().get("id")).longValue();
+                ))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, paid.getStatus());
+        Assertions.assertEquals("PAID", paid.getResponseBody().get("status"));
+        return ((Number) paid.getResponseBody().get("id")).longValue();
     }
 
 
     void addToCart(String session, Long menuItemId) {
-        ResponseEntity<String> added = restTemplate.postForEntity(
-                url("/cart"), new HttpEntity<>(Map.of("menu_id", menuItemId), headers(session)), String.class);
-        Assertions.assertEquals(HttpStatus.OK, added.getStatusCode(), added.getBody());
+        EntityExchangeResult<String> added = restTestClient.post()
+                .uri(url("/cart"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers(session)))
+                .body(Map.of("menu_id", menuItemId))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, added.getStatus(), added.getResponseBody());
     }
 
 
@@ -164,12 +167,13 @@ abstract class FulfilmentContainerTestSupport {
         String email = "e2e-" + System.nanoTime() + "@example.com";
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<String> signup = restTemplate.postForEntity(
-                url("/signup"),
-                new HttpEntity<>(Map.of("email", email, "password", "demo123", "first_name", "E2E", "last_name", "Customer"), headers),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.CREATED, signup.getStatusCode());
+        EntityExchangeResult<String> signup = restTestClient.post()
+                .uri(url("/signup"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(Map.of("email", email, "password", "demo123", "first_name", "E2E", "last_name", "Customer"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.CREATED, signup.getStatus());
         return login(email, "demo123");
     }
 
@@ -180,25 +184,37 @@ abstract class FulfilmentContainerTestSupport {
         form.add("password", password);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode(), "login of " + email);
-        String rawCookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus(), "login of " + email);
+        String rawCookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE);
         Assertions.assertNotNull(rawCookie, "session cookie for " + email);
         int separator = rawCookie.indexOf(';');
         return separator >= 0 ? rawCookie.substring(0, separator) : rawCookie;
     }
 
 
-    ResponseEntity<Map> post(String path, String session) {
-        return restTemplate.exchange(url(path), HttpMethod.POST, new HttpEntity<>(null, headers(session)), Map.class);
+    EntityExchangeResult<Map> post(String path, String session) {
+        return restTestClient.post()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headers(session)))
+                .exchange()
+                .returnResult(Map.class);
     }
 
 
     List<?> getList(String path, String session) {
-        ResponseEntity<List> response = restTemplate.exchange(
-                url(path), HttpMethod.GET, new HttpEntity<>(headers(session)), List.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode(), path);
-        return response.getBody();
+        EntityExchangeResult<List> response = restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headers(session)))
+                .exchange()
+                .returnResult(List.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus(), path);
+        return response.getResponseBody();
     }
 
 
@@ -233,14 +249,13 @@ abstract class FulfilmentContainerTestSupport {
 
 
     double metricCount(String metric, String tag, String admin) {
-        ResponseEntity<Map> response = restTemplate.exchange(
-                url("/actuator/metrics/" + metric + "?tag=" + tag),
-                HttpMethod.GET,
-                new HttpEntity<>(headers(admin)),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode(), metric + " " + tag);
-        List<?> measurements = (List<?>) response.getBody().get("measurements");
+        EntityExchangeResult<Map> response = restTestClient.get()
+                .uri(url("/actuator/metrics/" + metric + "?tag=" + tag))
+                .headers(requestHeaders -> requestHeaders.addAll(headers(admin)))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus(), metric + " " + tag);
+        List<?> measurements = (List<?>) response.getResponseBody().get("measurements");
         return ((Number) ((Map<?, ?>) measurements.get(0)).get("value")).doubleValue();
     }
 

@@ -5,17 +5,15 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
@@ -35,31 +33,33 @@ import java.util.regex.Pattern;
 // Spring Boot tests disable metrics export, and with it the Prometheus endpoint, unless asked for.
 @AutoConfigureMetrics
 @ActiveProfiles("h2")
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class MetricsConfigurationTests {
 
     @LocalServerPort
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
 
     @Test
     void prometheusEndpoint_shouldExposePoolThreadAndLatencyHistogramMetrics() {
         String adminCookie = login("demo@example.com", "demo123");
-        Assertions.assertEquals(HttpStatus.OK, restTemplate.getForEntity(url("/restaurants/menu"), String.class).getStatusCode());
+        Assertions.assertEquals(
+                HttpStatus.OK,
+                restTestClient.get().uri(url("/restaurants/menu")).exchange().returnResult(String.class).getStatus()
+        );
 
         HttpHeaders headers = new HttpHeaders();
         headers.add(HttpHeaders.COOKIE, adminCookie);
-        ResponseEntity<String> response = restTemplate.exchange(
-                url("/actuator/prometheus"),
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String scrape = response.getBody();
+        EntityExchangeResult<String> response = restTestClient.get()
+                .uri(url("/actuator/prometheus"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String scrape = response.getResponseBody();
         Assertions.assertNotNull(scrape);
 
         assertSample(scrape, "hikaricp_connections_max\\{[^}]*pool=\"onlineorder-db\"[^}]*} 30\\.0");
@@ -93,20 +93,19 @@ class MetricsConfigurationTests {
         String adminCookie = login("demo@example.com", "demo123");
         HttpHeaders headers = new HttpHeaders();
         headers.add(HttpHeaders.COOKIE, adminCookie);
-        ResponseEntity<String> retry = restTemplate.exchange(
-                url("/admin/refunds/987654321/retry"),
-                HttpMethod.POST,
-                new HttpEntity<>(headers),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, retry.getStatusCode());
+        EntityExchangeResult<String> retry = restTestClient.post()
+                .uri(url("/admin/refunds/987654321/retry"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, retry.getStatus());
 
-        String scrape = restTemplate.exchange(
-                url("/actuator/prometheus"),
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                String.class
-        ).getBody();
+        String scrape = restTestClient.get()
+                .uri(url("/actuator/prometheus"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class)
+                .getResponseBody();
         Assertions.assertNotNull(scrape);
         assertSample(scrape, "http_server_requests_seconds_count\\{[^}]*uri=\"/admin/refunds/\\{refundId}/retry\"");
         Assertions.assertFalse(scrape.contains("refundId:"), "the uri tag keeps the \\d+ constraint");
@@ -128,13 +127,14 @@ class MetricsConfigurationTests {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(
-                url("/login"),
-                new HttpEntity<>(form, headers),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String sessionCookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String sessionCookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE);
         Assertions.assertNotNull(sessionCookie);
         return sessionCookie.split(";", 2)[0];
     }

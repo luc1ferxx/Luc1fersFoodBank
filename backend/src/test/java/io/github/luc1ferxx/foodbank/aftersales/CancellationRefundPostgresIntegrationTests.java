@@ -12,7 +12,9 @@ import io.github.luc1ferxx.foodbank.fulfilment.timeout.OrderDeadlineService;
 import io.github.luc1ferxx.foodbank.messaging.MerchantEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.service.OrderEventOutboxService;
 import io.github.luc1ferxx.foodbank.service.OrderNotificationService;
 import org.junit.jupiter.api.Assertions;
@@ -80,7 +82,6 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.session.store-type", () -> "none");
         registry.add("spring.cache.type", () -> "none");
         registry.add("app.kafka.enabled", () -> "false");
         registry.add("app.outbox.publisher-enabled", () -> "false");
@@ -115,7 +116,8 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
     void customerCancel_ofAnAcceptedOrder_shouldOpenTheRefund() throws Exception {
         Customer erin = customer("cancel-refund-accepted-");
         OrderDto paid = paidOrder(erin, menuItem(BURGER_KING, 0), menuItem(BURGER_KING, 2));
-        orderService.transitionOrderStatus(paid.id(), "ACCEPTED");
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
 
         OrderDto cancelled = orderService.idempotentCancelOrder(erin.id(), paid.id(), "cancel-" + paid.id());
 
@@ -138,7 +140,8 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
         OrderDto unpaid = placedOrder(jack, menuItem(BURGER_KING, 0));
         OrderDto unpaidByAdmin = placedOrder(jack, menuItem(BURGER_KING, 1));
         OrderDto markedPaid = placedOrder(jack, menuItem(BURGER_KING, 0));
-        orderService.transitionOrderStatus(markedPaid.id(), "PAID");
+        orderService.idempotentTransitionOrderStatus(
+                adminId(), markedPaid.id(), "PAID", "admin-paid-" + markedPaid.id());
         OrderDto free = paidOrder(jack, freeMenuItem(BURGER_KING));
 
         orderService.idempotentCancelOrder(jack.id(), unpaid.id(), "cancel-" + unpaid.id());
@@ -183,7 +186,8 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
     void merchantReject_ofAnOrderWithoutACapture_shouldOpenNothingAndPointToSupport() throws Exception {
         Customer gina = customer("cancel-refund-reject-uncaptured-");
         OrderDto markedPaid = placedOrder(gina, menuItem(BURGER_KING, 0));
-        orderService.transitionOrderStatus(markedPaid.id(), "PAID");
+        orderService.idempotentTransitionOrderStatus(
+                adminId(), markedPaid.id(), "PAID", "admin-paid-" + markedPaid.id());
         merchantInboxService.handle(latestOrderEvent(markedPaid.id(), "order.paid"));
 
         merchantOrderService.reject(customerIdOf(BURGER_KING_MERCHANT), markedPaid.id(), OUT_OF_BUNS);
@@ -328,7 +332,8 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
         Customer jack = customer("cancel-refund-rollback-");
         OrderDto paid = paidOrder(jack, menuItem(BURGER_KING, 0));
         OrderDto accepted = paidOrder(jack, menuItem(BURGER_KING, 1));
-        orderService.transitionOrderStatus(accepted.id(), "ACCEPTED");
+        orderService.transitionRestaurantOrder(accepted.id(), accepted.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
         OrderDto timedOut = paidOrder(jack, menuItem(FASHION_WOK, 0));
         armAcceptDeadline(timedOut.id());
         OrderEventOutboxService outbox = refuseAfterSalesEvents();

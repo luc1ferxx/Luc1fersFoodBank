@@ -58,6 +58,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -107,7 +108,6 @@ class FulfilmentPostgresIntegrationTests {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.session.store-type", () -> "none");
         registry.add("spring.cache.type", () -> "none");
         registry.add("app.kafka.enabled", () -> "false");
         registry.add("app.outbox.publisher-enabled", () -> "false");
@@ -899,7 +899,8 @@ class FulfilmentPostgresIntegrationTests {
                 OrderLifecycleCommands.DeliveryCompletion.ALREADY_COMPLETED,
                 orderLifecycleCommands.completeDeliveredOrder(orderId, OrderActor.rider(delivered.data().riderId()))
         );
-        Assertions.assertThrows(ConflictException.class, () -> orderService.cancelOrder(order.customerId(), orderId));
+        Assertions.assertThrows(ConflictException.class,
+                () -> orderService.idempotentCancelOrder(order.customerId(), orderId, UUID.randomUUID().toString()));
 
         Assertions.assertEquals(
                 List.of("order.paid", "order.accepted", "order.preparing", "order.completed"),
@@ -1007,7 +1008,7 @@ class FulfilmentPostgresIntegrationTests {
         Assertions.assertEquals(done, deliveryTimes(deliveryId), "a repeated delivery writes nothing");
         // The order is still ACCEPTED (its completion was not handled here), so the customer can cancel it; the
         // cancellation leaves the delivered delivery alone (I23).
-        orderService.cancelOrder(delivered.customerId(), delivered.orderId());
+        orderService.idempotentCancelOrder(delivered.customerId(), delivered.orderId(), UUID.randomUUID().toString());
         deliverOrderEvent(delivered.orderId(), "order.cancelled", dispatchService::handle);
         Assertions.assertEquals(done, deliveryTimes(deliveryId));
         assertUpdatedAtOnlyMovesForward(List.of(assigned, reassigned, pickedUp, reassignedAgain, done));
@@ -1018,7 +1019,8 @@ class FulfilmentPostgresIntegrationTests {
         dispatchService.markPickedUp(pickedUpId);
         DeliveryTimes beforeCancel = deliveryTimes(pickedUpId);
         Assertions.assertNotNull(beforeCancel.pickedUpAt());
-        orderService.cancelOrder(cancelledAfterPickUp.customerId(), cancelledAfterPickUp.orderId());
+        orderService.idempotentCancelOrder(
+                cancelledAfterPickUp.customerId(), cancelledAfterPickUp.orderId(), UUID.randomUUID().toString());
         deliverOrderEvent(cancelledAfterPickUp.orderId(), "order.cancelled", dispatchService::handle);
         DeliveryTimes cancelledAfterThePickUp = deliveryTimes(pickedUpId);
         Assertions.assertEquals(beforeCancel.cancelled(cancelledAfterThePickUp.updatedAt()), cancelledAfterThePickUp);
@@ -1028,7 +1030,8 @@ class FulfilmentPostgresIntegrationTests {
         PaidOrder cancelledAssigned = paidOrderAt("Burger King");
         Long assignedId = dispatchTo(cancelledAssigned, aliceId);
         DeliveryTimes stillAssigned = deliveryTimes(assignedId);
-        orderService.cancelOrder(cancelledAssigned.customerId(), cancelledAssigned.orderId());
+        orderService.idempotentCancelOrder(
+                cancelledAssigned.customerId(), cancelledAssigned.orderId(), UUID.randomUUID().toString());
         deliverOrderEvent(cancelledAssigned.orderId(), "order.cancelled", dispatchService::handle);
         DeliveryTimes cancelledBeforeThePickUp = deliveryTimes(assignedId);
         Assertions.assertEquals(stillAssigned.cancelled(cancelledBeforeThePickUp.updatedAt()), cancelledBeforeThePickUp);
@@ -1096,7 +1099,7 @@ class FulfilmentPostgresIntegrationTests {
         Assertions.assertEquals(paid, orderRow(order.orderId()));
 
         // Through the service the write changes exactly one row (it throws otherwise).
-        orderService.cancelOrder(order.customerId(), order.orderId());
+        orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
         Map<String, Object> cancelled = orderRow(order.orderId());
         Assertions.assertEquals("CANCELLED", cancelled.get("status"));
         Assertions.assertEquals(OrderLifecycleCommands.CUSTOMER_CANCELLED, cancelled.get("cancel_reason"));
@@ -1243,7 +1246,7 @@ class FulfilmentPostgresIntegrationTests {
                 Long deliveryId = dispatchTo(order, aliceId);
                 dispatchService.markPickedUp(deliveryId);
                 // The order module does not know about the pick-up: an ACCEPTED order can still be cancelled.
-                orderService.cancelOrder(order.customerId(), order.orderId());
+                orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
                 OrderEventEnvelope cancelled = latestOrderEvent(order.orderId(), "order.cancelled");
                 List<String> eventsBefore = deliveryEventTypes(deliveryId);
                 DeliveryTimes timesBefore = deliveryTimes(deliveryId);
@@ -1509,7 +1512,7 @@ class FulfilmentPostgresIntegrationTests {
         customerService.signUp(email, "demo123", "Placed", "Customer");
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, menuItemAt("SGD Tofu House"));
-        OrderDto placed = cartService.checkout(customerId);
+        OrderDto placed = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
         Assertions.assertEquals("PLACED", placed.status());
 
         deliverOrderEvent(placed.id(), "order.created", orderDeadlineService::handle);
@@ -1715,7 +1718,7 @@ class FulfilmentPostgresIntegrationTests {
         deliverOrderEvent(order.orderId(), "order.accepted", dispatchService::handle);
         Assertions.assertEquals(totalLoadBefore + 1, totalRiderLoad());
 
-        orderService.cancelOrder(order.customerId(), order.orderId());
+        orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
         deliverOrderEvent(order.orderId(), "order.cancelled", dispatchService::handle);
 
         Assertions.assertEquals("CANCELLED", jdbcTemplate.queryForObject(
@@ -1779,7 +1782,7 @@ class FulfilmentPostgresIntegrationTests {
         MockHttpSession burgerKing = login(BURGER_KING_MERCHANT, MERCHANT_PASSWORD);
         double rejectedBefore = merchantDecisions("rejected");
         // The customer cancels while the merchant inbox still shows the order as PAID.
-        orderService.cancelOrder(order.customerId(), order.orderId());
+        orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
 
         mockMvc.perform(post("/merchant/orders/{id}/reject", order.orderId())
                         .session(burgerKing)
@@ -1806,7 +1809,8 @@ class FulfilmentPostgresIntegrationTests {
         deliverOrderEvent(order.orderId(), "order.paid", merchantInboxService::handle);
         MockHttpSession burgerKing = login(BURGER_KING_MERCHANT, MERCHANT_PASSWORD);
         // PATCH /orders/{id}/status by an admin; the merchant consumer has not seen order.accepted yet.
-        orderService.transitionOrderStatus(order.orderId(), "ACCEPTED");
+        orderService.idempotentTransitionOrderStatus(
+                customerIdOf("demo@example.com"), order.orderId(), "ACCEPTED", UUID.randomUUID().toString());
         double acceptedBefore = merchantDecisions("accepted");
 
         mockMvc.perform(post("/merchant/orders/{id}/accept", order.orderId()).session(burgerKing))
@@ -1832,7 +1836,7 @@ class FulfilmentPostgresIntegrationTests {
     void orderPaidReplayedAfterTheOrderWasCancelled_shouldShowTheCancelledOrderNotAStalePaidOne() throws Exception {
         PaidOrder order = paidOrderAt("Burger King");
         OrderEventEnvelope paid = latestOrderEvent(order.orderId(), "order.paid");
-        orderService.cancelOrder(order.customerId(), order.orderId());
+        orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
         MockHttpSession burgerKing = login(BURGER_KING_MERCHANT, MERCHANT_PASSWORD);
 
         // order.paid was dead-lettered from the merchant group, so order.cancelled arrives there first: it leaves a
@@ -1867,7 +1871,8 @@ class FulfilmentPostgresIntegrationTests {
     void orderPaidReplayedAfterTheOrderWasAccepted_shouldShowTheAcceptedOrder() throws Exception {
         PaidOrder order = paidOrderAt("SGD Tofu House");
         OrderEventEnvelope paid = latestOrderEvent(order.orderId(), "order.paid");
-        orderService.transitionOrderStatus(order.orderId(), "ACCEPTED");
+        orderLifecycleCommands.transitionRestaurantOrder(
+                order.orderId(), order.restaurantId(), OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
         MockHttpSession sgdTofu = login(SGD_TOFU_MERCHANT, MERCHANT_PASSWORD);
 
         deliverOrderEvent(order.orderId(), "order.accepted", merchantInboxService::handle);
@@ -1886,7 +1891,7 @@ class FulfilmentPostgresIntegrationTests {
         orderLifecycleCommands.transitionRestaurantOrder(
                 order.orderId(), order.restaurantId(), OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
         OrderEventEnvelope accepted = latestOrderEvent(order.orderId(), "order.accepted");
-        orderService.cancelOrder(order.customerId(), order.orderId());
+        orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
         int totalLoadBefore = totalRiderLoad();
 
         // order.accepted failed in the dispatch group (no active rider) and was dead-lettered; order.cancelled got
@@ -1916,7 +1921,7 @@ class FulfilmentPostgresIntegrationTests {
                 PaidOrder order = paidOrderAt(round % 2 == 0 ? "Fashion Wok" : "SGD Tofu House");
                 orderLifecycleCommands.transitionRestaurantOrder(
                         order.orderId(), order.restaurantId(), OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
-                orderService.cancelOrder(order.customerId(), order.orderId());
+                orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
                 OrderEventEnvelope accepted = latestOrderEvent(order.orderId(), "order.accepted");
                 OrderEventEnvelope cancelled = latestOrderEvent(order.orderId(), "order.cancelled");
                 CountDownLatch start = new CountDownLatch(1);
@@ -2346,7 +2351,7 @@ class FulfilmentPostgresIntegrationTests {
         customerService.signUp(email, "demo123", "Fulfilment", "Customer");
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, menuItemAt(restaurantName));
-        OrderDto order = cartService.checkout(customerId, "PAID");
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
         return new PaidOrder(order.id(), customerId, email, order.restaurantId());
     }
 
@@ -2359,7 +2364,7 @@ class FulfilmentPostgresIntegrationTests {
         customerService.signUp(email, "demo123", "Placed", "Customer");
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, menuItemAt(restaurantName));
-        OrderDto order = cartService.checkout(customerId);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
         Assertions.assertEquals("PLACED", order.status());
         return new PaidOrder(order.id(), customerId, email, order.restaurantId());
     }

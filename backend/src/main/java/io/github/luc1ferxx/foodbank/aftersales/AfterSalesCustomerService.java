@@ -11,6 +11,7 @@ import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderHistoryItemRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderPaymentRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
+import io.github.luc1ferxx.foodbank.service.IdempotencyKeys;
 import io.github.luc1ferxx.foodbank.statemachine.Decision;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
@@ -187,7 +188,7 @@ public class AfterSalesCustomerService {
     @Transactional
     public AfterSalesCaseDto open(Long customerId, Long orderId, OpenAfterSalesBody body, String idempotencyKey) {
         Request request = Request.of(body);
-        String key = IdempotentRequests.normalizeKey(idempotencyKey);
+        String key = IdempotencyKeys.normalize(idempotencyKey);
         String requestHash = IdempotentRequests.sha256("operation=AFTER_SALES_OPEN\n"
                 + "method=POST\n"
                 + "route=" + OPEN_ROUTE + "\n"
@@ -396,7 +397,7 @@ public class AfterSalesCustomerService {
             String note,
             String idempotencyKey
     ) {
-        String key = IdempotentRequests.normalizeKey(idempotencyKey);
+        String key = IdempotencyKeys.normalize(idempotencyKey);
         String requestHash = IdempotentRequests.sha256("operation=" + trigger.name() + "\n"
                 + "method=POST\n"
                 + "route=/after-sales/cases/{caseId}/" + route + "\n"

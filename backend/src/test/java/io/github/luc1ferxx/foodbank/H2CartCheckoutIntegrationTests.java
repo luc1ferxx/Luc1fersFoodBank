@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.UUID;
 
 
 @SpringBootTest
@@ -31,7 +32,6 @@ class H2CartCheckoutIntegrationTests {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.session.store-type", () -> "none");
         registry.add("spring.cache.type", () -> "none");
         registry.add("app.kafka.enabled", () -> "false");
         registry.add("app.outbox.publisher-enabled", () -> "false");
@@ -102,7 +102,7 @@ class H2CartCheckoutIntegrationTests {
             Assertions.assertEquals(CartService.CART_RESTAURANT_CONFLICT, conflict.getCode());
             Assertions.assertEquals(1, cartService.getCart(customerId).orderItems().size());
 
-            OrderDto order = cartService.checkout(customerId);
+            OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
 
             Assertions.assertEquals(burgerRestaurantId, order.restaurantId());
             Assertions.assertEquals(burgerRestaurantId, jdbcTemplate.queryForObject(

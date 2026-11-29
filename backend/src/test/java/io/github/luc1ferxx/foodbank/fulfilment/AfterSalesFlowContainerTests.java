@@ -13,13 +13,12 @@ import org.apache.kafka.common.TopicPartitionInfo;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -126,11 +125,11 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Assertions.assertEquals(total, money(listed, "requested_amount"));
         Assertions.assertEquals("MISSING_ITEM", listed.get("reason_code"));
         Assertions.assertNotNull(listed.get("deadline_at"));
-        ResponseEntity<Map> approved = post("/merchant/after-sales/" + caseId + "/approve", burgerKing);
-        Assertions.assertEquals(HttpStatus.OK, approved.getStatusCode(), String.valueOf(approved.getBody()));
-        Assertions.assertEquals("REFUNDING", approved.getBody().get("status"));
-        Assertions.assertEquals("APPROVED", approved.getBody().get("merchant_decision"));
-        Assertions.assertEquals(total, money(approved.getBody(), "approved_amount"));
+        EntityExchangeResult<Map> approved = post("/merchant/after-sales/" + caseId + "/approve", burgerKing);
+        Assertions.assertEquals(HttpStatus.OK, approved.getStatus(), String.valueOf(approved.getResponseBody()));
+        Assertions.assertEquals("REFUNDING", approved.getResponseBody().get("status"));
+        Assertions.assertEquals("APPROVED", approved.getResponseBody().get("merchant_decision"));
+        Assertions.assertEquals(total, money(approved.getResponseBody(), "approved_amount"));
 
         // The poller executes the refund: the first gateway call fails, the retry after the backoff succeeds.
         Map<?, ?> refunded = awaitCaseStatus(customer, caseId, "REFUNDED");
@@ -179,10 +178,10 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Money requested = money(caseOf(customer, caseId), "requested_amount");
         Money offer = Money.of("2.00", "USD");
         awaitInboxCase(burgerKing, caseId, "PENDING_MERCHANT");
-        ResponseEntity<Map> offered = post("/merchant/after-sales/" + caseId + "/offer", burgerKing,
+        EntityExchangeResult<Map> offered = post("/merchant/after-sales/" + caseId + "/offer", burgerKing,
                 Map.of("amount", offer.amount(), "note", "The burger was there"), null);
-        Assertions.assertEquals(HttpStatus.OK, offered.getStatusCode(), String.valueOf(offered.getBody()));
-        Assertions.assertEquals("COUNTER_OFFERED", offered.getBody().get("status"));
+        Assertions.assertEquals(HttpStatus.OK, offered.getStatus(), String.valueOf(offered.getResponseBody()));
+        Assertions.assertEquals("COUNTER_OFFERED", offered.getResponseBody().get("status"));
 
         // The customer learns of the offer from the notification, then accepts it.
         Map<?, ?> offerNotice = awaitValue("the offer notification", EVENT_WAIT, () ->
@@ -235,10 +234,10 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Money requested = money(caseOf(customer, caseId), "requested_amount");
         Assertions.assertEquals(money(line, "price"), requested, "one line of two");
         awaitInboxCase(burgerKing, caseId, "PENDING_MERCHANT");
-        ResponseEntity<Map> rejected = post("/merchant/after-sales/" + caseId + "/reject", burgerKing,
+        EntityExchangeResult<Map> rejected = post("/merchant/after-sales/" + caseId + "/reject", burgerKing,
                 Map.of("reason", "The order left complete"), null);
-        Assertions.assertEquals(HttpStatus.OK, rejected.getStatusCode(), String.valueOf(rejected.getBody()));
-        Assertions.assertEquals("REJECTED", rejected.getBody().get("status"));
+        Assertions.assertEquals(HttpStatus.OK, rejected.getStatus(), String.valueOf(rejected.getResponseBody()));
+        Assertions.assertEquals("REJECTED", rejected.getResponseBody().get("status"));
 
         Map<?, ?> rejectedNotice = awaitValue("the rejection notification", EVENT_WAIT, () ->
                 notificationOf(customer, orderId, REQUEST_REJECTED));
@@ -253,12 +252,12 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Assertions.assertNotNull(queued, "the case in the arbitration queue");
         Assertions.assertEquals("The order left complete", queued.get("merchant_note"));
         Money partial = Money.of("1.50", "USD");
-        ResponseEntity<Map> decided = post("/admin/after-sales/" + caseId + "/arbitrate", admin,
+        EntityExchangeResult<Map> decided = post("/admin/after-sales/" + caseId + "/arbitrate", admin,
                 Map.of("decision", "PARTIAL", "amount", partial.amount(), "note", "Half of the fries were missing"),
                 "e2e-arbitrate-" + caseId);
-        Assertions.assertEquals(HttpStatus.OK, decided.getStatusCode(), String.valueOf(decided.getBody()));
-        Assertions.assertEquals("REFUNDING", decided.getBody().get("status"));
-        Assertions.assertEquals("ARBITRATION_PARTIAL", decided.getBody().get("resolution"));
+        Assertions.assertEquals(HttpStatus.OK, decided.getStatus(), String.valueOf(decided.getResponseBody()));
+        Assertions.assertEquals("REFUNDING", decided.getResponseBody().get("status"));
+        Assertions.assertEquals("ARBITRATION_PARTIAL", decided.getResponseBody().get("resolution"));
 
         Map<?, ?> refunded = awaitCaseStatus(customer, caseId, "REFUNDED");
         Assertions.assertEquals(requested, money(refunded, "requested_amount"));
@@ -321,11 +320,11 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         assertRefundSucceeded(refunded, requested);
 
         // Too late to answer now.
-        ResponseEntity<Map> lateApprove = post("/merchant/after-sales/" + caseId + "/approve", burgerKing);
-        Assertions.assertEquals(HttpStatus.CONFLICT, lateApprove.getStatusCode());
-        Assertions.assertEquals("AFTER_SALES_STATUS_CONFLICT", lateApprove.getBody().get("code"));
+        EntityExchangeResult<Map> lateApprove = post("/merchant/after-sales/" + caseId + "/approve", burgerKing);
+        Assertions.assertEquals(HttpStatus.CONFLICT, lateApprove.getStatus());
+        Assertions.assertEquals("AFTER_SALES_STATUS_CONFLICT", lateApprove.getResponseBody().get("code"));
         Assertions.assertEquals("After-sales case is REFUNDED; only PENDING_MERCHANT cases can be approved",
-                lateApprove.getBody().get("message"));
+                lateApprove.getResponseBody().get("message"));
 
         List<Map<?, ?>> notices = awaitAfterSalesNotifications(customer, orderId,
                 List.of(OPENED, REFUND_APPROVED, CASE_REFUNDED));
@@ -354,17 +353,17 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Long orderId = payForItemOf(customer, BURGER_KING, "e2e-cancel-pay-" + System.nanoTime());
         await("the order to reach the Burger King inbox", EVENT_WAIT, () ->
                 findById(getList("/merchant/orders?status=PAID", burgerKing), "order_id", orderId) != null);
-        Assertions.assertEquals("ACCEPTED", post("/merchant/orders/" + orderId + "/accept", burgerKing).getBody()
+        Assertions.assertEquals("ACCEPTED", post("/merchant/orders/" + orderId + "/accept", burgerKing).getResponseBody()
                 .get("status"));
         assignedDelivery(orderId, admin);
         String order = "order #" + orderOf(customer, orderId).get("order_no");
         Money total = money(orderOf(customer, orderId), "total_price");
 
-        ResponseEntity<Map> cancelled = post("/orders/" + orderId + "/cancel", customer, null,
+        EntityExchangeResult<Map> cancelled = post("/orders/" + orderId + "/cancel", customer, null,
                 "e2e-cancel-" + orderId);
-        Assertions.assertEquals(HttpStatus.OK, cancelled.getStatusCode(), String.valueOf(cancelled.getBody()));
-        Assertions.assertEquals("CANCELLED", cancelled.getBody().get("status"));
-        Assertions.assertEquals("CUSTOMER_CANCELLED", cancelled.getBody().get("cancel_reason"));
+        Assertions.assertEquals(HttpStatus.OK, cancelled.getStatus(), String.valueOf(cancelled.getResponseBody()));
+        Assertions.assertEquals("CANCELLED", cancelled.getResponseBody().get("status"));
+        Assertions.assertEquals("CUSTOMER_CANCELLED", cancelled.getResponseBody().get("cancel_reason"));
 
         List<?> cases = (List<?>) getMap("/after-sales/cases", customer).get("cases");
         Map<?, ?> automatic = findById(cases, "order_id", orderId);
@@ -402,7 +401,7 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         }
         Assertions.assertNull(findById(getList("/merchant/after-sales", burgerKing), "case_id", caseId));
         Assertions.assertEquals(HttpStatus.NOT_FOUND,
-                post("/merchant/after-sales/" + caseId + "/approve", burgerKing).getStatusCode());
+                post("/merchant/after-sales/" + caseId + "/approve", burgerKing).getStatus());
         await("the merchant's order inbox to show the cancelled order", EVENT_WAIT, () ->
                 "CANCELLED".equals(inboxStatus(burgerKing, orderId)));
     }
@@ -427,9 +426,9 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Assertions.assertEquals("CLOSED", withdrawn.get("status"));
         Assertions.assertEquals("WITHDRAWN", withdrawn.get("close_reason"));
         awaitInboxCase(burgerKing, firstId, "CLOSED");
-        ResponseEntity<Map> approveWithdrawn = post("/merchant/after-sales/" + firstId + "/approve", burgerKing);
-        Assertions.assertEquals(HttpStatus.CONFLICT, approveWithdrawn.getStatusCode());
-        Assertions.assertEquals("AFTER_SALES_STATUS_CONFLICT", approveWithdrawn.getBody().get("code"));
+        EntityExchangeResult<Map> approveWithdrawn = post("/merchant/after-sales/" + firstId + "/approve", burgerKing);
+        Assertions.assertEquals(HttpStatus.CONFLICT, approveWithdrawn.getStatus());
+        Assertions.assertEquals("AFTER_SALES_STATUS_CONFLICT", approveWithdrawn.getResponseBody().get("code"));
 
         Map<?, ?> eligible = findById(
                 (List<?>) getMap("/after-sales/cases", customer).get("eligible_orders"), "order_id", orderId);
@@ -442,7 +441,7 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Money requested = money(second, "requested_amount");
         awaitInboxCase(burgerKing, secondId, "PENDING_MERCHANT");
         Assertions.assertEquals(HttpStatus.OK,
-                post("/merchant/after-sales/" + secondId + "/approve", burgerKing).getStatusCode());
+                post("/merchant/after-sales/" + secondId + "/approve", burgerKing).getStatus());
 
         Map<?, ?> refunded = awaitCaseStatus(customer, secondId, "REFUNDED");
         Assertions.assertEquals(requested, money(refunded, "refunded_amount"));
@@ -488,13 +487,13 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
         Long orderId = payForItemOf(customer, BURGER_KING, "e2e-pay-" + System.nanoTime());
         await("the order to reach the Burger King inbox", EVENT_WAIT, () ->
                 findById(getList("/merchant/orders?status=PAID", merchant), "order_id", orderId) != null);
-        Assertions.assertEquals("ACCEPTED", post("/merchant/orders/" + orderId + "/accept", merchant).getBody()
+        Assertions.assertEquals("ACCEPTED", post("/merchant/orders/" + orderId + "/accept", merchant).getResponseBody()
                 .get("status"));
         Long deliveryId = assignedDelivery(orderId, admin);
         Assertions.assertEquals("PICKED_UP",
-                post("/admin/deliveries/" + deliveryId + "/picked-up", admin).getBody().get("status"));
+                post("/admin/deliveries/" + deliveryId + "/picked-up", admin).getResponseBody().get("status"));
         Assertions.assertEquals("DELIVERED",
-                post("/admin/deliveries/" + deliveryId + "/delivered", admin).getBody().get("status"));
+                post("/admin/deliveries/" + deliveryId + "/delivered", admin).getResponseBody().get("status"));
         await("the order to be completed", EVENT_WAIT, () ->
                 "COMPLETED".equals(orderOf(customer, orderId).get("status")));
         return orderId;
@@ -522,9 +521,9 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
 
 
     private Map<?, ?> open(String customer, Long orderId, Map<String, Object> body, String idempotencyKey) {
-        ResponseEntity<Map> opened = post("/orders/" + orderId + "/after-sales", customer, body, idempotencyKey);
-        Assertions.assertEquals(HttpStatus.OK, opened.getStatusCode(), String.valueOf(opened.getBody()));
-        return opened.getBody();
+        EntityExchangeResult<Map> opened = post("/orders/" + orderId + "/after-sales", customer, body, idempotencyKey);
+        Assertions.assertEquals(HttpStatus.OK, opened.getStatus(), String.valueOf(opened.getResponseBody()));
+        return opened.getResponseBody();
     }
 
 
@@ -547,27 +546,34 @@ class AfterSalesFlowContainerTests extends FulfilmentContainerTestSupport {
      * A customer command on a case, with a key of its own.
      */
     private Map<?, ?> command(String customer, Long caseId, String command, Object body) {
-        ResponseEntity<Map> response = post("/after-sales/cases/" + caseId + "/" + command, customer, body,
+        EntityExchangeResult<Map> response = post("/after-sales/cases/" + caseId + "/" + command, customer, body,
                 "e2e-" + command + "-" + caseId);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode(), String.valueOf(response.getBody()));
-        return response.getBody();
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus(), String.valueOf(response.getResponseBody()));
+        return response.getResponseBody();
     }
 
 
-    private ResponseEntity<Map> post(String path, String session, Object body, String idempotencyKey) {
+    private EntityExchangeResult<Map> post(String path, String session, Object body, String idempotencyKey) {
         HttpHeaders headers = headers(session);
         if (idempotencyKey != null) {
             headers.set("Idempotency-Key", idempotencyKey);
         }
-        return restTemplate.exchange(url(path), HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
+        RestTestClient.RequestBodySpec request = restTestClient.post()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headers));
+        // body(null) fails when the request is sent: a command without a body sends none.
+        return (body == null ? request : request.body(body)).exchange().returnResult(Map.class);
     }
 
 
     private Map<?, ?> getMap(String path, String session) {
-        ResponseEntity<Map> response = restTemplate.exchange(
-                url(path), HttpMethod.GET, new HttpEntity<>(headers(session)), Map.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode(), path);
-        return response.getBody();
+        EntityExchangeResult<Map> response = restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headers(session)))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus(), path);
+        return response.getResponseBody();
     }
 
 

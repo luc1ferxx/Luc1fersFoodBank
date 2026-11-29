@@ -10,20 +10,19 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -65,7 +64,7 @@ import java.util.function.BooleanSupplier;
 @ActiveProfiles("h2")
 @Testcontainers(disabledWithoutDocker = true)
 @DirtiesContext
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class CatalogRedisHangIntegrationTests {
 
     private static final int EXTRA_RESTAURANTS = 40;
@@ -92,7 +91,7 @@ class CatalogRedisHangIntegrationTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -113,7 +112,7 @@ class CatalogRedisHangIntegrationTests {
         List<Long> restaurantIds = jdbcTemplate.queryForList("SELECT id FROM restaurants ORDER BY id", Long.class);
         long restaurantId = restaurantIds.get(restaurantIds.size() - 1); // one of ours, with two menu items
         String menuKey = "onlineorder:cache:v2:menu::" + restaurantId;
-        Assertions.assertEquals(restaurantIds.size(), getCatalog().getBody().size(), "healthy Redis: both levels filled");
+        Assertions.assertEquals(restaurantIds.size(), getCatalog().getResponseBody().size(), "healthy Redis: both levels filled");
         Assertions.assertTrue(redis.hasKey(menuKey));
         Assertions.assertFalse(breaker().isOpen());
 
@@ -124,10 +123,10 @@ class CatalogRedisHangIntegrationTests {
             double errorsBefore = l2Gets("error");
             double skippedBefore = l2Gets("skipped");
 
-            Timed<ResponseEntity<List<Map<String, Object>>>> cold = timed(this::getCatalog);
+            Timed<EntityExchangeResult<List<Map<String, Object>>>> cold = timed(this::getCatalog);
 
-            Assertions.assertEquals(HttpStatus.OK, cold.value().getStatusCode());
-            Assertions.assertEquals(restaurantIds.size(), cold.value().getBody().size());
+            Assertions.assertEquals(HttpStatus.OK, cold.value().getStatus());
+            Assertions.assertEquals(restaurantIds.size(), cold.value().getResponseBody().size());
             assertWithin(COLD_CATALOG_BUDGET, cold.elapsed(), "cold GET /restaurants/menu with Redis hung");
             Assertions.assertTrue(breaker().isOpen());
             double timedOutReads = l2Gets("error") - errorsBefore;
@@ -142,17 +141,17 @@ class CatalogRedisHangIntegrationTests {
             // (single flight) and then skip Redis like everyone else.
             cacheManager.clearLocal();
             breaker().reset();
-            for (Timed<ResponseEntity<List<Map<String, Object>>>> concurrent : concurrently(3, this::getCatalog)) {
-                Assertions.assertEquals(HttpStatus.OK, concurrent.value().getStatusCode());
-                Assertions.assertEquals(restaurantIds.size(), concurrent.value().getBody().size());
+            for (Timed<EntityExchangeResult<List<Map<String, Object>>>> concurrent : concurrently(3, this::getCatalog)) {
+                Assertions.assertEquals(HttpStatus.OK, concurrent.value().getStatus());
+                Assertions.assertEquals(restaurantIds.size(), concurrent.value().getResponseBody().size());
                 assertWithin(COLD_CATALOG_BUDGET, concurrent.elapsed(), "concurrent cold GET /restaurants/menu");
             }
 
             cacheManager.clearLocal();
             breaker().reset();
-            Timed<ResponseEntity<List<Map<String, Object>>>> menu = timed(() -> getJsonList("/restaurant/" + restaurantId + "/menu"));
-            Assertions.assertEquals(HttpStatus.OK, menu.value().getStatusCode());
-            Assertions.assertEquals(2, menu.value().getBody().size());
+            Timed<EntityExchangeResult<List<Map<String, Object>>>> menu = timed(() -> getJsonList("/restaurant/" + restaurantId + "/menu"));
+            Assertions.assertEquals(HttpStatus.OK, menu.value().getStatus());
+            Assertions.assertEquals(2, menu.value().getResponseBody().size());
             assertWithin(COLD_MENU_BUDGET, menu.elapsed(), "cold GET /restaurant/{id}/menu with Redis hung");
 
             // Once the open period ends, one request probes Redis, pays one timeout and the breaker re-opens.
@@ -174,7 +173,7 @@ class CatalogRedisHangIntegrationTests {
         }, "the breaker closes once Redis answers");
         redis.delete(menuKey);
         cacheManager.clearLocal();
-        Assertions.assertEquals(HttpStatus.OK, getJsonList("/restaurant/" + restaurantId + "/menu").getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, getJsonList("/restaurant/" + restaurantId + "/menu").getStatus());
         Assertions.assertTrue(redis.hasKey(menuKey), "write-backs resumed");
     }
 
@@ -229,13 +228,13 @@ class CatalogRedisHangIntegrationTests {
     }
 
 
-    private ResponseEntity<List<Map<String, Object>>> getCatalog() {
+    private EntityExchangeResult<List<Map<String, Object>>> getCatalog() {
         return getJsonList("/restaurants/menu");
     }
 
 
-    private ResponseEntity<List<Map<String, Object>>> getJsonList(String path) {
-        return restTemplate.exchange("http://localhost:" + port + path, HttpMethod.GET, null, JSON_LIST);
+    private EntityExchangeResult<List<Map<String, Object>>> getJsonList(String path) {
+        return restTestClient.get().uri("http://localhost:" + port + path).exchange().returnResult(JSON_LIST);
     }
 
 

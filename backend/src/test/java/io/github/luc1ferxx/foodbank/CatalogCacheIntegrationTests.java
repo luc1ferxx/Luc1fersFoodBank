@@ -13,21 +13,20 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.ExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -62,7 +61,7 @@ import java.util.function.BooleanSupplier;
         }
 )
 @Testcontainers(disabledWithoutDocker = true)
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class CatalogCacheIntegrationTests {
 
     @Container
@@ -98,7 +97,7 @@ class CatalogCacheIntegrationTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -148,11 +147,11 @@ class CatalogCacheIntegrationTests {
 
     @Test
     void menuEndpoints_shouldKeepTheirJsonShapeAndFillTheGranularCaches() {
-        ResponseEntity<List<Map<String, Object>>> menu = getJsonList("/restaurant/" + restaurantId + "/menu");
+        EntityExchangeResult<List<Map<String, Object>>> menu = getJsonList("/restaurant/" + restaurantId + "/menu");
 
-        Assertions.assertEquals(HttpStatus.OK, menu.getStatusCode());
-        Assertions.assertEquals(2, menu.getBody().size());
-        Map<String, Object> whopper = menu.getBody().get(0);
+        Assertions.assertEquals(HttpStatus.OK, menu.getStatus());
+        Assertions.assertEquals(2, menu.getResponseBody().size());
+        Map<String, Object> whopper = menu.getResponseBody().get(0);
         Assertions.assertEquals(List.of("id", "restaurant_id", "name", "description", "price", "currency", "image_url"), new ArrayList<>(whopper.keySet()));
         Assertions.assertEquals("USD", whopper.get("currency"));
         Assertions.assertEquals(whopperId, ((Number) whopper.get("id")).longValue());
@@ -161,10 +160,10 @@ class CatalogCacheIntegrationTests {
         Assertions.assertTrue(redis.hasKey(menuKey()), "menu::<restaurantId> is written to Redis");
         Assertions.assertTrue(menuCache().isCachedLocally(restaurantId), "and kept in L1");
 
-        ResponseEntity<List<Map<String, Object>>> restaurants = getJsonList("/restaurants/menu");
+        EntityExchangeResult<List<Map<String, Object>>> restaurants = getJsonList("/restaurants/menu");
 
-        Assertions.assertEquals(HttpStatus.OK, restaurants.getStatusCode());
-        Map<String, Object> restaurant = restaurants.getBody().stream()
+        Assertions.assertEquals(HttpStatus.OK, restaurants.getStatus());
+        Map<String, Object> restaurant = restaurants.getResponseBody().stream()
                 .filter(entry -> ((Number) entry.get("id")).longValue() == restaurantId)
                 .findFirst()
                 .orElseThrow();
@@ -179,11 +178,14 @@ class CatalogCacheIntegrationTests {
 
     @Test
     void unknownRestaurantMenu_shouldBeA404AnsweredWithoutCachingAnEmptyMenu() {
-        ResponseEntity<Map> response = restTemplate.getForEntity(url("/restaurant/987654321/menu"), Map.class);
+        EntityExchangeResult<Map> response = restTestClient.get()
+                .uri(url("/restaurant/987654321/menu"))
+                .exchange()
+                .returnResult(Map.class);
 
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
-        Assertions.assertEquals("NOT_FOUND", response.getBody().get("code"));
-        Assertions.assertEquals("Restaurant not found", response.getBody().get("message"));
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, response.getStatus());
+        Assertions.assertEquals("NOT_FOUND", response.getResponseBody().get("code"));
+        Assertions.assertEquals("Restaurant not found", response.getResponseBody().get("message"));
         Assertions.assertFalse(menuCache().isCachedLocally(987654321L));
         Assertions.assertFalse(redis.hasKey("onlineorder:cache:v2:menu::987654321"));
     }
@@ -201,11 +203,11 @@ class CatalogCacheIntegrationTests {
                 newRestaurantId, "Soup", "Hot", new BigDecimal("4.00"), ""
         );
 
-        ResponseEntity<List<Map<String, Object>>> menu = getJsonList("/restaurant/" + newRestaurantId + "/menu");
+        EntityExchangeResult<List<Map<String, Object>>> menu = getJsonList("/restaurant/" + newRestaurantId + "/menu");
 
-        Assertions.assertEquals(HttpStatus.OK, menu.getStatusCode(), "not a 404 until the cached list expires");
-        Assertions.assertEquals("Soup", menu.getBody().get(0).get("name"));
-        Assertions.assertTrue(getJsonList("/restaurants/menu").getBody().stream()
+        Assertions.assertEquals(HttpStatus.OK, menu.getStatus(), "not a 404 until the cached list expires");
+        Assertions.assertEquals("Soup", menu.getResponseBody().get(0).get("name"));
+        Assertions.assertTrue(getJsonList("/restaurants/menu").getResponseBody().stream()
                 .anyMatch(entry -> ((Number) entry.get("id")).longValue() == newRestaurantId), "the stale list was evicted");
         // Let the delayed second delete of restaurants::all run now rather than during another test.
         await(() -> !redis.hasKey("onlineorder:cache:v2:restaurants::all"), "the delayed second delete ran");
@@ -218,20 +220,20 @@ class CatalogCacheIntegrationTests {
         Assertions.assertTrue(redis.hasKey(menuKey()));
         String adminCookie = login("demo@example.com", "demo123");
 
-        ResponseEntity<Map> update = patch(
+        EntityExchangeResult<Map> update = patch(
                 "/admin/menu-items/" + whopperId,
                 Map.of("name", "Double Whopper", "price", new BigDecimal("7.25")),
                 adminCookie
         );
 
-        Assertions.assertEquals(HttpStatus.OK, update.getStatusCode());
-        Assertions.assertEquals("Double Whopper", update.getBody().get("name"));
-        Assertions.assertEquals("Flame grilled", update.getBody().get("description"), "omitted fields are unchanged");
-        Assertions.assertEquals(restaurantId, ((Number) update.getBody().get("restaurant_id")).longValue());
+        Assertions.assertEquals(HttpStatus.OK, update.getStatus());
+        Assertions.assertEquals("Double Whopper", update.getResponseBody().get("name"));
+        Assertions.assertEquals("Flame grilled", update.getResponseBody().get("description"), "omitted fields are unchanged");
+        Assertions.assertEquals(restaurantId, ((Number) update.getResponseBody().get("restaurant_id")).longValue());
         Assertions.assertFalse(redis.hasKey(menuKey()), "evicted from Redis by the time the response is sent");
         Assertions.assertFalse(menuCache().isCachedLocally(restaurantId), "and from L1");
 
-        Map<String, Object> whopper = getJsonList("/restaurant/" + restaurantId + "/menu").getBody().get(0);
+        Map<String, Object> whopper = getJsonList("/restaurant/" + restaurantId + "/menu").getResponseBody().get(0);
         Assertions.assertEquals("Double Whopper", whopper.get("name"));
         Assertions.assertEquals(0, new BigDecimal("7.25").compareTo(new BigDecimal(whopper.get("price").toString())));
     }
@@ -284,16 +286,16 @@ class CatalogCacheIntegrationTests {
         Assertions.assertTrue(redis.hasKey("onlineorder:cache:v2:restaurants::all"));
         String adminCookie = login("demo@example.com", "demo123");
 
-        ResponseEntity<Map> update = patch(
+        EntityExchangeResult<Map> update = patch(
                 "/admin/restaurants/" + restaurantId,
                 Map.of("name", "Renamed Kitchen " + restaurantId, "phone", "(408) 555-0199"),
                 adminCookie
         );
 
-        Assertions.assertEquals(HttpStatus.OK, update.getStatusCode());
-        Assertions.assertEquals("1 Cache Way", update.getBody().get("address"));
+        Assertions.assertEquals(HttpStatus.OK, update.getStatus());
+        Assertions.assertEquals("1 Cache Way", update.getResponseBody().get("address"));
         Assertions.assertFalse(redis.hasKey("onlineorder:cache:v2:restaurants::all"));
-        Map<String, Object> restaurant = getJsonList("/restaurants/menu").getBody().stream()
+        Map<String, Object> restaurant = getJsonList("/restaurants/menu").getResponseBody().stream()
                 .filter(entry -> ((Number) entry.get("id")).longValue() == restaurantId)
                 .findFirst()
                 .orElseThrow();
@@ -307,45 +309,45 @@ class CatalogCacheIntegrationTests {
     @Test
     void adminCatalogEndpoints_shouldRequireTheAdminRoleAndValidateInput() {
         Map<String, Object> body = Map.of("price", new BigDecimal("1.00"));
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, patch("/admin/menu-items/" + whopperId, body, null).getStatusCode());
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, patch("/admin/restaurants/" + restaurantId, Map.of("name", "x"), null).getStatusCode());
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, patch("/admin/menu-items/" + whopperId, body, null).getStatus());
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, patch("/admin/restaurants/" + restaurantId, Map.of("name", "x"), null).getStatus());
 
         String userCookie = signupAndLoginUser();
-        ResponseEntity<Map> userResponse = patch("/admin/menu-items/" + whopperId, body, userCookie);
-        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatusCode());
-        Assertions.assertEquals("FORBIDDEN", userResponse.getBody().get("code"));
-        Assertions.assertEquals(HttpStatus.FORBIDDEN, patch("/admin/restaurants/" + restaurantId, Map.of("name", "x"), userCookie).getStatusCode());
+        EntityExchangeResult<Map> userResponse = patch("/admin/menu-items/" + whopperId, body, userCookie);
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatus());
+        Assertions.assertEquals("FORBIDDEN", userResponse.getResponseBody().get("code"));
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, patch("/admin/restaurants/" + restaurantId, Map.of("name", "x"), userCookie).getStatus());
         Assertions.assertEquals(0, new BigDecimal("5.00").compareTo(priceInDatabase(whopperId)), "rejected writes change nothing");
 
         String adminCookie = login("demo@example.com", "demo123");
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId, Map.of("price", -1), adminCookie).getStatusCode());
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId, Map.of("name", "   "), adminCookie).getStatusCode());
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId, Map.of(), adminCookie).getStatusCode());
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, patch("/admin/menu-items/987654321", body, adminCookie).getStatusCode());
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, patch("/admin/restaurants/987654321", Map.of("name", "x"), adminCookie).getStatusCode());
-        Assertions.assertEquals(HttpStatus.OK, patch("/admin/menu-items/" + whopperId, body, adminCookie).getStatusCode());
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId, Map.of("price", -1), adminCookie).getStatus());
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId, Map.of("name", "   "), adminCookie).getStatus());
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId, Map.of(), adminCookie).getStatus());
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, patch("/admin/menu-items/987654321", body, adminCookie).getStatus());
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, patch("/admin/restaurants/987654321", Map.of("name", "x"), adminCookie).getStatus());
+        Assertions.assertEquals(HttpStatus.OK, patch("/admin/menu-items/" + whopperId, body, adminCookie).getStatus());
         Assertions.assertEquals(0, new BigDecimal("1.00").compareTo(priceInDatabase(whopperId)));
 
         // Prices are set in the restaurant's currency only (the test restaurant prices in USD).
-        ResponseEntity<Map> otherCurrency = patch(
+        EntityExchangeResult<Map> otherCurrency = patch(
                 "/admin/menu-items/" + whopperId,
                 Map.of("price", new BigDecimal("2.00"), "currency", "EUR"),
                 adminCookie
         );
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, otherCurrency.getStatusCode());
-        Assertions.assertEquals("CURRENCY_MISMATCH", otherCurrency.getBody().get("code"));
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, otherCurrency.getStatus());
+        Assertions.assertEquals("CURRENCY_MISMATCH", otherCurrency.getResponseBody().get("code"));
         Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId,
-                Map.of("price", new BigDecimal("2.00"), "currency", "usd"), adminCookie).getStatusCode());
+                Map.of("price", new BigDecimal("2.00"), "currency", "usd"), adminCookie).getStatus());
         Assertions.assertEquals(HttpStatus.BAD_REQUEST, patch("/admin/menu-items/" + whopperId,
-                Map.of("currency", "USD"), adminCookie).getStatusCode(), "a currency without a price");
+                Map.of("currency", "USD"), adminCookie).getStatus(), "a currency without a price");
         Assertions.assertEquals(0, new BigDecimal("1.00").compareTo(priceInDatabase(whopperId)), "rejected writes change nothing");
-        ResponseEntity<Map> sameCurrency = patch(
+        EntityExchangeResult<Map> sameCurrency = patch(
                 "/admin/menu-items/" + whopperId,
                 Map.of("price", new BigDecimal("2.00"), "currency", "USD"),
                 adminCookie
         );
-        Assertions.assertEquals(HttpStatus.OK, sameCurrency.getStatusCode());
-        Assertions.assertEquals("USD", sameCurrency.getBody().get("currency"));
+        Assertions.assertEquals(HttpStatus.OK, sameCurrency.getStatus());
+        Assertions.assertEquals("USD", sameCurrency.getResponseBody().get("currency"));
         Assertions.assertEquals(0, new BigDecimal("2.00").compareTo(priceInDatabase(whopperId)));
 
         // A restaurant priced in yen takes whole yen only.
@@ -354,12 +356,12 @@ class CatalogCacheIntegrationTests {
         jdbcTemplate.update("INSERT INTO menu_items (restaurant_id, name, price, currency) VALUES (?, 'Ramen', 900, 'JPY')",
                 yenRestaurant);
         Long ramen = jdbcTemplate.queryForObject("SELECT id FROM menu_items WHERE restaurant_id = ?", Long.class, yenRestaurant);
-        ResponseEntity<Map> fractionalYen = patch("/admin/menu-items/" + ramen, Map.of("price", new BigDecimal("950.50")), adminCookie);
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, fractionalYen.getStatusCode());
-        Assertions.assertEquals("INVALID_AMOUNT", fractionalYen.getBody().get("code"));
-        ResponseEntity<Map> wholeYen = patch("/admin/menu-items/" + ramen, Map.of("price", 950), adminCookie);
-        Assertions.assertEquals(HttpStatus.OK, wholeYen.getStatusCode());
-        Assertions.assertEquals("JPY", wholeYen.getBody().get("currency"));
+        EntityExchangeResult<Map> fractionalYen = patch("/admin/menu-items/" + ramen, Map.of("price", new BigDecimal("950.50")), adminCookie);
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, fractionalYen.getStatus());
+        Assertions.assertEquals("INVALID_AMOUNT", fractionalYen.getResponseBody().get("code"));
+        EntityExchangeResult<Map> wholeYen = patch("/admin/menu-items/" + ramen, Map.of("price", 950), adminCookie);
+        Assertions.assertEquals(HttpStatus.OK, wholeYen.getStatus());
+        Assertions.assertEquals("JPY", wholeYen.getResponseBody().get("currency"));
         jdbcTemplate.update("DELETE FROM restaurants WHERE id = ?", yenRestaurant);
     }
 
@@ -367,46 +369,56 @@ class CatalogCacheIntegrationTests {
     @Test
     void catalogGets_shouldBePubliclyCacheableWithEtagsAndAnswer304() {
         for (String path : List.of("/restaurants/menu", "/restaurant/" + restaurantId + "/menu")) {
-            ResponseEntity<String> first = restTemplate.getForEntity(url(path), String.class);
-            Assertions.assertEquals(HttpStatus.OK, first.getStatusCode());
-            String etag = first.getHeaders().getETag();
+            EntityExchangeResult<String> first = restTestClient.get().uri(url(path)).exchange().returnResult(String.class);
+            Assertions.assertEquals(HttpStatus.OK, first.getStatus());
+            String etag = first.getResponseHeaders().getETag();
             Assertions.assertNotNull(etag, path);
             Assertions.assertTrue(etag.matches("\"[0-9a-f]{32}\""), etag);
-            Assertions.assertEquals("max-age=30, public", first.getHeaders().getCacheControl(), path);
-            Assertions.assertNull(first.getHeaders().getFirst(HttpHeaders.PRAGMA), "Spring Security's no-cache headers are not added");
-            Assertions.assertNull(first.getHeaders().getFirst(HttpHeaders.EXPIRES));
-            assertSecurityHeaders(first.getHeaders());
+            Assertions.assertEquals("max-age=30, public", first.getResponseHeaders().getCacheControl(), path);
+            Assertions.assertNull(first.getResponseHeaders().getFirst(HttpHeaders.PRAGMA), "Spring Security's no-cache headers are not added");
+            Assertions.assertNull(first.getResponseHeaders().getFirst(HttpHeaders.EXPIRES));
+            assertSecurityHeaders(first.getResponseHeaders());
 
-            ResponseEntity<String> second = restTemplate.getForEntity(url(path), String.class);
-            Assertions.assertEquals(etag, second.getHeaders().getETag(), "same catalog, same ETag");
+            EntityExchangeResult<String> second = restTestClient.get().uri(url(path)).exchange().returnResult(String.class);
+            Assertions.assertEquals(etag, second.getResponseHeaders().getETag(), "same catalog, same ETag");
 
             HttpHeaders conditional = new HttpHeaders();
             conditional.setIfNoneMatch(etag);
-            ResponseEntity<String> notModified = restTemplate.exchange(url(path), HttpMethod.GET, new HttpEntity<>(conditional), String.class);
-            Assertions.assertEquals(HttpStatus.NOT_MODIFIED, notModified.getStatusCode(), path);
-            Assertions.assertNull(notModified.getBody());
-            Assertions.assertEquals(etag, notModified.getHeaders().getETag());
-            Assertions.assertEquals("max-age=30, public", notModified.getHeaders().getCacheControl());
-            assertSecurityHeaders(notModified.getHeaders());
+            EntityExchangeResult<String> notModified = restTestClient.get()
+                    .uri(url(path))
+                    .headers(requestHeaders -> requestHeaders.addAll(conditional))
+                    .exchange()
+                    .returnResult(String.class);
+            Assertions.assertEquals(HttpStatus.NOT_MODIFIED, notModified.getStatus(), path);
+            Assertions.assertNull(notModified.getResponseBody());
+            Assertions.assertEquals(etag, notModified.getResponseHeaders().getETag());
+            Assertions.assertEquals("max-age=30, public", notModified.getResponseHeaders().getCacheControl());
+            assertSecurityHeaders(notModified.getResponseHeaders());
         }
 
         String menuPath = "/restaurant/" + restaurantId + "/menu";
-        String menuEtag = restTemplate.getForEntity(url(menuPath), String.class).getHeaders().getETag();
-        String allEtag = restTemplate.getForEntity(url("/restaurants/menu"), String.class).getHeaders().getETag();
-        ResponseEntity<Map> update = patch(
+        String menuEtag = restTestClient.get().uri(url(menuPath)).exchange().returnResult(String.class)
+                .getResponseHeaders().getETag();
+        String allEtag = restTestClient.get().uri(url("/restaurants/menu")).exchange().returnResult(String.class)
+                .getResponseHeaders().getETag();
+        EntityExchangeResult<Map> update = patch(
                 "/admin/menu-items/" + whopperId,
                 Map.of("price", new BigDecimal("6.75")),
                 login("demo@example.com", "demo123")
         );
-        Assertions.assertTrue(update.getHeaders().getCacheControl().contains("no-store"), "other responses keep no-store");
+        Assertions.assertTrue(update.getResponseHeaders().getCacheControl().contains("no-store"), "other responses keep no-store");
 
         for (Map.Entry<String, String> previous : Map.of(menuPath, menuEtag, "/restaurants/menu", allEtag).entrySet()) {
             HttpHeaders conditional = new HttpHeaders();
             conditional.setIfNoneMatch(previous.getValue());
-            ResponseEntity<String> changed = restTemplate.exchange(url(previous.getKey()), HttpMethod.GET, new HttpEntity<>(conditional), String.class);
-            Assertions.assertEquals(HttpStatus.OK, changed.getStatusCode(), previous.getKey());
-            Assertions.assertNotEquals(previous.getValue(), changed.getHeaders().getETag());
-            Assertions.assertTrue(changed.getBody().contains("6.75"), changed.getBody());
+            EntityExchangeResult<String> changed = restTestClient.get()
+                    .uri(url(previous.getKey()))
+                    .headers(requestHeaders -> requestHeaders.addAll(conditional))
+                    .exchange()
+                    .returnResult(String.class);
+            Assertions.assertEquals(HttpStatus.OK, changed.getStatus(), previous.getKey());
+            Assertions.assertNotEquals(previous.getValue(), changed.getResponseHeaders().getETag());
+            Assertions.assertTrue(changed.getResponseBody().contains("6.75"), changed.getResponseBody());
         }
     }
 
@@ -472,18 +484,23 @@ class CatalogCacheIntegrationTests {
     }
 
 
-    private ResponseEntity<List<Map<String, Object>>> getJsonList(String path) {
-        return restTemplate.exchange(url(path), HttpMethod.GET, null, JSON_LIST);
+    private EntityExchangeResult<List<Map<String, Object>>> getJsonList(String path) {
+        return restTestClient.get().uri(url(path)).exchange().returnResult(JSON_LIST);
     }
 
 
-    private ResponseEntity<Map> patch(String path, Map<String, ?> body, String sessionCookie) {
+    private EntityExchangeResult<Map> patch(String path, Map<String, ?> body, String sessionCookie) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         if (sessionCookie != null) {
             headers.add(HttpHeaders.COOKIE, sessionCookie);
         }
-        return restTemplate.exchange(url(path), HttpMethod.PATCH, new HttpEntity<>(body, headers), Map.class);
+        return restTestClient.patch()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(body)
+                .exchange()
+                .returnResult(Map.class);
     }
 
 
@@ -491,17 +508,18 @@ class CatalogCacheIntegrationTests {
         String email = "catalog-user-" + System.nanoTime() + "@example.com";
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<Void> signupResponse = restTemplate.postForEntity(
-                url("/signup"),
-                new HttpEntity<>(Map.of(
+        ExchangeResult signupResponse = restTestClient.post()
+                .uri(url("/signup"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(Map.of(
                         "email", email,
                         "password", "demo123",
                         "first_name", "Catalog",
                         "last_name", "User"
-                ), headers),
-                Void.class
-        );
-        Assertions.assertEquals(HttpStatus.CREATED, signupResponse.getStatusCode());
+                ))
+                .exchange()
+                .returnResult();
+        Assertions.assertEquals(HttpStatus.CREATED, signupResponse.getStatus());
         return login(email, "demo123");
     }
 
@@ -512,9 +530,14 @@ class CatalogCacheIntegrationTests {
         form.add("password", password);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String sessionCookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String sessionCookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE);
         Assertions.assertNotNull(sessionCookie);
         return sessionCookie.split(";", 2)[0];
     }

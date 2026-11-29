@@ -2,7 +2,10 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import io.github.luc1ferxx.foodbank.service.CartService;
@@ -29,6 +32,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 
@@ -582,10 +586,13 @@ abstract class AbstractAfterSalesAdminIntegrationTests {
         for (Long menuItemId : menuItemIds) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        OrderDto paid = cartService.checkout(customer.id(), "PAID");
-        for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), status);
-        }
+        OrderDto paid = cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(paid.id(), OrderActor.system()));
         OrderEntity completed = orderRepository.findById(paid.id()).orElseThrow();
         return new CompletedOrder(paid.id(), completed.orderNo(), completed.total());
     }

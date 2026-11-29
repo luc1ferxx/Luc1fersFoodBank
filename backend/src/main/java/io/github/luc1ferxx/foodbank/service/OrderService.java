@@ -7,7 +7,6 @@ import io.github.luc1ferxx.foodbank.audit.AuditLogService;
 import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderHistoryItemEntity;
-import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.fulfilment.AfterCommit;
@@ -80,7 +79,6 @@ public class OrderService implements OrderLifecycleCommands {
      */
     private static final Set<OrderStatus> REFUNDED_WHEN_CANCELLED = Set.of(OrderStatus.PAID, OrderStatus.ACCEPTED);
 
-    private static final int IDEMPOTENCY_KEY_MAX_LENGTH = 255;
     private static final String IDEMPOTENCY_STATUS_PROCESSING = "PROCESSING";
     private static final String IDEMPOTENCY_STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String ORDER_STATUS_OPERATION = "ORDER_STATUS_TRANSITION";
@@ -132,12 +130,6 @@ public class OrderService implements OrderLifecycleCommands {
     }
 
 
-    @Transactional(readOnly = true)
-    public List<OrderDto> getOrdersByCustomerId(Long customerId) {
-        return getOrdersByCustomerId(customerId, 50);
-    }
-
-
     /**
      * The customer's newest orders with their items (GET /orders). Read-only: a replica read when replicas are
      * configured, except within the customer's read-your-writes window after their own checkout or cancel.
@@ -174,40 +166,13 @@ public class OrderService implements OrderLifecycleCommands {
 
 
     /**
-     * A status change without a known actor (recorded as SYSTEM). The admin endpoint uses
-     * {@link #idempotentTransitionOrderStatus}.
-     */
-    @Transactional
-    public OrderDto transitionOrderStatus(Long orderId, String targetStatus) {
-        return transitionOrderStatus(orderId, targetStatus, OrderActor.system());
-    }
-
-
-    @Transactional
-    public OrderDto transitionOrderStatus(Long orderId, String targetStatus, OrderActor actor) {
-        OrderEntity order = orderRepository.lockById(orderId);
-        if (order == null) {
-            throw new ResourceNotFoundException("Order not found");
-        }
-        OrderStatus normalizedTargetStatus = OrderStatus.normalize(targetStatus);
-        return transitionLockedOrder(
-                order,
-                OrderStateMachine.adminTrigger(normalizedTargetStatus),
-                normalizedTargetStatus,
-                OrderLifecycleCommands.ADMIN_CANCELLED,
-                actor
-        ).order();
-    }
-
-
-    /**
      * The admin status change (PATCH /orders/{orderId}/status, ROLE_ADMIN only): recorded in the order history with
      * an ADMIN actor and in the audit log, once per idempotency key.
      */
     @Transactional
     public OrderDto idempotentTransitionOrderStatus(Long actorCustomerId, Long orderId, String targetStatus, String idempotencyKey) {
         OrderStatus normalizedTargetStatus = OrderStatus.normalize(targetStatus);
-        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
         String scope = ORDER_STATUS_SCOPE_PREFIX + orderId;
         String requestHash = buildRequestHash(
                 ORDER_STATUS_OPERATION,
@@ -254,24 +219,8 @@ public class OrderService implements OrderLifecycleCommands {
 
 
     @Transactional
-    public OrderDto cancelOrder(Long customerId, Long orderId) {
-        OrderEntity order = orderRepository.lockByIdAndCustomerId(orderId, customerId);
-        if (order == null) {
-            throw new ResourceNotFoundException("Order not found");
-        }
-        return transitionLockedOrder(
-                order,
-                OrderTrigger.CUSTOMER_CANCEL,
-                OrderStatus.CANCELLED,
-                OrderLifecycleCommands.CUSTOMER_CANCELLED,
-                OrderActor.customer(customerId)
-        ).order();
-    }
-
-
-    @Transactional
     public OrderDto idempotentCancelOrder(Long actorCustomerId, Long orderId, String idempotencyKey) {
-        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
         String scope = ORDER_CANCEL_SCOPE_PREFIX + orderId;
         String requestHash = buildRequestHash(
                 ORDER_CANCEL_OPERATION,
@@ -658,18 +607,6 @@ public class OrderService implements OrderLifecycleCommands {
 
     private int normalizeLimit(int limit) {
         return Math.max(1, Math.min(limit, 100));
-    }
-
-
-    private String normalizeIdempotencyKey(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new BadRequestException("Idempotency-Key header is required");
-        }
-        String normalizedKey = idempotencyKey.trim();
-        if (normalizedKey.length() > IDEMPOTENCY_KEY_MAX_LENGTH) {
-            throw new BadRequestException("Idempotency-Key header must be 255 characters or fewer");
-        }
-        return normalizedKey;
     }
 
 

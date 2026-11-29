@@ -10,7 +10,7 @@ English | [简体中文](README.zh-CN.md)
   <img src="https://img.shields.io/badge/Java-17-b07219?style=for-the-badge" alt="Java 17" />
   <img src="https://img.shields.io/badge/Spring%20Boot-4.2-6db33f?style=for-the-badge" alt="Spring Boot 4.2" />
   <img src="https://img.shields.io/badge/React-19-61dafb?style=for-the-badge" alt="React 19" />
-  <img src="https://img.shields.io/badge/PostgreSQL-15-4169e1?style=for-the-badge" alt="PostgreSQL 15" />
+  <img src="https://img.shields.io/badge/PostgreSQL-16-4169e1?style=for-the-badge" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/Redis-7-dc382d?style=for-the-badge" alt="Redis 7" />
   <img src="https://img.shields.io/badge/Kafka-3.9-231f20?style=for-the-badge" alt="Kafka 3.9" />
 </p>

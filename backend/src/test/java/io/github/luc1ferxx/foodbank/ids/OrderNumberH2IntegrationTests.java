@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 
 /**
@@ -70,7 +71,7 @@ class OrderNumberH2IntegrationTests {
         cartService.clearCart(customerId);
         cartService.addMenuItemToCart(customerId, 1L);
 
-        OrderDto order = cartService.checkout(customerId);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
 
         Assertions.assertEquals(11, SnowflakeIdGenerator.workerIdOf(order.orderNo()));
         Assertions.assertEquals(11.0, meterRegistry.get("onlineorder.ids.worker_id").gauge().value());

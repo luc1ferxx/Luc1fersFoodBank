@@ -55,7 +55,6 @@ class OrderNumberPostgresIntegrationTests {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.session.store-type", () -> "none");
         registry.add("spring.cache.type", () -> "none");
         registry.add("app.kafka.enabled", () -> "false");
         registry.add("app.outbox.publisher-enabled", () -> "false");
@@ -105,7 +104,7 @@ class OrderNumberPostgresIntegrationTests {
         long before = System.currentTimeMillis();
         cartService.addMenuItemToCart(customerId, 1L);
 
-        OrderDto order = cartService.checkout(customerId);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
 
         Assertions.assertNotNull(order.orderNo());
         Assertions.assertNotEquals(order.id(), order.orderNo());
@@ -130,7 +129,7 @@ class OrderNumberPostgresIntegrationTests {
     void notifications_shouldNameTheOrderByItsPublicNumber() throws Exception {
         Long customerId = customerId();
         cartService.addMenuItemToCart(customerId, 1L);
-        OrderDto order = cartService.checkout(customerId);
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PLACED", UUID.randomUUID().toString());
 
         List<OrderEventItem> items = order.items().stream()
                 .map(item -> new OrderEventItem(

@@ -11,7 +11,7 @@ row that matches; the compiler finds most of them, the ones marked **runtime** i
 To find what still needs porting after a merge, run from the repository root (no output means nothing left):
 
 ```sh
-git grep -nE 'com\.fasterxml\.jackson\.(databind|core)|JsonProcessingException|findAndRegisterModules|Jackson2JsonRedisSerializer|boot\.test\.web\.client|boot\.test\.autoconfigure\.(web|actuate)|@MockBean|boot\.test\.mock\.mockito|boot\.autoconfigure\.(security|jdbc|flyway|kafka|session)\.|actuate\.autoconfigure\.security|boot\.actuate\.metrics\.cache|boot\.web\.context\.|containers\.PostgreSQLContainer|PostgreSQLContainer<|management\.otlp|tracing\.opentelemetry\.export|session\.redis\.namespace|" receive"' -- backend
+git grep -nE 'com\.fasterxml\.jackson\.(databind|core)|JsonProcessingException|findAndRegisterModules|Jackson2JsonRedisSerializer|boot\.test\.web\.client|TestRestTemplate|boot\.test\.autoconfigure\.(web|actuate)|@MockBean|boot\.test\.mock\.mockito|boot\.autoconfigure\.(security|jdbc|flyway|kafka|session)\.|actuate\.autoconfigure\.security|boot\.actuate\.metrics\.cache|boot\.web\.context\.|containers\.PostgreSQLContainer|PostgreSQLContainer<|management\.otlp|tracing\.opentelemetry\.export|session\.redis\.namespace|" receive"' -- backend
 ```
 
 The grep cannot find two runtime changes; review them by hand in the merged code: every `getAuthorities()` that
@@ -19,8 +19,8 @@ lists roles or falls back to "the first authority" (Spring Security 7 adds `FACT
 JSON input record with a primitive component (Jackson 3, `JsonInputTypesTests` finds those it can see).
 
 Then run the CI gate (`./gradlew test jacocoTestReport jacocoTestCoverageVerification spotbugsMain -x buildFrontend
--x syncFrontendBuild --no-daemon`) with Docker running: a test class that uses `TestRestTemplate` without
-`@AutoConfigureTestRestTemplate`, or asserts trace ids without `@AutoConfigureTracing`, fails there, not at compile
+-x syncFrontendBuild --no-daemon`) with Docker running: a test class that uses `RestTestClient` without
+`@AutoConfigureRestTestClient`, or asserts trace ids without `@AutoConfigureTracing`, fails there, not at compile
 time.
 
 ## 1. Build (`backend/build.gradle`)
@@ -36,7 +36,7 @@ time.
 | `com.h2database:h2` | `spring-boot-h2console` (brings H2; the `h2` profile's `/h2-console` needs the module) |
 | `springdoc-openapi-starter-webmvc-ui:2.8.17` | `3.1.1` (the line for Spring Boot 4.1) |
 | `org.testcontainers:{junit-jupiter,postgresql,kafka,testcontainers}:1.21.4` | `org.testcontainers:testcontainers-{junit-jupiter,postgresql,kafka}`, version from Spring Boot (2.0.5) |
-| test classpath | adds `spring-boot-starter-webmvc-test` (MockMvc, `TestRestTemplate`), `spring-boot-restclient` (`TestRestTemplate` needs `RestTemplateBuilder`), `spring-boot-micrometer-metrics-test` (`@AutoConfigureMetrics`), `spring-boot-micrometer-tracing-test` (`@AutoConfigureTracing`), `io.micrometer:micrometer-tracing-bridge-otel` (tests build `OtelTracer` themselves; the starter has it at runtime only) |
+| test classpath | adds `spring-boot-starter-webmvc-test` (MockMvc, `RestTestClient`), `spring-boot-micrometer-metrics-test` (`@AutoConfigureMetrics`), `spring-boot-micrometer-tracing-test` (`@AutoConfigureTracing`), `io.micrometer:micrometer-tracing-bridge-otel` (tests build `OtelTracer` themselves; the starter has it at runtime only) |
 
 Version overrides at the top of the file:
 
@@ -118,13 +118,19 @@ silently.
 
 | Before | After |
 | --- | --- |
-| `org.springframework.boot.test.web.client.TestRestTemplate` | `org.springframework.boot.resttestclient.TestRestTemplate`, and the test class (or its base class) needs `@AutoConfigureTestRestTemplate` (`org.springframework.boot.resttestclient.autoconfigure`) |
+| `org.springframework.boot.test.web.client.TestRestTemplate` | `RestTestClient` (`org.springframework.test.web.servlet.client`), and the test class (or its base class) needs `@AutoConfigureRestTestClient` (`org.springframework.boot.resttestclient.autoconfigure`). Not `org.springframework.boot.resttestclient.TestRestTemplate`: Spring Boot 4.2 deprecates it, with `@AutoConfigureTestRestTemplate`, for removal. `getForEntity(url, T.class)` becomes `get().uri(url).exchange().returnResult(T.class)`, read with `getStatus()`, `getResponseHeaders()` and `getResponseBody()`; `returnResult()` when the body is not read |
 | `org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc` | `org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc` |
 | `@MockBean` (`org.springframework.boot.test.mock.mockito`) | `@MockitoBean` (`org.springframework.test.context.bean.override.mockito`) |
 | `@AutoConfigureObservability(tracing = false)` | `@AutoConfigureMetrics` (`org.springframework.boot.micrometer.metrics.test.autoconfigure`) |
 | `@AutoConfigureObservability(metrics = false)` | `@AutoConfigureTracing` (`org.springframework.boot.micrometer.tracing.test.autoconfigure`) |
 | `org.testcontainers.containers.PostgreSQLContainer<?>` / `new PostgreSQLContainer<>(...)` | `org.testcontainers.postgresql.PostgreSQLContainer` / `new PostgreSQLContainer(...)` (not generic) |
 | `org.testcontainers.kafka.KafkaContainer`, `GenericContainer`, `@Testcontainers`, `@Container` | unchanged |
+
+**Runtime** - Like `TestRestTemplate`, `RestTestClient` answers a 4xx or 5xx instead of throwing, keeps no cookies
+and sends the request's `Cookie` header as given. Unlike it, it sends no `Accept` header unless the request sets one
+(`TestRestTemplate` derived one from the response type), adds a `RestTestClient-Request-Id` header, sends a JSON body
+with a `Content-Length` instead of chunked, does not follow redirects and records no client observation. A request
+body of `null` must be left out (`body(null)` fails when the request is sent).
 
 **Runtime** - Spring Boot tests set `management.tracing.export.enabled=false` unless the class has
 `@AutoConfigureTracing`. That property replaces Spring Boot 3's `management.tracing.enabled` and also switches W3C
@@ -170,8 +176,10 @@ The environment variables in front of them (`REDIS_SESSION_NAMESPACE`, `OTEL_EXP
 deployment's own Spring variables (`MANAGEMENT_SERVER_PORT`, `SPRING_DATA_REDIS_PASSWORD`,
 `SPRING_KAFKA_PROPERTIES_*`, `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE`) still bind.
 
-`spring.session.store-type` (in `application*.yml` and several tests) was already removed in Spring Boot 3.0 and does
-nothing; it is left as it was.
+`spring.session.store-type` was already removed in Spring Boot 3.0: no property or class in the Spring Boot 4.2 jars
+reads it. Its settings (`redis` in `application.yml`, `none` in `application-h2.yml` and in 46 test classes) did
+nothing and were deleted, so drop it from ported code too. Sessions are in Redis in every profile, `h2` included; a
+test keeps them out by excluding both session auto-configurations (see "Spring Boot module packages").
 
 ## 4. Runtime comparison with Spring Boot 3.5
 
@@ -256,5 +264,8 @@ as it was. What the release changed for this application:
 - **Long task timers.** Observations no longer register their `*_active_seconds` long task timers by default
   (`http_server_requests_active_seconds`, `lettuce_active_seconds`). No dashboard or alert read them.
 - **Sessions.** The session format did not change (`RedisSessionFormatTests`), so the namespace stays `:v2`.
-- **Deprecated for removal, still in use:** `TestRestTemplate` and `@AutoConfigureTestRestTemplate` in 13 test
-  classes (26 compiler warnings); `RestTestClient` replaces them.
+- **`TestRestTemplate` is deprecated for removal**, with `@AutoConfigureTestRestTemplate`. The 13 test classes that
+  used it, and the four subclasses of `FulfilmentContainerTestSupport` that use its client, moved to `RestTestClient`
+  with `@AutoConfigureRestTestClient`, keeping their requests and assertions (the requests differ only as the
+  **Runtime** note under "Tests" lists). `spring-boot-restclient`, which only `TestRestTemplate` needed (for
+  `RestTemplateBuilder`), left the test classpath.

@@ -11,9 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -91,11 +91,11 @@ class FulfilmentReplicaRoutingContainerTests extends FulfilmentContainerTestSupp
 
         await("the order to reach the Burger King inbox", EVENT_WAIT, () ->
                 findById(getList("/merchant/orders?status=PAID", burgerKing), "order_id", orderId) != null);
-        ResponseEntity<Map> accepted = post("/merchant/orders/" + orderId + "/accept", burgerKing);
-        Assertions.assertEquals(HttpStatus.OK, accepted.getStatusCode());
-        Assertions.assertEquals("ACCEPTED", accepted.getBody().get("status"));
+        EntityExchangeResult<Map> accepted = post("/merchant/orders/" + orderId + "/accept", burgerKing);
+        Assertions.assertEquals(HttpStatus.OK, accepted.getStatus());
+        Assertions.assertEquals("ACCEPTED", accepted.getResponseBody().get("status"));
         Assertions.assertEquals("PREPARING",
-                post("/merchant/orders/" + orderId + "/preparing", burgerKing).getBody().get("status"));
+                post("/merchant/orders/" + orderId + "/preparing", burgerKing).getResponseBody().get("status"));
 
         Map<?, ?> delivery = awaitValue("a rider to be assigned", EVENT_WAIT, () -> {
             List<?> deliveries = getList("/admin/deliveries?order_id=" + orderId, admin);
@@ -111,9 +111,9 @@ class FulfilmentReplicaRoutingContainerTests extends FulfilmentContainerTestSupp
         await("the delivery in the rider's list", EVENT_WAIT, () ->
                 findById(getList("/rider/deliveries", rider), "delivery_id", deliveryId) != null);
         Assertions.assertEquals("PICKED_UP",
-                post("/rider/deliveries/" + deliveryId + "/picked-up", rider).getBody().get("status"));
+                post("/rider/deliveries/" + deliveryId + "/picked-up", rider).getResponseBody().get("status"));
         Assertions.assertEquals("DELIVERED",
-                post("/rider/deliveries/" + deliveryId + "/delivered", rider).getBody().get("status"));
+                post("/rider/deliveries/" + deliveryId + "/delivered", rider).getResponseBody().get("status"));
 
         await("the order to be completed", EVENT_WAIT, () -> "COMPLETED".equals(orderOf(customer, orderId).get("status")));
         await("the delivered and completed notifications", EVENT_WAIT, () ->

@@ -108,7 +108,7 @@ class OrderServiceTests {
 
 
     @Test
-    void transitionOrderStatus_shouldAdvanceThroughAllowedState() {
+    void idempotentTransitionOrderStatus_shouldAdvanceThroughAllowedState() {
         OrderEntity paidOrder = new OrderEntity(5L, 1L, Money.of("19.0", "USD"), "PAID", LocalDateTime.of(2026, 4, 4, 12, 0));
         OrderHistoryItemEntity historyItem = new OrderHistoryItemEntity(
                 6L,
@@ -123,12 +123,13 @@ class OrderServiceTests {
                 "USD"
         );
 
+        stubFirstIdempotentAttempt(9L, "advance-key");
         Mockito.when(orderRepository.lockById(5L)).thenReturn(paidOrder);
         stubCompareAndSet();
         Mockito.when(orderHistoryItemRepository.findAllByOrderIdOrderByIdAsc(5L)).thenReturn(List.of(historyItem));
 
         LocalDateTime beforeTransition = LocalDateTime.now();
-        OrderDto result = orderService.transitionOrderStatus(5L, "ACCEPTED");
+        OrderDto result = orderService.idempotentTransitionOrderStatus(9L, 5L, "ACCEPTED", "advance-key");
         LocalDateTime afterTransition = LocalDateTime.now();
 
         Assertions.assertEquals("ACCEPTED", result.status());
@@ -151,34 +152,16 @@ class OrderServiceTests {
 
 
     @Test
-    void cancelOrder_shouldRejectInvalidTransition() {
+    void customerCancel_shouldRejectInvalidTransition() {
         OrderEntity completedOrder = new OrderEntity(5L, 1L, Money.of("19.0", "USD"), "COMPLETED", LocalDateTime.of(2026, 4, 4, 12, 0));
 
+        stubFirstIdempotentAttempt(1L, "completed-cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(5L, 1L)).thenReturn(completedOrder);
 
-        Assertions.assertThrows(ConflictException.class, () -> orderService.cancelOrder(1L, 5L));
+        Assertions.assertThrows(ConflictException.class,
+                () -> orderService.idempotentCancelOrder(1L, 5L, "completed-cancel-key"));
         Mockito.verify(orderRepository, Mockito.never())
                 .compareAndSetStatus(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
-    }
-
-
-    @Test
-    void transitionOrderStatus_withoutAnActor_shouldRecordSystemInTheHistory() {
-        OrderEntity paidOrder = new OrderEntity(5L, 1L, Money.of("19.0", "USD"), "PAID", LocalDateTime.of(2026, 4, 4, 12, 0));
-        Mockito.when(orderRepository.lockById(5L)).thenReturn(paidOrder);
-        stubCompareAndSet();
-
-        orderService.transitionOrderStatus(5L, "ACCEPTED");
-
-        Mockito.verify(orderStatusHistoryService).record(
-                Mockito.eq(5L),
-                Mockito.eq(OrderStatus.PAID),
-                Mockito.eq(OrderStatus.ACCEPTED),
-                Mockito.eq(OrderActor.system()),
-                Mockito.isNull(),
-                Mockito.any(LocalDateTime.class)
-        );
-        Mockito.verifyNoInteractions(auditLogService);
     }
 
 
@@ -404,20 +387,14 @@ class OrderServiceTests {
         stubFirstIdempotentAttempt(1L, "late-cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(5L, 1L)).thenReturn(preparingOrder);
 
-        ConflictException idempotentConflict = Assertions.assertThrows(
+        ConflictException conflict = Assertions.assertThrows(
                 ConflictException.class,
                 () -> orderService.idempotentCancelOrder(1L, 5L, "late-cancel-key")
         );
-        ConflictException conflict = Assertions.assertThrows(
-                ConflictException.class,
-                () -> orderService.cancelOrder(1L, 5L)
-        );
 
-        for (ConflictException refused : List.of(idempotentConflict, conflict)) {
-            Assertions.assertEquals(ConflictException.DEFAULT_CODE, refused.getCode());
-            Assertions.assertEquals("Invalid order status transition: PREPARING -> CANCELLED", refused.getMessage());
-        }
-        Mockito.verify(orderRepository, Mockito.times(2)).lockByIdAndCustomerId(5L, 1L);
+        Assertions.assertEquals(ConflictException.DEFAULT_CODE, conflict.getCode());
+        Assertions.assertEquals("Invalid order status transition: PREPARING -> CANCELLED", conflict.getMessage());
+        Mockito.verify(orderRepository).lockByIdAndCustomerId(5L, 1L);
         assertNoOrderWrites();
         Mockito.verifyNoInteractions(auditLogService);
         Mockito.verify(idempotencyRequestRepository, Mockito.never())
@@ -701,10 +678,11 @@ class OrderServiceTests {
             PREPARING, COMPLETED, false
             """)
     void adminPatch_shouldOpenARefundOnlyForTheCancelOfAPaidOrder(OrderStatus from, OrderStatus to, boolean refunded) {
+        stubFirstIdempotentAttempt(9L, "refund-patch-key");
         Mockito.when(orderRepository.lockById(5L)).thenReturn(order(from.name(), null));
         stubCompareAndSet();
 
-        orderService.transitionOrderStatus(5L, to.name(), OrderActor.admin(9L));
+        orderService.idempotentTransitionOrderStatus(9L, 5L, to.name(), "refund-patch-key");
 
         Mockito.verify(cancellationRefunds, Mockito.times(refunded ? 1 : 0))
                 .refundCancelledOrder(Mockito.any());
@@ -716,14 +694,17 @@ class OrderServiceTests {
      */
     @Test
     void customerCancel_ofAPlacedOrOfACancelledOrder_shouldOpenNoRefund() {
+        stubFirstIdempotentAttempt(1L, "placed-cancel-key");
+        stubFirstIdempotentAttempt(1L, "repeated-cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(5L, 1L)).thenReturn(
                 order("PLACED", null),
                 order("CANCELLED", OrderLifecycleCommands.MERCHANT_TIMEOUT)
         );
         stubCompareAndSet();
 
-        Assertions.assertEquals("CANCELLED", orderService.cancelOrder(1L, 5L).status());
-        Assertions.assertEquals(OrderLifecycleCommands.MERCHANT_TIMEOUT, orderService.cancelOrder(1L, 5L).cancelReason());
+        Assertions.assertEquals("CANCELLED", orderService.idempotentCancelOrder(1L, 5L, "placed-cancel-key").status());
+        Assertions.assertEquals(OrderLifecycleCommands.MERCHANT_TIMEOUT,
+                orderService.idempotentCancelOrder(1L, 5L, "repeated-cancel-key").cancelReason());
 
         Mockito.verify(orderRepository).compareAndSetStatus(
                 Mockito.eq(5L), Mockito.eq("PLACED"), Mockito.eq("CANCELLED"),
@@ -763,10 +744,11 @@ class OrderServiceTests {
     @ParameterizedTest
     @CsvSource({"PLACED, false", "PAID, true", "ACCEPTED, true"})
     void customerCancel_shouldGiveBackTheStockLast(OrderStatus from, boolean paid) {
+        stubFirstIdempotentAttempt(1L, "stock-cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(5L, 1L)).thenReturn(order(from.name(), null));
         stubCompareAndSet();
 
-        orderService.cancelOrder(1L, 5L);
+        orderService.idempotentCancelOrder(1L, 5L, "stock-cancel-key");
 
         InOrder steps = Mockito.inOrder(orderEventOutboxService, cancellationRefunds, stockService);
         steps.verify(orderEventOutboxService).enqueueOrderEvent(
@@ -785,11 +767,12 @@ class OrderServiceTests {
      */
     @Test
     void customerCancel_ofAPickedUpOrder_shouldGiveBackNoStock() {
+        stubFirstIdempotentAttempt(1L, "picked-up-cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(5L, 1L)).thenReturn(order("ACCEPTED", null));
         Mockito.when(orderRepository.findPickedUpAt(5L)).thenReturn(Optional.of(LocalDateTime.of(2026, 10, 21, 9, 30)));
         stubCompareAndSet();
 
-        orderService.cancelOrder(1L, 5L);
+        orderService.idempotentCancelOrder(1L, 5L, "picked-up-cancel-key");
 
         Mockito.verify(cancellationRefunds).refundCancelledOrder(Mockito.any());
         Mockito.verifyNoInteractions(stockService);
@@ -802,13 +785,17 @@ class OrderServiceTests {
      */
     @Test
     void customerCancel_thatAlreadyHappenedOrIsRefused_shouldGiveBackNoStock() {
+        stubFirstIdempotentAttempt(1L, "repeated-cancel-key");
+        stubFirstIdempotentAttempt(1L, "refused-cancel-key");
         Mockito.when(orderRepository.lockByIdAndCustomerId(5L, 1L)).thenReturn(
                 order("CANCELLED", OrderLifecycleCommands.CUSTOMER_CANCELLED),
                 order("PREPARING", null)
         );
 
-        Assertions.assertEquals("CANCELLED", orderService.cancelOrder(1L, 5L).status());
-        Assertions.assertThrows(ConflictException.class, () -> orderService.cancelOrder(1L, 5L));
+        Assertions.assertEquals("CANCELLED",
+                orderService.idempotentCancelOrder(1L, 5L, "repeated-cancel-key").status());
+        Assertions.assertThrows(ConflictException.class,
+                () -> orderService.idempotentCancelOrder(1L, 5L, "refused-cancel-key"));
 
         Mockito.verifyNoInteractions(stockService);
     }
@@ -828,10 +815,11 @@ class OrderServiceTests {
             PREPARING, COMPLETED, false
             """)
     void adminPatch_shouldGiveBackStockOnlyForACancel(OrderStatus from, OrderStatus to, boolean released) {
+        stubFirstIdempotentAttempt(9L, "stock-patch-key");
         Mockito.when(orderRepository.lockById(5L)).thenReturn(order(from.name(), null));
         stubCompareAndSet();
 
-        orderService.transitionOrderStatus(5L, to.name(), OrderActor.admin(9L));
+        orderService.idempotentTransitionOrderStatus(9L, 5L, to.name(), "stock-patch-key");
 
         Mockito.verify(stockService, Mockito.times(released ? 1 : 0)).release(5L);
         Mockito.verifyNoMoreInteractions(stockService);

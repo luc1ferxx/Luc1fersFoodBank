@@ -1,7 +1,10 @@
 package io.github.luc1ferxx.foodbank.aftersales;
 
 
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.OrderService;
@@ -20,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 
@@ -118,10 +122,13 @@ class AfterSalesDemoProfileTests {
                 LIMIT 1
                 """, Long.class);
         cartService.addMenuItemToCart(customerId, menuItemId);
-        OrderDto paid = cartService.checkout(customerId, "PAID");
-        for (String next : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), next);
-        }
+        OrderDto paid = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(paid.id(), OrderActor.system()));
         long caseId = afterSalesCustomerService.open(customerId, paid.id(), new OpenAfterSalesBody(
                 "WHOLE_ORDER", List.of(), "MISSING_ITEM", "The burger was missing."), "demo-open-" + paid.id()).id();
         AfterSalesCaseEntity opened = caseRepository.findById(caseId).orElseThrow();

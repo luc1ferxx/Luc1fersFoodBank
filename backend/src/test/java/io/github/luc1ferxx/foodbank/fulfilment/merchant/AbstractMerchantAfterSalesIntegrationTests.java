@@ -1,10 +1,13 @@
 package io.github.luc1ferxx.foodbank.fulfilment.merchant;
 
 
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
@@ -29,6 +32,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -504,15 +508,18 @@ abstract class AbstractMerchantAfterSalesIntegrationTests {
         for (Long menuItemId : menuItemIds) {
             cartService.addMenuItemToCart(customer.id(), menuItemId);
         }
-        return cartService.checkout(customer.id(), "PAID");
+        return cartService.checkoutWithIdempotency(customer.id(), "PAID", UUID.randomUUID().toString());
     }
 
 
     CompletedOrder completedOrder(Customer customer, Long... menuItemIds) {
         OrderDto paid = paidOrder(customer, menuItemIds);
-        for (String next : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), next);
-        }
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(paid.id(), OrderActor.system()));
         Long orderNo = jdbcTemplate.queryForObject("SELECT order_no FROM orders WHERE id = ?", Long.class, paid.id());
         BigDecimal total = jdbcTemplate.queryForObject(
                 "SELECT total_price FROM orders WHERE id = ?", BigDecimal.class, paid.id());

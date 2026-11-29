@@ -2,14 +2,14 @@ services:
 
 
   db:
-    image: postgres:15.20-alpine
+    image: postgres:16.16-alpine
     # The image's own client authentication rules plus streaming replication, for the optional replica below.
     command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
     environment:
       POSTGRES_DB: onlineorder
       POSTGRES_PASSWORD: secret
     volumes:
-      - onlineorder-pg-local:/var/lib/postgresql/data
+      - onlineorder-pg16-local:/var/lib/postgresql/data
       - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     ports:
       - "5433:5432"
@@ -19,7 +19,7 @@ services:
   #   docker compose --profile replica up -d
   #   DATABASE_REPLICA_URLS=jdbc:postgresql://localhost:5434/onlineorder ./gradlew bootRun
   db-replica:
-    image: postgres:15.20-alpine
+    image: postgres:16.16-alpine
     profiles: ["replica"]
     depends_on:
       - db
@@ -29,7 +29,7 @@ services:
       PRIMARY_HOST: db
       PGPASSWORD: secret
     volumes:
-      - onlineorder-pg-replica-local:/var/lib/postgresql/data
+      - onlineorder-pg16-replica-local:/var/lib/postgresql/data
       - ./postgres/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
     ports:
       - "5434:5432"
@@ -70,7 +70,8 @@ services:
 
 
 volumes:
-  onlineorder-pg-local:
-  onlineorder-pg-replica-local:
+  # Named after the PostgreSQL major version: a data directory opens only with the major that created it.
+  onlineorder-pg16-local:
+  onlineorder-pg16-replica-local:
   onlineorder-redis-local:
   onlineorder-kafka-local:

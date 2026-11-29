@@ -9,7 +9,10 @@ import io.github.luc1ferxx.foodbank.aftersales.AfterSalesTransitions;
 import io.github.luc1ferxx.foodbank.aftersales.AfterSalesTrigger;
 import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.audit.AuditLogService;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.OrderService;
@@ -36,6 +39,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -65,7 +69,6 @@ class AuditLogIntegrationTests {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.session.store-type", () -> "none");
         registry.add("spring.cache.type", () -> "none");
         registry.add("app.kafka.enabled", () -> "false");
         registry.add("app.outbox.publisher-enabled", () -> "false");
@@ -441,7 +444,7 @@ class AuditLogIntegrationTests {
         String email = signUp();
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
-        return cartService.checkout(customerId, "PAID");
+        return cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
     }
 
 
@@ -460,10 +463,13 @@ class AuditLogIntegrationTests {
         String email = signUp();
         Long customerId = jdbcTemplate.queryForObject("SELECT id FROM customers WHERE email = ?", Long.class, email);
         cartService.addMenuItemToCart(customerId, 1L);
-        OrderDto order = cartService.checkout(customerId, "PAID");
-        for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(order.id(), status);
-        }
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
+        orderService.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(order.id(), OrderActor.system()));
         MockHttpSession customer = login(email, "demo123");
         String opened = mockMvc.perform(post("/orders/{id}/after-sales", order.id())
                         .session(customer)

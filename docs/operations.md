@@ -394,7 +394,7 @@ JSON's timestamps as UTC (docs/correctness.md "Timestamps and time zone"). Opera
 Rows written by a server in another zone keep that zone's wall-clock time; nothing converts them. The images already
 ran in UTC, so their deployments see no change. A backend whose JVM was not in UTC (`bootRun` on a laptop in another
 zone) left older rows that now read as shifted by its offset, deadlines and request windows included. Reset a local
-or demo database as AGENTS.md describes (recreate `onlineorder`, or delete the `onlineorder-pg-local` volume).
+or demo database as AGENTS.md describes (recreate `onlineorder`, or delete the `onlineorder-pg16-local` volume).
 
 ```sh
 docker build -t onlineorder:local .
@@ -1274,7 +1274,7 @@ DATABASE_REPLICA_URLS=jdbc:postgresql://localhost:5434/onlineorder \
 `db` runs with `postgres/pg_hba.conf` (the image's own rules plus password-authenticated replication) and
 `db-replica` clones it with `pg_basebackup -R` on an empty volume (`postgres/replica-entrypoint.sh`), then streams. No
 replication slot is created, so a replica left stopped for long while the primary writes may fall too far behind to
-resume: delete the `onlineorder-pg-replica-local` volume and start it again. Managed PostgreSQL offers read replicas
+resume: delete the `onlineorder-pg16-replica-local` volume and start it again. Managed PostgreSQL offers read replicas
 of its own; point `DATABASE_REPLICA_URLS` at their endpoints, one URL per physical replica. Do not use a
 load-balanced reader endpoint: the monitor's single connection measures whichever server it landed on, while the pool's
 connections spread over all of them, so a lagging server behind it would keep serving reads with no lag guard and
@@ -1325,7 +1325,9 @@ side.
   whose executor died is reclaimed after its lease and called again with the same key. `SimulatedRefundGateway`, the
   implementation in this repository, is idempotent: it answers `SIMREF-` and a hash of the key. It fails the first
   `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS` (0) attempts of every refund as retryable, for demos and tests. A
-  real gateway has to deduplicate on the key too.
+  real gateway has to deduplicate on the key too, and before one is connected the key needs a part unique to the
+  database or environment: case ids repeat after a restore from an older backup and across environments
+  (docs/after-sales.md "Refund execution").
 
 | Setting (`app.after-sales.*`) | Default | Variable |
 | --- | --- | --- |

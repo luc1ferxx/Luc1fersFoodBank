@@ -113,7 +113,6 @@ spring:
     # CREATE INDEX CONCURRENTLY.
     user: ${spring.datasource.username}
   session:
-    store-type: redis
     data:
       redis:
         # The suffix versions the stored session format (JDK-serialized SecurityContext), like the catalog cache

@@ -104,6 +104,12 @@ The test suite covers:
   on PostgreSQL, Redis and Kafka through the three roles' APIs, each refund failing once first: approve, counter-offer,
   rejection and partial arbitration, the merchant timeout, a cancelled paid order, and a second request after a
   withdrawal (`AfterSalesFlowContainerTests`)
+- module boundaries, checked with ArchUnit on the compiled main classes (`ArchitectureTests`, one test per rule of
+  AGENTS.md): `service` and `model` do not depend on `aftersales`, nor does the merchant module; the timeout module
+  does not depend on the merchant module; no fulfilment module uses another one's repositories or entities, or
+  `OrderService` or `OrderRepository` instead of `OrderLifecycleCommands`; `push` uses no repository outside it; and
+  the state machines (`statemachine` and the `*StateMachine` declarations) depend on no repository, JDBC,
+  transaction or Spring bean
 
 Some integration tests use Testcontainers and require Docker. Tests annotated with `@Testcontainers(disabledWithoutDocker = true)` may skip when Docker is unavailable.
 
@@ -123,7 +129,6 @@ The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-bo
 | Start frontend dev server | `cd frontend && npm start` |
 | Type-check, lint and test frontend | `cd frontend && npm run typecheck && npm run lint && npm test` |
 | Build frontend | `cd frontend && npm run build` |
-| Copy frontend build into backend | `cd frontend && npm run deploy:backend` |
 | Build executable jar | `cd backend && ./gradlew bootJar --no-daemon` |
 | Run load test | `k6 run load-tests/order-flow.js`, against a backend started with `SECURITY_RATE_LIMIT_ENABLED=false` (the `signup` and `login` buckets per IP and `payment-checkout` per user refuse it otherwise) |
 | Race buyers for one limited item | `BASE_URL=http://localhost:18080 STOCK=100 BUYERS=400 k6 run load-tests/stock-race.js`, against the stack of `load-tests/catalog-bench.compose.yml` (usage and options in the script's header) |

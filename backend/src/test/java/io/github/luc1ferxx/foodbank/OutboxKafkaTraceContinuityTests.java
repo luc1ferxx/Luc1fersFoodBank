@@ -10,22 +10,20 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.micrometer.tracing.test.autoconfigure.AutoConfigureTracing;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.testcontainers.containers.GenericContainer;
@@ -64,7 +62,7 @@ import java.util.concurrent.ThreadLocalRandom;
 // default); spans go to the in-memory exporter below.
 @AutoConfigureTracing
 @Testcontainers(disabledWithoutDocker = true)
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 // Closed after the class, so its Kafka consumers cannot join the groups of a later class's broker on a reused port.
 @DirtiesContext
 class OutboxKafkaTraceContinuityTests {
@@ -88,7 +86,7 @@ class OutboxKafkaTraceContinuityTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -130,31 +128,33 @@ class OutboxKafkaTraceContinuityTests {
     void checkoutTrace_shouldContinueThroughOutboxPublisherAndKafkaConsumer() {
         String sessionCookie = login();
         HttpHeaders cartHeaders = jsonHeaders(sessionCookie);
-        ResponseEntity<String> cartResponse = restTemplate.postForEntity(
-                url("/cart"),
-                new HttpEntity<>(Map.of("menu_id", 1), cartHeaders),
-                String.class
-        );
-        Assertions.assertTrue(cartResponse.getStatusCode().is2xxSuccessful(), cartResponse::toString);
+        EntityExchangeResult<String> cartResponse = restTestClient.post()
+                .uri(url("/cart"))
+                .headers(requestHeaders -> requestHeaders.addAll(cartHeaders))
+                .body(Map.of("menu_id", 1))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertTrue(cartResponse.getStatus().is2xxSuccessful(), cartResponse::toString);
 
         String traceId = HexFormat.of().formatHex(randomBytes(16));
         HttpHeaders checkoutHeaders = jsonHeaders(sessionCookie);
         checkoutHeaders.set("Idempotency-Key", "trace-it-" + traceId);
         checkoutHeaders.set("traceparent", "00-" + traceId + "-" + HexFormat.of().formatHex(randomBytes(8)) + "-01");
-        ResponseEntity<Map> checkoutResponse = restTemplate.postForEntity(
-                url("/payments/checkout"),
-                new HttpEntity<>(Map.of(
+        EntityExchangeResult<Map> checkoutResponse = restTestClient.post()
+                .uri(url("/payments/checkout"))
+                .headers(requestHeaders -> requestHeaders.addAll(checkoutHeaders))
+                .body(Map.of(
                         "cardholder_name", "Demo User",
                         "card_number", "4242 4242 4242 4242",
                         "expiry", "12/30",
                         "cvv", "123"
-                ), checkoutHeaders),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, checkoutResponse.getStatusCode());
+                ))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, checkoutResponse.getStatus());
         // W3C traceparent in, the same OpenTelemetry trace id out.
-        Assertions.assertEquals(traceId, checkoutResponse.getHeaders().getFirst("X-Trace-Id"));
-        long orderId = ((Number) checkoutResponse.getBody().get("id")).longValue();
+        Assertions.assertEquals(traceId, checkoutResponse.getResponseHeaders().getFirst("X-Trace-Id"));
+        long orderId = ((Number) checkoutResponse.getResponseBody().get("id")).longValue();
 
         List<String> storedTraceParents = jdbcTemplate.queryForList(
                 "SELECT trace_parent FROM outbox_events WHERE aggregate_type = 'ORDER' AND aggregate_id = ?",
@@ -206,13 +206,12 @@ class OutboxKafkaTraceContinuityTests {
         HttpHeaders headers = jsonHeaders(sessionCookie);
         headers.set("traceparent", "00-" + traceId + "-" + HexFormat.of().formatHex(randomBytes(8)) + "-01");
 
-        ResponseEntity<String> cartResponse = restTemplate.exchange(
-                url("/cart"),
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, cartResponse.getStatusCode());
+        EntityExchangeResult<String> cartResponse = restTestClient.get()
+                .uri(url("/cart"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, cartResponse.getStatus());
 
         SpanData serverSpan = awaitSpan(Duration.ofSeconds(10), traceId, SpanKind.SERVER, "http get /cart");
         SpanData sessionRead = awaitSpan(Duration.ofSeconds(10), traceId, SpanKind.CLIENT, "hgetall");
@@ -304,9 +303,14 @@ class OutboxKafkaTraceContinuityTests {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String rawCookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String rawCookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE);
         Assertions.assertNotNull(rawCookie);
         return rawCookie.split(";", 2)[0];
     }

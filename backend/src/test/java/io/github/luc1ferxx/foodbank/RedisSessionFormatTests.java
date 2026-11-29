@@ -4,8 +4,7 @@ package io.github.luc1ferxx.foodbank;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -16,12 +15,9 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.serializer.JdkSerializationRedisSerializer;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.FactorGrantedAuthority;
@@ -35,6 +31,8 @@ import org.springframework.session.data.redis.RedisSessionRepository;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.testcontainers.containers.GenericContainer;
@@ -67,7 +65,7 @@ import java.util.TreeSet;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("h2")
 @Testcontainers(disabledWithoutDocker = true)
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class RedisSessionFormatTests {
 
     /**
@@ -122,7 +120,7 @@ class RedisSessionFormatTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private RedisConnectionFactory connectionFactory;
@@ -145,7 +143,7 @@ class RedisSessionFormatTests {
         // A Spring Boot 3.5 pod looks the session up under its own namespace and does not find it: the request is
         // anonymous there (a JSON 401 on protected paths) instead of failing to deserialize the session.
         Assertions.assertNull(repositoryOf(UNVERSIONED_NAMESPACE).findById(sessionId));
-        Assertions.assertEquals(HttpStatus.OK, get("/me", sessionId).getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, get("/me", sessionId).getStatus());
     }
 
 
@@ -196,12 +194,12 @@ class RedisSessionFormatTests {
         String legacySessionId = saveSignedInSession(previousRelease);
         Assertions.assertNotNull(previousRelease.findById(legacySessionId));
 
-        ResponseEntity<String> me = get("/me", legacySessionId);
+        EntityExchangeResult<String> me = get("/me", legacySessionId);
 
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, me.getStatusCode());
-        Assertions.assertTrue(MediaType.APPLICATION_JSON.isCompatibleWith(me.getHeaders().getContentType()), me::toString);
-        Assertions.assertTrue(me.getBody().contains("\"code\":\"UNAUTHORIZED\""), me::toString);
-        Assertions.assertEquals(HttpStatus.OK, get("/restaurants/menu", legacySessionId).getStatusCode());
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, me.getStatus());
+        Assertions.assertTrue(MediaType.APPLICATION_JSON.isCompatibleWith(me.getResponseHeaders().getContentType()), me::toString);
+        Assertions.assertTrue(me.getResponseBody().contains("\"code\":\"UNAUTHORIZED\""), me::toString);
+        Assertions.assertEquals(HttpStatus.OK, get("/restaurants/menu", legacySessionId).getStatus());
     }
 
 
@@ -224,14 +222,19 @@ class RedisSessionFormatTests {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
 
-        ResponseEntity<String> response = restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String cookie = response.getHeaders().getOrEmpty(HttpHeaders.SET_COOKIE).stream()
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String cookie = response.getResponseHeaders().getOrEmpty(HttpHeaders.SET_COOKIE).stream()
                 .map(setCookie -> setCookie.split(";", 2)[0])
                 .filter(value -> value.startsWith("SESSION="))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("No SESSION cookie: " + response.getHeaders()));
+                .orElseThrow(() -> new AssertionError("No SESSION cookie: " + response.getResponseHeaders()));
         return new String(Base64.getDecoder().decode(cookie.substring("SESSION=".length())), StandardCharsets.UTF_8);
     }
 
@@ -251,11 +254,15 @@ class RedisSessionFormatTests {
     }
 
 
-    private ResponseEntity<String> get(String path, String sessionId) {
+    private EntityExchangeResult<String> get(String path, String sessionId) {
         HttpHeaders headers = new HttpHeaders();
         headers.add(HttpHeaders.COOKIE, "SESSION=" + Base64.getEncoder()
                 .encodeToString(sessionId.getBytes(StandardCharsets.UTF_8)));
-        return restTemplate.exchange(url(path), HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        return restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class);
     }
 
 

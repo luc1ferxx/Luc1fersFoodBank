@@ -2,7 +2,6 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 
 import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
-import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.repository.IdempotencyRequestRepository;
 import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
@@ -117,21 +116,6 @@ class IdempotentRequestsTests {
         Assertions.assertEquals("Unable to initialize idempotent after-sales request", Assertions.assertThrows(
                 ConflictException.class, () -> requests.run(CUSTOMER_ID, SCOPE, KEY, HASH, request(501L)))
                 .getMessage());
-    }
-
-
-    @Test
-    void normalizeKey_shouldTrimAndRefuseAMissingOrLongKey() {
-        Assertions.assertEquals("open-1", IdempotentRequests.normalizeKey("  open-1 "));
-        Assertions.assertEquals("k".repeat(255), IdempotentRequests.normalizeKey("k".repeat(255)));
-        for (String key : new String[]{null, "", "   "}) {
-            Assertions.assertEquals("Idempotency-Key header is required",
-                    Assertions.assertThrows(BadRequestException.class, () -> IdempotentRequests.normalizeKey(key))
-                            .getMessage());
-        }
-        Assertions.assertEquals("Idempotency-Key header must be 255 characters or fewer",
-                Assertions.assertThrows(BadRequestException.class,
-                        () -> IdempotentRequests.normalizeKey("k".repeat(256))).getMessage());
     }
 
 
