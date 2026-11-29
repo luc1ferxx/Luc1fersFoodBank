@@ -3,18 +3,17 @@ package io.github.luc1ferxx.foodbank;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.ExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
@@ -31,14 +30,14 @@ import java.util.Map;
         }
 )
 @ActiveProfiles("h2")
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class OutboxAdminControllerIntegrationTests {
 
     @LocalServerPort
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -46,29 +45,27 @@ class OutboxAdminControllerIntegrationTests {
 
     @Test
     void failedOutboxEndpoint_shouldRequireAdminRole() {
-        ResponseEntity<String> anonymousResponse = restTemplate.getForEntity(
-                url("/admin/outbox/events/failed"),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, anonymousResponse.getStatusCode());
+        EntityExchangeResult<String> anonymousResponse = restTestClient.get()
+                .uri(url("/admin/outbox/events/failed"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, anonymousResponse.getStatus());
 
         String userCookie = signupAndLoginUser();
-        ResponseEntity<String> userResponse = restTemplate.exchange(
-                url("/admin/outbox/events/failed"),
-                HttpMethod.GET,
-                new HttpEntity<>(headersWithCookie(userCookie)),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatusCode());
+        EntityExchangeResult<String> userResponse = restTestClient.get()
+                .uri(url("/admin/outbox/events/failed"))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(userCookie)))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatus());
 
         String adminCookie = login("demo@example.com", "demo123");
-        ResponseEntity<String> adminResponse = restTemplate.exchange(
-                url("/admin/outbox/events/failed"),
-                HttpMethod.GET,
-                new HttpEntity<>(headersWithCookie(adminCookie)),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, adminResponse.getStatusCode());
+        EntityExchangeResult<String> adminResponse = restTestClient.get()
+                .uri(url("/admin/outbox/events/failed"))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(adminCookie)))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, adminResponse.getStatus());
     }
 
 
@@ -78,24 +75,24 @@ class OutboxAdminControllerIntegrationTests {
         String path = "/admin/outbox/events";
         Assertions.assertEquals(
                 HttpStatus.UNAUTHORIZED,
-                restTemplate.getForEntity(url(path), String.class).getStatusCode()
+                restTestClient.get().uri(url(path)).exchange().returnResult(String.class).getStatus()
         );
 
-        ResponseEntity<String> userResponse = restTemplate.exchange(
-                url(path),
-                HttpMethod.GET,
-                new HttpEntity<>(headersWithCookie(signupAndLoginUser())),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatusCode());
+        String userCookie = signupAndLoginUser();
+        EntityExchangeResult<String> userResponse = restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(userCookie)))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatus());
 
-        ResponseEntity<String> adminResponse = restTemplate.exchange(
-                url(path),
-                HttpMethod.GET,
-                new HttpEntity<>(headersWithCookie(login("demo@example.com", "demo123"))),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, adminResponse.getStatusCode());
+        String adminCookie = login("demo@example.com", "demo123");
+        EntityExchangeResult<String> adminResponse = restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(adminCookie)))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, adminResponse.getStatus());
     }
 
 
@@ -104,18 +101,17 @@ class OutboxAdminControllerIntegrationTests {
         String adminCookie = login("demo@example.com", "demo123");
         Long failedEventId = insertOutboxEvent("FAILED", 10, "Kafka unavailable", LocalDateTime.now());
 
-        ResponseEntity<Map> retryResponse = restTemplate.exchange(
-                url("/admin/outbox/events/" + failedEventId + "/retry"),
-                HttpMethod.POST,
-                new HttpEntity<>(headersWithCookie(adminCookie)),
-                Map.class
-        );
+        EntityExchangeResult<Map> retryResponse = restTestClient.post()
+                .uri(url("/admin/outbox/events/" + failedEventId + "/retry"))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(adminCookie)))
+                .exchange()
+                .returnResult(Map.class);
 
-        Assertions.assertEquals(HttpStatus.OK, retryResponse.getStatusCode());
-        Assertions.assertEquals("PENDING", retryResponse.getBody().get("status"));
-        Assertions.assertEquals(0, ((Number) retryResponse.getBody().get("attempts")).intValue());
-        Assertions.assertNull(retryResponse.getBody().get("last_error"));
-        Assertions.assertNull(retryResponse.getBody().get("published_at"));
+        Assertions.assertEquals(HttpStatus.OK, retryResponse.getStatus());
+        Assertions.assertEquals("PENDING", retryResponse.getResponseBody().get("status"));
+        Assertions.assertEquals(0, ((Number) retryResponse.getResponseBody().get("attempts")).intValue());
+        Assertions.assertNull(retryResponse.getResponseBody().get("last_error"));
+        Assertions.assertNull(retryResponse.getResponseBody().get("published_at"));
 
         Map<String, Object> retriedRow = jdbcTemplate.queryForMap(
                 "SELECT status, attempts, last_error, published_at FROM outbox_events WHERE id = ?",
@@ -127,14 +123,13 @@ class OutboxAdminControllerIntegrationTests {
         Assertions.assertNull(retriedRow.get("published_at"));
 
         Long processingEventId = insertOutboxEvent("PROCESSING", 2, null, null);
-        ResponseEntity<String> processingRetryResponse = restTemplate.exchange(
-                url("/admin/outbox/events/" + processingEventId + "/retry"),
-                HttpMethod.POST,
-                new HttpEntity<>(headersWithCookie(adminCookie)),
-                String.class
-        );
+        EntityExchangeResult<String> processingRetryResponse = restTestClient.post()
+                .uri(url("/admin/outbox/events/" + processingEventId + "/retry"))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(adminCookie)))
+                .exchange()
+                .returnResult(String.class);
 
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, processingRetryResponse.getStatusCode());
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, processingRetryResponse.getStatus());
         Map<String, Object> processingRow = jdbcTemplate.queryForMap(
                 "SELECT status, attempts FROM outbox_events WHERE id = ?",
                 processingEventId
@@ -148,35 +143,35 @@ class OutboxAdminControllerIntegrationTests {
     void abandonFailedEvent_shouldRequireAdminAReasonAndAFailedEventAndBeAudited() {
         Long failedEventId = insertOutboxEvent("FAILED", 10, "RecordTooLargeException", null);
         HttpHeaders userHeaders = jsonHeadersWithCookie(signupAndLoginUser());
-        ResponseEntity<String> userResponse = restTemplate.exchange(
-                url("/admin/outbox/events/" + failedEventId + "/abandon"),
-                HttpMethod.POST,
-                new HttpEntity<>(Map.of("reason", "too large"), userHeaders),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatusCode());
+        EntityExchangeResult<String> userResponse = restTestClient.post()
+                .uri(url("/admin/outbox/events/" + failedEventId + "/abandon"))
+                .headers(requestHeaders -> requestHeaders.addAll(userHeaders))
+                .body(Map.of("reason", "too large"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.FORBIDDEN, userResponse.getStatus());
 
         HttpHeaders adminHeaders = jsonHeadersWithCookie(login("demo@example.com", "demo123"));
-        ResponseEntity<String> withoutReason = restTemplate.exchange(
-                url("/admin/outbox/events/" + failedEventId + "/abandon"),
-                HttpMethod.POST,
-                new HttpEntity<>(Map.of("reason", " "), adminHeaders),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, withoutReason.getStatusCode());
+        EntityExchangeResult<String> withoutReason = restTestClient.post()
+                .uri(url("/admin/outbox/events/" + failedEventId + "/abandon"))
+                .headers(requestHeaders -> requestHeaders.addAll(adminHeaders))
+                .body(Map.of("reason", " "))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, withoutReason.getStatus());
         Assertions.assertEquals("FAILED", jdbcTemplate.queryForObject(
                 "SELECT status FROM outbox_events WHERE id = ?", String.class, failedEventId));
 
-        ResponseEntity<Map> abandonResponse = restTemplate.exchange(
-                url("/admin/outbox/events/" + failedEventId + "/abandon"),
-                HttpMethod.POST,
-                new HttpEntity<>(Map.of("reason", "  Record over the broker limit; order cancelled by hand  "), adminHeaders),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, abandonResponse.getStatusCode());
-        Assertions.assertEquals("ABANDONED", abandonResponse.getBody().get("status"));
-        Assertions.assertEquals("RecordTooLargeException", abandonResponse.getBody().get("last_error"));
-        Assertions.assertNull(abandonResponse.getBody().get("published_at"));
+        EntityExchangeResult<Map> abandonResponse = restTestClient.post()
+                .uri(url("/admin/outbox/events/" + failedEventId + "/abandon"))
+                .headers(requestHeaders -> requestHeaders.addAll(adminHeaders))
+                .body(Map.of("reason", "  Record over the broker limit; order cancelled by hand  "))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, abandonResponse.getStatus());
+        Assertions.assertEquals("ABANDONED", abandonResponse.getResponseBody().get("status"));
+        Assertions.assertEquals("RecordTooLargeException", abandonResponse.getResponseBody().get("last_error"));
+        Assertions.assertNull(abandonResponse.getResponseBody().get("published_at"));
         Assertions.assertEquals(
                 "outbox_event.abandon|ROLE_ADMIN",
                 jdbcTemplate.queryForObject("""
@@ -189,20 +184,20 @@ class OutboxAdminControllerIntegrationTests {
                 """, String.class, String.valueOf(failedEventId))
                 .contains("\"reason\":\"Record over the broker limit; order cancelled by hand\""));
 
-        ResponseEntity<String> again = restTemplate.exchange(
-                url("/admin/outbox/events/" + failedEventId + "/abandon"),
-                HttpMethod.POST,
-                new HttpEntity<>(Map.of("reason", "twice"), adminHeaders),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.BAD_REQUEST, again.getStatusCode());
-        ResponseEntity<String> missing = restTemplate.exchange(
-                url("/admin/outbox/events/999999999/abandon"),
-                HttpMethod.POST,
-                new HttpEntity<>(Map.of("reason", "gone"), adminHeaders),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.NOT_FOUND, missing.getStatusCode());
+        EntityExchangeResult<String> again = restTestClient.post()
+                .uri(url("/admin/outbox/events/" + failedEventId + "/abandon"))
+                .headers(requestHeaders -> requestHeaders.addAll(adminHeaders))
+                .body(Map.of("reason", "twice"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.BAD_REQUEST, again.getStatus());
+        EntityExchangeResult<String> missing = restTestClient.post()
+                .uri(url("/admin/outbox/events/999999999/abandon"))
+                .headers(requestHeaders -> requestHeaders.addAll(adminHeaders))
+                .body(Map.of("reason", "gone"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, missing.getStatus());
         Assertions.assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM audit_log WHERE target_type = 'OUTBOX_EVENT' AND target_id = ?",
                 Integer.class, String.valueOf(failedEventId)), "refused attempts are not audited");
@@ -251,17 +246,18 @@ class OutboxAdminControllerIntegrationTests {
 
     private String signupAndLoginUser() {
         String email = "outbox-user-" + System.nanoTime() + "@example.com";
-        ResponseEntity<Void> signupResponse = restTemplate.postForEntity(
-                url("/signup"),
-                jsonRequest(Map.of(
+        ExchangeResult signupResponse = restTestClient.post()
+                .uri(url("/signup"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
                         "email", email,
                         "password", "demo123",
                         "first_name", "Outbox",
                         "last_name", "User"
-                )),
-                Void.class
-        );
-        Assertions.assertEquals(HttpStatus.CREATED, signupResponse.getStatusCode());
+                ))
+                .exchange()
+                .returnResult();
+        Assertions.assertEquals(HttpStatus.CREATED, signupResponse.getStatus());
         return login(email, "demo123");
     }
 
@@ -273,22 +269,16 @@ class OutboxAdminControllerIntegrationTests {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(
-                url("/login"),
-                new HttpEntity<>(form, headers),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String sessionCookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String sessionCookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE);
         Assertions.assertNotNull(sessionCookie);
         return sessionCookie.split(";", 2)[0];
-    }
-
-
-    private HttpEntity<Map<String, Object>> jsonRequest(Map<String, Object> body) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        return new HttpEntity<>(body, headers);
     }
 
 

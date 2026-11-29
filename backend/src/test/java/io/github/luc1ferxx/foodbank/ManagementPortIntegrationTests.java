@@ -7,16 +7,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroup;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroups;
 import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 
 import java.io.IOException;
@@ -44,7 +44,7 @@ import java.util.Map;
 // Spring Boot tests disable metrics export, and with it the Prometheus endpoint, unless asked for.
 @AutoConfigureMetrics
 @ActiveProfiles("h2")
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class ManagementPortIntegrationTests {
 
     private static final int UNREACHABLE_REDIS_PORT = unusedPort();
@@ -64,7 +64,7 @@ class ManagementPortIntegrationTests {
     private int managementPort;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private HealthEndpointGroups healthGroups;
@@ -74,17 +74,20 @@ class ManagementPortIntegrationTests {
     void managementPort_shouldServePrometheusAndProbesWithoutSession() {
         Assertions.assertNotEquals(serverPort, managementPort);
 
-        ResponseEntity<String> scrape = restTemplate.getForEntity(management("/actuator/prometheus"), String.class);
-        Assertions.assertEquals(HttpStatus.OK, scrape.getStatusCode());
-        Assertions.assertNotNull(scrape.getBody());
-        Assertions.assertTrue(scrape.getBody().contains("onlineorder_outbox_oldest_pending_age_seconds"));
-        Assertions.assertTrue(scrape.getBody().contains("onlineorder_outbox_backlog"));
+        EntityExchangeResult<String> scrape = restTestClient.get()
+                .uri(management("/actuator/prometheus"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, scrape.getStatus());
+        Assertions.assertNotNull(scrape.getResponseBody());
+        Assertions.assertTrue(scrape.getResponseBody().contains("onlineorder_outbox_oldest_pending_age_seconds"));
+        Assertions.assertTrue(scrape.getResponseBody().contains("onlineorder_outbox_backlog"));
 
         assertUp(management("/actuator/health/liveness"));
         assertUp(management("/actuator/health/readiness"));
         Assertions.assertEquals(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                restTemplate.getForEntity(management("/actuator/health"), String.class).getStatusCode(),
+                restTestClient.get().uri(management("/actuator/health")).exchange().returnResult(String.class).getStatus(),
                 "Redis is down, which the full health must still report"
         );
     }
@@ -104,25 +107,28 @@ class ManagementPortIntegrationTests {
     void applicationPort_shouldKeepServingApiButNotActuator() {
         Assertions.assertEquals(
                 HttpStatus.OK,
-                restTemplate.getForEntity(server("/restaurants/menu"), String.class).getStatusCode()
+                restTestClient.get().uri(server("/restaurants/menu")).exchange().returnResult(String.class).getStatus()
         );
 
         // Not mapped on this port any more; anonymous requests fall under "authenticated".
         Assertions.assertEquals(
                 HttpStatus.UNAUTHORIZED,
-                restTemplate.getForEntity(server("/actuator/prometheus"), String.class).getStatusCode()
+                restTestClient.get().uri(server("/actuator/prometheus")).exchange().returnResult(String.class).getStatus()
         );
-        ResponseEntity<String> health = restTemplate.getForEntity(server("/actuator/health"), String.class);
-        Assertions.assertNotEquals(HttpStatus.OK, health.getStatusCode());
+        EntityExchangeResult<String> health = restTestClient.get()
+                .uri(server("/actuator/health"))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertNotEquals(HttpStatus.OK, health.getStatus());
     }
 
 
     @SuppressWarnings("rawtypes")
     private void assertUp(String url) {
-        ResponseEntity<Map> response = restTemplate.getForEntity(url, Map.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode(), url);
-        Assertions.assertNotNull(response.getBody());
-        Assertions.assertEquals("UP", response.getBody().get("status"), url);
+        EntityExchangeResult<Map> response = restTestClient.get().uri(url).exchange().returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus(), url);
+        Assertions.assertNotNull(response.getResponseBody());
+        Assertions.assertEquals("UP", response.getResponseBody().get("status"), url);
     }
 
 

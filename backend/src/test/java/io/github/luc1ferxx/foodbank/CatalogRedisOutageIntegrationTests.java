@@ -4,20 +4,18 @@ package io.github.luc1ferxx.foodbank;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
@@ -53,7 +51,7 @@ import java.util.Map;
         }
 )
 @ActiveProfiles("h2")
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 class CatalogRedisOutageIntegrationTests {
 
     private static final int UNREACHABLE_REDIS_PORT = unusedPort();
@@ -73,37 +71,37 @@ class CatalogRedisOutageIntegrationTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
 
     @Test
     void catalogReadsAndTheCacheSideOfAnAdminWrite_whenRedisRefusesConnections_shouldFallBackToTheDatabase() {
-        ResponseEntity<List<Map<String, Object>>> restaurants = getJsonList("/restaurants/menu");
-        Assertions.assertEquals(HttpStatus.OK, restaurants.getStatusCode());
-        Assertions.assertFalse(restaurants.getBody().isEmpty(), "demo restaurants are loaded from H2");
-        long restaurantId = ((Number) restaurants.getBody().get(0).get("id")).longValue();
+        EntityExchangeResult<List<Map<String, Object>>> restaurants = getJsonList("/restaurants/menu");
+        Assertions.assertEquals(HttpStatus.OK, restaurants.getStatus());
+        Assertions.assertFalse(restaurants.getResponseBody().isEmpty(), "demo restaurants are loaded from H2");
+        long restaurantId = ((Number) restaurants.getResponseBody().get(0).get("id")).longValue();
 
-        ResponseEntity<List<Map<String, Object>>> menu = getJsonList("/restaurant/" + restaurantId + "/menu");
-        Assertions.assertEquals(HttpStatus.OK, menu.getStatusCode());
-        Assertions.assertNotNull(menu.getHeaders().getETag());
-        Map<String, Object> item = menu.getBody().get(0);
+        EntityExchangeResult<List<Map<String, Object>>> menu = getJsonList("/restaurant/" + restaurantId + "/menu");
+        Assertions.assertEquals(HttpStatus.OK, menu.getStatus());
+        Assertions.assertNotNull(menu.getResponseHeaders().getETag());
+        Map<String, Object> item = menu.getResponseBody().get(0);
         long menuItemId = ((Number) item.get("id")).longValue();
         BigDecimal newPrice = new BigDecimal(item.get("price").toString()).add(new BigDecimal("1.11"));
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.add(HttpHeaders.COOKIE, login());
-        ResponseEntity<Map> update = restTemplate.exchange(
-                url("/admin/menu-items/" + menuItemId),
-                HttpMethod.PATCH,
-                new HttpEntity<>(Map.of("price", newPrice), headers),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, update.getStatusCode(),
+        EntityExchangeResult<Map> update = restTestClient.patch()
+                .uri(url("/admin/menu-items/" + menuItemId))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(Map.of("price", newPrice))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, update.getStatus(),
                 "with sessions held in memory, failing to evict Redis after the commit must not fail the write");
 
         // L1 was evicted locally even though the Redis delete and the broadcast failed.
-        Map<String, Object> updated = getJsonList("/restaurant/" + restaurantId + "/menu").getBody().stream()
+        Map<String, Object> updated = getJsonList("/restaurant/" + restaurantId + "/menu").getResponseBody().stream()
                 .filter(entry -> ((Number) entry.get("id")).longValue() == menuItemId)
                 .findFirst()
                 .orElseThrow();
@@ -111,8 +109,8 @@ class CatalogRedisOutageIntegrationTests {
     }
 
 
-    private ResponseEntity<List<Map<String, Object>>> getJsonList(String path) {
-        return restTemplate.exchange(url(path), HttpMethod.GET, null, JSON_LIST);
+    private EntityExchangeResult<List<Map<String, Object>>> getJsonList(String path) {
+        return restTestClient.get().uri(url(path)).exchange().returnResult(JSON_LIST);
     }
 
 
@@ -122,9 +120,14 @@ class CatalogRedisOutageIntegrationTests {
         form.add("password", "demo123");
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        return response.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0];
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        return response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0];
     }
 
 

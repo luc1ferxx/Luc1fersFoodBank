@@ -6,21 +6,19 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.testcontainers.containers.GenericContainer;
@@ -51,7 +49,7 @@ import java.util.function.BooleanSupplier;
  * the database and is routed.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 @Testcontainers(disabledWithoutDocker = true)
 @DirtiesContext
 class ReadReplicaSessionStoreOutageTests {
@@ -93,7 +91,7 @@ class ReadReplicaSessionStoreOutageTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -118,7 +116,7 @@ class ReadReplicaSessionStoreOutageTests {
         Thread.sleep(STICKY_WINDOW.toMillis() + 100);
         double replicaReads = reads("replica-1", ReplicaRouter.REASON_REPLICA);
         double sticky = reads(ReplicaRouter.PRIMARY, ReplicaRouter.REASON_STICKY);
-        Assertions.assertEquals(HttpStatus.OK, catalog(cookie).getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, catalog(cookie).getStatus());
         Assertions.assertEquals(restaurants + 1.0, reads("replica-1", ReplicaRouter.REASON_REPLICA) - replicaReads,
                 "the restaurant list and every menu");
         Assertions.assertEquals(sticky, reads(ReplicaRouter.PRIMARY, ReplicaRouter.REASON_STICKY));
@@ -127,11 +125,11 @@ class ReadReplicaSessionStoreOutageTests {
         try {
             replicaReads = reads("replica-1", ReplicaRouter.REASON_REPLICA);
             Instant start = Instant.now();
-            ResponseEntity<List<Map<String, Object>>> anonymous = catalog(null);
+            EntityExchangeResult<List<Map<String, Object>>> anonymous = catalog(null);
             Duration elapsed = Duration.between(start, Instant.now());
 
-            Assertions.assertEquals(HttpStatus.OK, anonymous.getStatusCode());
-            Assertions.assertEquals(restaurants, anonymous.getBody().size());
+            Assertions.assertEquals(HttpStatus.OK, anonymous.getStatus());
+            Assertions.assertEquals(restaurants, anonymous.getResponseBody().size());
             Assertions.assertEquals(restaurants + 1.0, reads("replica-1", ReplicaRouter.REASON_REPLICA) - replicaReads);
             Assertions.assertEquals(sticky, reads(ReplicaRouter.PRIMARY, ReplicaRouter.REASON_STICKY));
             // No Redis command at all: one timed-out lookup alone would take 500ms.
@@ -142,7 +140,7 @@ class ReadReplicaSessionStoreOutageTests {
 
         // Redis answers again: the signed-in session reads the replica again.
         replicaReads = reads("replica-1", ReplicaRouter.REASON_REPLICA);
-        Assertions.assertEquals(HttpStatus.OK, catalog(cookie).getStatusCode());
+        Assertions.assertEquals(HttpStatus.OK, catalog(cookie).getStatus());
         Assertions.assertTrue(reads("replica-1", ReplicaRouter.REASON_REPLICA) > replicaReads);
     }
 
@@ -156,12 +154,16 @@ class ReadReplicaSessionStoreOutageTests {
     }
 
 
-    private ResponseEntity<List<Map<String, Object>>> catalog(String cookie) {
+    private EntityExchangeResult<List<Map<String, Object>>> catalog(String cookie) {
         HttpHeaders headers = new HttpHeaders();
         if (cookie != null) {
             headers.add(HttpHeaders.COOKIE, cookie);
         }
-        return restTemplate.exchange(url("/restaurants/menu"), HttpMethod.GET, new HttpEntity<>(headers), JSON_LIST);
+        return restTestClient.get()
+                .uri(url("/restaurants/menu"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(JSON_LIST);
     }
 
 
@@ -171,9 +173,14 @@ class ReadReplicaSessionStoreOutageTests {
         form.add("password", password);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        ResponseEntity<String> response = restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
-        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
-        String cookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0];
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        String cookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0];
         Assertions.assertTrue(cookie.startsWith("SESSION="), cookie);
         return cookie;
     }

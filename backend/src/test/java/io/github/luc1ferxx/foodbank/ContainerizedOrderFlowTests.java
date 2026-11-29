@@ -12,20 +12,18 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -46,7 +44,7 @@ import java.util.concurrent.TimeUnit;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers(disabledWithoutDocker = true)
-@AutoConfigureTestRestTemplate
+@AutoConfigureRestTestClient
 // Closed after the class, so its Kafka consumers cannot join the groups of a later class's broker on a reused port.
 @DirtiesContext
 class ContainerizedOrderFlowTests {
@@ -68,7 +66,7 @@ class ContainerizedOrderFlowTests {
     private int port;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -104,69 +102,71 @@ class ContainerizedOrderFlowTests {
 
     @Test
     void fullOrderFlow_shouldWorkAcrossPostgresRedisKafka() {
-        ResponseEntity<Map> health = restTemplate.getForEntity(url("/actuator/health"), Map.class);
-        Assertions.assertEquals(HttpStatus.OK, health.getStatusCode());
-        Assertions.assertEquals("UP", health.getBody().get("status"));
+        EntityExchangeResult<Map> health = restTestClient.get()
+                .uri(url("/actuator/health"))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, health.getStatus());
+        Assertions.assertEquals("UP", health.getResponseBody().get("status"));
 
-        ResponseEntity<String> loginResponse = login();
+        EntityExchangeResult<String> loginResponse = login();
         String sessionCookie = extractSessionCookie(loginResponse);
         Assertions.assertNotNull(sessionCookie);
-        Assertions.assertNotNull(loginResponse.getHeaders().getFirst("X-Trace-Id"));
+        Assertions.assertNotNull(loginResponse.getResponseHeaders().getFirst("X-Trace-Id"));
 
         HttpHeaders authHeaders = jsonHeaders(sessionCookie);
-        restTemplate.postForEntity(
-                url("/cart"),
-                new HttpEntity<>(Map.of("menu_id", 1), authHeaders),
-                Void.class
-        );
+        restTestClient.post()
+                .uri(url("/cart"))
+                .headers(requestHeaders -> requestHeaders.addAll(authHeaders))
+                .body(Map.of("menu_id", 1))
+                .exchange();
 
         HttpHeaders checkoutHeaders = jsonHeaders(sessionCookie);
         checkoutHeaders.set("Idempotency-Key", "it-order-1");
-        ResponseEntity<Map> checkoutResponse = restTemplate.postForEntity(
-                url("/payments/checkout"),
-                new HttpEntity<>(Map.of(
+        EntityExchangeResult<Map> checkoutResponse = restTestClient.post()
+                .uri(url("/payments/checkout"))
+                .headers(requestHeaders -> requestHeaders.addAll(checkoutHeaders))
+                .body(Map.of(
                         "cardholder_name", "Demo User",
                         "card_number", "4242 4242 4242 4242",
                         "expiry", "12/30",
                         "cvv", "123"
-                ), checkoutHeaders),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, checkoutResponse.getStatusCode());
-        Assertions.assertEquals("PAID", checkoutResponse.getBody().get("status"));
-        Long orderId = ((Number) checkoutResponse.getBody().get("id")).longValue();
+                ))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, checkoutResponse.getStatus());
+        Assertions.assertEquals("PAID", checkoutResponse.getResponseBody().get("status"));
+        Long orderId = ((Number) checkoutResponse.getResponseBody().get("id")).longValue();
 
-        ResponseEntity<String> metricsResponse = restTemplate.exchange(
-                url("/actuator/metrics/jvm.memory.used"),
-                HttpMethod.GET,
-                new HttpEntity<>(headersWithCookie(sessionCookie)),
-                String.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, metricsResponse.getStatusCode());
-        Assertions.assertTrue(metricsResponse.getBody().contains("measurements"));
+        EntityExchangeResult<String> metricsResponse = restTestClient.get()
+                .uri(url("/actuator/metrics/jvm.memory.used"))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(sessionCookie)))
+                .exchange()
+                .returnResult(String.class);
+        Assertions.assertEquals(HttpStatus.OK, metricsResponse.getStatus());
+        Assertions.assertTrue(metricsResponse.getResponseBody().contains("measurements"));
 
         HttpHeaders statusHeaders = jsonHeaders(sessionCookie);
         statusHeaders.set("Idempotency-Key", "it-status-1");
-        ResponseEntity<Map> transitionResponse = restTemplate.exchange(
-                url("/orders/" + orderId + "/status"),
-                HttpMethod.PATCH,
-                new HttpEntity<>(Map.of("status", "ACCEPTED"), statusHeaders),
-                Map.class
-        );
-        Assertions.assertEquals(HttpStatus.OK, transitionResponse.getStatusCode());
-        Assertions.assertEquals("ACCEPTED", transitionResponse.getBody().get("status"));
+        EntityExchangeResult<Map> transitionResponse = restTestClient.patch()
+                .uri(url("/orders/" + orderId + "/status"))
+                .headers(requestHeaders -> requestHeaders.addAll(statusHeaders))
+                .body(Map.of("status", "ACCEPTED"))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, transitionResponse.getStatus());
+        Assertions.assertEquals("ACCEPTED", transitionResponse.getResponseBody().get("status"));
 
         await(Duration.ofSeconds(15), () -> {
-            ResponseEntity<List> notificationsResponse = restTemplate.exchange(
-                    url("/notifications"),
-                    HttpMethod.GET,
-                    new HttpEntity<>(headersWithCookie(sessionCookie)),
-                    List.class
-            );
-            if (notificationsResponse.getStatusCode() != HttpStatus.OK || notificationsResponse.getBody() == null) {
+            EntityExchangeResult<List> notificationsResponse = restTestClient.get()
+                    .uri(url("/notifications"))
+                    .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(sessionCookie)))
+                    .exchange()
+                    .returnResult(List.class);
+            if (notificationsResponse.getStatus() != HttpStatus.OK || notificationsResponse.getResponseBody() == null) {
                 return false;
             }
-            for (Object notification : notificationsResponse.getBody()) {
+            for (Object notification : notificationsResponse.getResponseBody()) {
                 if (notification instanceof Map<?, ?> map
                         && "order.accepted".equals(map.get("event_type"))) {
                     return true;
@@ -239,15 +239,14 @@ class ContainerizedOrderFlowTests {
                 "SELECT id FROM dead_letter_events WHERE event_id = ?", Long.class, eventId);
         String sessionCookie = extractSessionCookie(login());
 
-        ResponseEntity<Map> replay = restTemplate.exchange(
-                url("/dead-letters/" + deadLetterId + "/replay"),
-                HttpMethod.POST,
-                new HttpEntity<>(headersWithCookie(sessionCookie)),
-                Map.class
-        );
+        EntityExchangeResult<Map> replay = restTestClient.post()
+                .uri(url("/dead-letters/" + deadLetterId + "/replay"))
+                .headers(requestHeaders -> requestHeaders.addAll(headersWithCookie(sessionCookie)))
+                .exchange()
+                .returnResult(Map.class);
 
-        Assertions.assertEquals(HttpStatus.OK, replay.getStatusCode());
-        Assertions.assertEquals("REPLAYED", replay.getBody().get("replay_status"));
+        Assertions.assertEquals(HttpStatus.OK, replay.getStatus());
+        Assertions.assertEquals("REPLAYED", replay.getResponseBody().get("replay_status"));
         List<Map<String, Object>> entries = jdbcTemplate.queryForList("""
                 SELECT actor_customer_id, actor_role, action, details
                 FROM audit_log
@@ -268,14 +267,19 @@ class ContainerizedOrderFlowTests {
     }
 
 
-    private ResponseEntity<String> login() {
+    private EntityExchangeResult<String> login() {
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("username", "demo@example.com");
         form.add("password", "demo123");
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        return restTemplate.postForEntity(url("/login"), new HttpEntity<>(form, headers), String.class);
+        return restTestClient.post()
+                .uri(url("/login"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
     }
 
 
@@ -293,8 +297,8 @@ class ContainerizedOrderFlowTests {
     }
 
 
-    private String extractSessionCookie(ResponseEntity<String> response) {
-        String rawCookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+    private String extractSessionCookie(EntityExchangeResult<String> response) {
+        String rawCookie = response.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE);
         if (rawCookie == null) {
             return null;
         }

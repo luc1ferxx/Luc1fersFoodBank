@@ -5,13 +5,11 @@ import io.github.luc1ferxx.foodbank.money.Money;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -70,10 +68,13 @@ class FulfilmentTimeoutContainerTests extends FulfilmentContainerTestSupport {
         addToCart(admin, menuItemOf("SGD Tofu House"));
         HttpHeaders checkoutHeaders = headers(admin);
         checkoutHeaders.set("Idempotency-Key", "e2e-placed-" + System.nanoTime());
-        ResponseEntity<Map> placed = restTemplate.exchange(
-                url("/cart/checkout"), HttpMethod.POST, new HttpEntity<>(null, checkoutHeaders), Map.class);
-        Assertions.assertEquals("PLACED", placed.getBody().get("status"));
-        Long placedOrderId = ((Number) placed.getBody().get("id")).longValue();
+        EntityExchangeResult<Map> placed = restTestClient.post()
+                .uri(url("/cart/checkout"))
+                .headers(requestHeaders -> requestHeaders.addAll(checkoutHeaders))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals("PLACED", placed.getResponseBody().get("status"));
+        Long placedOrderId = ((Number) placed.getResponseBody().get("id")).longValue();
 
         // Present in the inbox, whatever its status by then.
         await("the paid order to reach the Fashion Wok inbox", EVENT_WAIT, () ->
@@ -128,9 +129,9 @@ class FulfilmentTimeoutContainerTests extends FulfilmentContainerTestSupport {
                 "the payment timeout cancelled an unpaid order");
         await("the merchant inbox to show the cancelled order", EVENT_WAIT, () ->
                 "CANCELLED".equals(inboxStatus(fashionWok, paidOrderId)));
-        ResponseEntity<Map> lateAccept = post("/merchant/orders/" + paidOrderId + "/accept", fashionWok);
-        Assertions.assertEquals(HttpStatus.CONFLICT, lateAccept.getStatusCode());
-        Assertions.assertEquals("ORDER_STATUS_CONFLICT", lateAccept.getBody().get("code"));
+        EntityExchangeResult<Map> lateAccept = post("/merchant/orders/" + paidOrderId + "/accept", fashionWok);
+        Assertions.assertEquals(HttpStatus.CONFLICT, lateAccept.getStatus());
+        Assertions.assertEquals("ORDER_STATUS_CONFLICT", lateAccept.getResponseBody().get("code"));
         Assertions.assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM deliveries WHERE order_id IN (?, ?)", Integer.class, paidOrderId, placedOrderId));
         Assertions.assertTrue(metricCount("onlineorder.fulfilment.merchant.decisions", "decision:timeout", admin) >= 1);
