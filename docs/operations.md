@@ -88,9 +88,10 @@ A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lo
 `statement_timeout` (10 s) answers `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` (its transaction rolled back) and
 logs one WARN line from `ApiExceptionHandler` ("Database busy, answered 503: POST /payments/checkout:
 org.springframework.dao.CannotAcquireLockException: ...", with the matched route template), which tells it from the
-503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). A Kafka listener whose transaction fails that way
-retries the record as a transient failure for up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before
-dead-lettering it.
+503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). The update a login makes to its account runs in the
+form login's handlers (`AppConfig`), which `ApiExceptionHandler` does not reach; they answer and log the same ("...
+POST /login: ..."). A Kafka listener whose transaction fails that way retries the record as a transient failure for
+up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port
 

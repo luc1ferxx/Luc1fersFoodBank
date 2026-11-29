@@ -5,12 +5,21 @@ import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.security.autoconfigure.web.servlet.PathRequest;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
@@ -28,11 +37,13 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
 
 
-import javax.sql.DataSource;
+import java.io.IOException;
 
 
 @Configuration
 public class AppConfig {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(AppConfig.class);
 
     // Both lookups of a login; V16's indexes on LOWER(email) serve them (LoginEmailIndexPostgresTests).
     static final String USERS_BY_EMAIL_QUERY = """
@@ -48,9 +59,15 @@ public class AppConfig {
     static final String AUTHORITIES_BY_EMAIL_QUERY = "SELECT email, authority FROM authorities WHERE LOWER(email) = LOWER(?)";
 
 
+    /**
+     * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a lock timeout
+     * in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
+     * UncategorizedSQLException (500).
+     */
     @Bean
-    UserDetailsManager users(DataSource dataSource) {
-        JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager(dataSource);
+    UserDetailsManager users(JdbcTemplate jdbcTemplate) {
+        JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager();
+        userDetailsManager.setJdbcTemplate(jdbcTemplate);
         userDetailsManager.setCreateUserSql("INSERT INTO customers (email, password, enabled) VALUES (?,?,?)");
         userDetailsManager.setCreateAuthoritySql("INSERT INTO authorities (email, authority) values (?,?)");
         userDetailsManager.setUsersByUsernameQuery(USERS_BY_EMAIL_QUERY);
@@ -158,12 +175,22 @@ public class AppConfig {
                 )
                 .formLogin(form -> form
                         .successHandler((req, res, auth) -> {
-                            customerService.recordSuccessfulLogin(auth.getName());
+                            try {
+                                customerService.recordSuccessfulLogin(auth.getName());
+                            } catch (PessimisticLockingFailureException | QueryTimeoutException ex) {
+                                writeDatabaseBusy(apiErrorResponseWriter, req, res, ex);
+                                return;
+                            }
                             res.setStatus(HttpStatus.OK.value());
                         })
                         .failureHandler((req, res, ex) -> {
-                            if (!(ex instanceof LockedException) && !(ex instanceof DisabledException)) {
-                                customerService.recordFailedLoginAttempt(req.getParameter("username"));
+                            try {
+                                if (!(ex instanceof LockedException) && !(ex instanceof DisabledException)) {
+                                    customerService.recordFailedLoginAttempt(req.getParameter("username"));
+                                }
+                            } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
+                                writeDatabaseBusy(apiErrorResponseWriter, req, res, busy);
+                                return;
                             }
                             apiErrorResponseWriter.write(
                                     req,
@@ -179,5 +206,28 @@ public class AppConfig {
                         .logoutSuccessHandler(new HttpStatusReturningLogoutSuccessHandler(HttpStatus.OK))
                 );
         return http.build();
+    }
+
+
+    /**
+     * The login's update of its account hit lock_timeout, a deadlock or statement_timeout: the 503 and the WARN line
+     * of ApiExceptionHandler, which does not reach the form login's handlers in the security filter chain.
+     */
+    private static void writeDatabaseBusy(
+            ApiErrorResponseWriter apiErrorResponseWriter,
+            HttpServletRequest request,
+            HttpServletResponse response,
+            DataAccessException ex
+    ) throws IOException {
+        LOGGER.warn("Database busy, answered 503: POST /login: {}", ex.toString());
+        // Before the body: a header set once the writer has committed the response is dropped.
+        response.setHeader(HttpHeaders.RETRY_AFTER, "1");
+        apiErrorResponseWriter.write(
+                request,
+                response,
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "Service temporarily unavailable, please retry"
+        );
     }
 }

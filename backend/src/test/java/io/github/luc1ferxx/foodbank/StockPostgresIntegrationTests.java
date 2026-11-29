@@ -18,16 +18,21 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 
+import javax.sql.DataSource;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,6 +46,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -91,6 +97,9 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
     @Autowired
     private PaymentService paymentService;
+
+    @Autowired
+    private DataSource dataSource;
 
 
     /**
@@ -478,7 +487,58 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
     }
 
 
+    /**
+     * The same lock timeout in a signup and in the update every login makes, behind the SHARE lock that V16's
+     * CREATE INDEX holds on customers (reads pass, writes wait). The signup's inserts run through
+     * JdbcUserDetailsManager and the login's update in the form login's handlers, which ApiExceptionHandler does not
+     * reach, yet each gets the 503. Nothing is left behind: no account, no failed attempt.
+     */
+    @Test
+    void aSignupOrALoginWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter() throws Exception {
+        String member = "stock-login-lock-timeout-" + System.nanoTime() + "@example.com";
+        signUp(member);
+        String newcomer = "stock-signup-lock-timeout-" + System.nanoTime() + "@example.com";
+        String signup = "{\"email\": \"" + newcomer + "\", \"password\": \"demo123\"}";
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement statement = holder.createStatement()) {
+                statement.execute("LOCK TABLE customers IN SHARE MODE");
+                assertDatabaseBusy(mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup)));
+                assertDatabaseBusy(mockMvc.perform(post("/login")
+                        .param("username", member)
+                        .param("password", "demo123")));
+                assertDatabaseBusy(mockMvc.perform(post("/login")
+                        .param("username", member)
+                        .param("password", "wrong")));
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, newcomer));
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT failed_login_attempts FROM customers WHERE email = ?", Integer.class, member));
+        mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(signup))
+                .andExpect(status().isCreated());
+        login(member, "demo123");
+    }
+
+
     // ---- helpers ----
+
+
+    /**
+     * The 503 of a statement that waited longer than lock_timeout, with its Retry-After.
+     */
+    private static void assertDatabaseBusy(ResultActions result) throws Exception {
+        result.andExpect(status().isServiceUnavailable())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"));
+    }
 
 
     /**
