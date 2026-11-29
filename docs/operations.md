@@ -94,7 +94,9 @@ account (`last_login_at`, or the failed attempts) run in the security filter cha
 `ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."). A right password records
 its login inside the authentication, before Spring Security saves the signed-in session, so a busy database fails
 that login as a whole: right and wrong passwords then get the same `503`, no session and no failed attempt, and the
-answer says nothing about the password (pods of the previous release still tell them apart, section 15). A lookup
+answer says nothing about the password (pods of the previous release still tell them apart, section 15). Every failed
+login makes the update, a locked or disabled account's too, so those get the same `503` instead of standing out with
+a `401` at once; the update leaves a lock that has not run out as it is, neither extending nor resetting it. A lookup
 that times out also logs Spring Security's own ERROR line with its stack trace ("An internal error occurred while
 trying to authenticate the user."); keep that logger as it is, since it reports real faults too. A Kafka listener
 whose transaction fails that way retries the record as a transient failure for up to

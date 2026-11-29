@@ -38,6 +38,8 @@ public interface CustomerRepository extends ListCrudRepository<CustomerEntity, L
     void updateNameByEmail(String email, String firstName, String lastName);
 
 
+    // AppConfig runs it for every failed login that did not wait out the database, a locked account's too: an
+    // unexpired lock keeps its count and its end.
     @Modifying
     @Query("""
             UPDATE customers
