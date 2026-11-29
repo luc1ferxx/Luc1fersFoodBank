@@ -1,7 +1,9 @@
 # Data Tier
 
-One PostgreSQL primary carries the whole application, and the measured limit so far was the connection pool
-(~1,000 orders/s on one machine), not the database. Three changes keep it that way for longer, and a plan exists for
+One PostgreSQL primary carries the whole application, and in the load tests so far the limit was the test machine's
+CPU (about 165 checkouts/s within 1,123 req/s of mixed traffic at 500 VUs, docs/operations.md
+["Connections: listener threads and the pool"](operations.md#connections-listener-threads-and-the-pool)), not the
+database. Three changes keep it that way for longer, and a plan exists for
 when it is not enough:
 
 - **Monthly partitions (V10).** `audit_log`, `order_status_history` and `processed_events` are range-partitioned by

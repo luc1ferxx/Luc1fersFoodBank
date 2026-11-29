@@ -1,12 +1,21 @@
 # ADR 0002：通用声明式状态机 + 外卖售后（仅退款）
 
+> **Summary in English.** This record is written in Chinese. It designs two things: a generic, declarative state
+> machine (`io.github.luc1ferxx.foodbank.statemachine`) that now drives the order, delivery, after-sales case and
+> refund lifecycles; and refund-only after-sales. A customer asks for money back on a completed order, the restaurant
+> answers once before a deadline (approve, reject, or offer a partial refund), a customer whose request was rejected
+> can escalate to platform arbitration, every waiting step has a deadline, and a paid order that is cancelled is
+> refunded through the same cases. Sections 1-20 are the design; what was built and how it differs is in
+> [0002-after-sales-implementation.md](0002-after-sales-implementation.md), sections 21-27. Where the design and the
+> code differ, the code is right. The module as built is described in English in [docs/after-sales.md](../after-sales.md).
+
 - 状态：Accepted（2026-10-20）
 - 实施：实际实现及其与本文设计的差异按阶段记录在 [0002-after-sales-implementation.md](0002-after-sales-implementation.md) 的第 21–26 节，第 27 节是汇总。
 - 日期：2026-10-20
 - 范围：后端（Spring Boot 4.1 / Java 17 / PostgreSQL + H2 / Kafka / Flyway）+ 前端（React 19 strict TS）
-- 读者：在**全新会话**里按阶段实施的工程师。本文 + `AGENTS.md` 就是全部上下文。
+- 读者：实现和维护售后、状态机代码的后端开发者。
 
-路径缩写（下文所有 `path:line` 都相对仓库根 `/Users/luc1ferx/Desktop/Projects/Luc1fersFoodBank`）：
+路径缩写（下文所有 `path:line` 都相对仓库根目录）：
 
 | 缩写 | 实际路径 |
 |---|---|

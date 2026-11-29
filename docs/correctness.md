@@ -81,8 +81,10 @@ would be stale by the time it is read.
   0.26-0.37 s of the start (p95 of one checkout 260-360 ms, as all 400 arrive at once and share the 30 pooled
   connections), well inside the pool's `connection-timeout` and `lock_timeout`. A checkout without limited items
   costs two more primary-key reads (the early check and the take each read which items are limited): with
-  `load-tests/order-flow.js` at 300 VUs, two runs each before and after this change, the throughput stayed at about
-  515 req/s, the checkout's median at about 7 ms, and its p95 went from 13 to 15-16 ms.
+  `load-tests/order-flow.js` at 300 VUs for 30 s on the same stack, two runs each before and after this change, the
+  throughput stayed at about 790 req/s, the checkout's median at about 7 ms, and its p95 went from 13 to 15-16 ms.
+  (k6's own summary rate, about 515 req/s, also divides by the setup that signs up the 300 users, about 18 s of
+  sequential password hashing; the 790 counts only the requests of the timed run.)
 - **Idempotent replays.** A replay with the same `Idempotency-Key` returns the stored order before any of this, so it
   never takes stock twice. A `409 OUT_OF_STOCK` rolls the idempotency record back with the rest, so the customer can
   lower the quantity and pay again with the same key.

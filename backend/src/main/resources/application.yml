@@ -81,10 +81,10 @@ spring:
     driver-class-name: ${DATABASE_DRIVER:org.postgresql.Driver}
     hikari:
       pool-name: onlineorder-db
-      # Fixed-size pool: minimum-idle is left unset, as HikariCP recommends. Load test on one 15-core
-      # machine: 10 connections gave ~750 orders/s with 182 requests waiting for a connection, 30 gave
-      # ~1000 orders/s. Kafka listeners, the outbox publisher and cleanup share this pool. Keep
-      # maximum-pool-size x instances below PostgreSQL max_connections (default 100).
+      # Fixed-size pool: minimum-idle is left unset, as HikariCP recommends. In the order-flow load tests a
+      # pool of 20 or 30 gave the same throughput and latency, the machine's CPU being the limit (docs/operations.md,
+      # "Connections: listener threads and the pool"). Kafka listeners, the outbox publisher and cleanup share this pool.
+      # Keep maximum-pool-size x instances below PostgreSQL max_connections (default 100).
       maximum-pool-size: ${DATABASE_POOL_MAX_SIZE:30}
       # Milliseconds: HikariCP takes plain longs here and duration strings such as 2s do not bind.
       # A request that cannot get a connection in time fails fast with 503 SERVICE_UNAVAILABLE.

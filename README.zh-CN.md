@@ -74,7 +74,7 @@
 (cd backend && ./gradlew test -x buildFrontend -x syncFrontendBuild --no-daemon)
 
 # 前端
-(cd frontend && npm run typecheck && npm run lint && npm test && npm run build)
+(cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build)
 ```
 
 ---

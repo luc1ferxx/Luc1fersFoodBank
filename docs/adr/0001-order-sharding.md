@@ -18,9 +18,8 @@ events plus one synchronous seam, `OrderLifecycleCommands`.
 
 | Measurement | Number | Source |
 | --- | --- | --- |
-| Checkout throughput, one 15-core machine, Hikari pool of 30 | ~1,000 orders/s | comment on `spring.datasource.hikari.maximum-pool-size`, commit 17057b6 |
-| Same with a pool of 10 | ~750 orders/s, 182 requests waiting for a connection | same |
 | k6 `load-tests/order-flow.js`, 50 VUs (closed loop with think time) | ~19 checkouts/s, ~130 req/s, backend nearly idle; 300 VUs are needed before Hikari and Tomcat show strain | k6 runs of 2026-10-14 |
+| The same at 300, 500 and 700 VUs, one backend with Kafka on, on a 15-core laptop shared with k6 and the Compose services | 820, 1,123 and 1,168 req/s; about 165 checkouts/s at 500 VUs; from 500 VUs the machine's CPU (97% busy) is the limit, and a pool of 20 or 30 connections gives the same throughput | docs/operations.md "Connections: listener threads and the pool" (2026-10-21) |
 | Outbox relay before tuning (20 events / 3 s) | ~6.7 events/s; 164k of 166k events still pending after the run (~7 h to drain) | `app.outbox.batch-size` comment |
 | Outbox relay now | up to 200 events per 500 ms claim per instance | `application.yml` |
 | Outbox claim query with 1M published rows ahead of a 100k backlog | 115-225 ms per claim without the partial index, 0.1 ms with it (V3) | `V3__Add_outbox_unpublished_index` |
@@ -33,10 +32,12 @@ migrations, operators and replication). Each further replica adds 20 connections
 deployment approaches, and it is solved by PgBouncer (transaction mode) long before by sharding (see the triggers
 below).
 
-The bottleneck every measurement hit first was the connection pool and the relay's batch size, not the database's
-CPU, I/O or WAL. At ~1,000 orders/s a checkout writes roughly 8-10 rows (order, 1-3 item snapshots, history row,
-outbox event, idempotency record, cart updates), so ~10k row writes/s on one primary: well inside what a single
-managed PostgreSQL instance with fast storage sustains, before any vertical scaling.
+The first runs were held back by Spring Boot's default connection pool and the outbox relay's batch size, both raised
+since (commit 17057b6). After that the order-flow runs were limited by the machine's CPU, shared by k6, the JVM and
+the Compose services, never by the database's CPU, I/O or WAL. A checkout writes roughly 8-10 rows (order, 1-3 item
+snapshots, history row, outbox event, idempotency record, cart updates), so the 165 checkouts/s measured at 500 VUs
+are under 2,000 row writes/s on one primary; even five times that, about 10k row writes/s, is well inside what a
+single managed PostgreSQL instance with fast storage sustains, before any vertical scaling.
 
 ### What already scales the single database
 
@@ -59,9 +60,9 @@ managed PostgreSQL instance with fast storage sustains, before any vertical scal
 
 ### Why not now
 
-- **Headroom.** One laptop-class machine sustained ~1,000 orders/s, limited by the pool; production traffic of this
-  application is orders of magnitude below that. A managed PostgreSQL instance can grow 4-8x vertically before
-  sharding is the cheaper option.
+- **Headroom.** One laptop, shared with the load generator, served about 165 checkouts/s within 1,123 req/s of mixed
+  traffic (500 VUs), limited by its CPU rather than by the database; the traffic this demo is built for is far below
+  that. A managed PostgreSQL instance can grow 4-8x vertically before sharding is the cheaper option.
 - **Cost.** N databases mean N migrations per release, N backups and restore drills, N sets of alerts, a routing
   layer in every data access, scatter-gather for every admin view, and no foreign keys or joins across the split.
 - **The prerequisites are not met** (next section): sequence-based keys, a synchronous cross-module seam that writes
@@ -117,7 +118,7 @@ to physical shards. The bucket count never changes; rebalancing moves buckets.
 | `audit_log` | order shard for order actions, global for staff/catalog actions | written in the action's transaction |
 | `customers`, `authorities` (identity) | global | login by email needs one lookup; `customer_id` determines the shard without a lookup |
 | `restaurants`, `menu_items` (catalog) | global | read-mostly, cached; checkout copies the item into `order_history_items` already; the stock counter `menu_items.stock_remaining` (V15) is written by checkout and cancel (seams below) |
-| `merchant_accounts`, `merchant_orders` | merchant module database | already fed by events only |
+| `merchant_accounts`, `merchant_orders` | merchant module database | `merchant_orders` already fed by events only; `merchant_accounts` is written by admin provisioning (`StaffProvisioningService`), in one transaction with the login in `customers` |
 | `order_deadlines` | timeout module database | needs `customer_id` added (see seams) |
 | `riders`, `deliveries`, `dispatch_orders` | dispatch module database | `deliveries` already carries `customer_id` |
 | `dead_letter_events` | global operations database | the DLT consumer is not order-scoped |
