@@ -190,11 +190,32 @@ class ApiContractIntegrationTests {
 
 
     /**
-     * An empty body and a parameter of the wrong type get 400 with a fixed message, not the framework's: that names
-     * the controller method's Java signature for the missing body and quotes the value for the type mismatch.
+     * An empty body, a parameter of the wrong type and a missing header get 400 with a fixed message, not the
+     * framework's: that names the controller method's Java signature for the missing body, quotes the value for the
+     * type mismatch and names the parameter's Java type for the missing header.
      */
     @Test
     void malformedRequests_shouldAnswer400WithAFixedMessage() throws Exception {
+        String email = "malformed-" + System.nanoTime() + "@example.com";
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email": "%s", "password": "demo123", "first_name": "Malformed", "last_name": "User"}
+                                """.formatted(email)))
+                .andExpect(status().isCreated());
+        MockHttpSession session = (MockHttpSession) mockMvc.perform(post("/login")
+                        .param("username", email)
+                        .param("password", "demo123"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getRequest()
+                .getSession(false);
+        mockMvc.perform(post("/orders/{orderId}/cancel", 1).session(session))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Missing request header 'Idempotency-Key'"))
+                .andExpect(jsonPath("$.status").value(400));
+
         mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("BAD_REQUEST"))

@@ -68,14 +68,43 @@ public class ApiExceptionHandler {
     }
 
 
-    @ExceptionHandler({
-            BadRequestException.class,
-            MissingRequestHeaderException.class,
-            MissingServletRequestParameterException.class
-    })
-    public ResponseEntity<ApiErrorResponse> handleBadRequest(Exception ex, HttpServletRequest request) {
-        String code = ex instanceof BadRequestException badRequest ? badRequest.getCode() : BadRequestException.DEFAULT_CODE;
-        return build(code, safeMessage(ex, "Bad request"), HttpStatus.BAD_REQUEST, request);
+    @ExceptionHandler(BadRequestException.class)
+    public ResponseEntity<ApiErrorResponse> handleBadRequest(BadRequestException ex, HttpServletRequest request) {
+        return build(ex.getCode(), safeMessage(ex, "Bad request"), HttpStatus.BAD_REQUEST, request);
+    }
+
+
+    /**
+     * Names only the header: the framework's message also names the Java type of the controller's parameter.
+     */
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingHeader(
+            MissingRequestHeaderException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Missing request header '" + ex.getHeaderName() + "'",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
+    }
+
+
+    /**
+     * Names only the parameter, as for a missing header.
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingParameter(
+            MissingServletRequestParameterException ex,
+            HttpServletRequest request
+    ) {
+        return build(
+                BadRequestException.DEFAULT_CODE,
+                "Missing request parameter '" + ex.getParameterName() + "'",
+                HttpStatus.BAD_REQUEST,
+                request
+        );
     }
 
 
