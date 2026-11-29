@@ -9,30 +9,34 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.security.autoconfigure.web.servlet.PathRequest;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.dao.DataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.config.ObjectPostProcessor;
+import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
 import org.springframework.security.authentication.LockedException;
 import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
-import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
@@ -86,11 +90,31 @@ public class AppConfig {
     @Bean
     public SecurityFilterChain filterChain(
             HttpSecurity http,
+            AuthenticationConfiguration authenticationConfiguration,
+            ObjectProvider<ObjectPostProcessor<AuthenticationManager>> authenticationManagerPostProcessor,
             RateLimitingFilter rateLimitingFilter,
             CustomerService customerService,
             ApiErrorResponseWriter apiErrorResponseWriter
     ) throws Exception {
+        AuthenticationManager passwordCheck = authenticationConfiguration.getAuthenticationManager();
+        // A login records itself (last_login_at, its failed attempts reset) inside the authentication, before Spring
+        // Security saves the signed-in session. When the database is too busy for that update, the login fails as a
+        // whole: the failure handler answers 503 and no session exists, as for a wrong password it cannot count, so
+        // the answer never tells a right password from a wrong one.
+        AuthenticationManager recordingLogin = authentication -> {
+            Authentication result = passwordCheck.authenticate(authentication);
+            try {
+                customerService.recordSuccessfulLogin(result.getName());
+            } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
+                throw new AuthenticationServiceException("The login could not be recorded", busy);
+            }
+            return result;
+        };
         http
+                // The post-processor adds Spring Security's authentication observation, as to a manager it builds.
+                .authenticationManager(authenticationManagerPostProcessor
+                        .getIfUnique(ObjectPostProcessor::identity)
+                        .postProcess(recordingLogin))
                 // No CSRF token (CodeQL java/spring-disabled-csrf-protection, accepted): the API is JSON over fetch
                 // from the same origin, and the session cookie is SameSite=Lax (application.yml), so a browser sends
                 // it on no cross-site POST, PUT, PATCH or DELETE, the login form included. What Lax leaves open is
@@ -175,19 +199,16 @@ public class AppConfig {
                         .sessionFixation(sessionFixation -> sessionFixation.migrateSession())
                 )
                 .formLogin(form -> form
-                        .successHandler((req, res, auth) -> {
-                            try {
-                                customerService.recordSuccessfulLogin(auth.getName());
-                            } catch (PessimisticLockingFailureException | QueryTimeoutException ex) {
-                                // The filter saved the signed-in session before this handler ran: drop it, so that
-                                // the 503 leaves the client signed out and its retry is a whole new login.
-                                new SecurityContextLogoutHandler().logout(req, res, auth);
-                                writeDatabaseBusy(apiErrorResponseWriter, req, res, ex);
+                        .successHandler((req, res, auth) -> res.setStatus(HttpStatus.OK.value()))
+                        .failureHandler((req, res, ex) -> {
+                            // The account lookup or the login's own update (recordingLogin) waited out the database:
+                            // the attempt has no outcome to count.
+                            if (ex instanceof AuthenticationServiceException
+                                    && (ex.getCause() instanceof PessimisticLockingFailureException
+                                    || ex.getCause() instanceof QueryTimeoutException)) {
+                                writeDatabaseBusy(apiErrorResponseWriter, req, res, ex.getCause());
                                 return;
                             }
-                            res.setStatus(HttpStatus.OK.value());
-                        })
-                        .failureHandler((req, res, ex) -> {
                             try {
                                 if (!(ex instanceof LockedException) && !(ex instanceof DisabledException)) {
                                     customerService.recordFailedLoginAttempt(req.getParameter("username"));
@@ -214,14 +235,14 @@ public class AppConfig {
 
 
     /**
-     * The login's update of its account hit lock_timeout, a deadlock or statement_timeout: the 503 and the WARN line
+     * The login's account lookup or update hit lock_timeout, a deadlock or statement_timeout: the 503 and the WARN line
      * of ApiExceptionHandler, which does not reach the form login's handlers in the security filter chain.
      */
     private static void writeDatabaseBusy(
             ApiErrorResponseWriter apiErrorResponseWriter,
             HttpServletRequest request,
             HttpServletResponse response,
-            DataAccessException ex
+            Throwable ex
     ) throws IOException {
         LOGGER.warn("Database busy, answered 503: POST /login: {}", ex.toString());
         // Before the body: a header set once the writer has committed the response is dropped.

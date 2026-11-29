@@ -89,11 +89,13 @@ read replica by a recovery conflict (section 11) or ran past `statement_timeout`
 `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` (its transaction rolled back) and
 logs one WARN line from `ApiExceptionHandler` ("Database busy, answered 503: POST /payments/checkout:
 org.springframework.dao.CannotAcquireLockException: ...", with the matched route template), which tells it from the
-503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). The update a login makes to its account runs in the
-form login's handlers (`AppConfig`), which `ApiExceptionHandler` does not reach; they answer and log the same ("...
-POST /login: ..."), and a login with the right password answered so is not signed in: the handler drops the session
-that Spring Security saved before it ran. A Kafka listener whose transaction fails that way retries the record as a transient failure for
-up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
+503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). A login's account lookup and its update of the
+account (`last_login_at`, or the failed attempts) run in the security filter chain (`AppConfig`), which
+`ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."). A right password records
+its login inside the authentication, before Spring Security saves the signed-in session, so a busy database fails
+that login as a whole: right and wrong passwords then get the same `503`, no session and no failed attempt, and the
+answer says nothing about the password. A Kafka listener whose transaction fails that way retries the record as a
+transient failure for up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port
 

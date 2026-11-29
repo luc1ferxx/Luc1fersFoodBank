@@ -20,6 +20,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
@@ -46,6 +47,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -490,14 +492,17 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
     /**
      * The same lock timeout in a signup and in the update every login makes, behind the SHARE lock that V16's
      * CREATE INDEX holds on customers (reads pass, writes wait). The signup's inserts run through
-     * JdbcUserDetailsManager and the login's update in the form login's handlers, which ApiExceptionHandler does not
-     * reach, yet each gets the 503. Nothing is left behind: no account, no failed attempt, and no signed-in session
-     * from the login whose password was right (the filter saves it before the handler's update times out).
+     * JdbcUserDetailsManager and the login's update in the security filter chain, which ApiExceptionHandler does not
+     * reach, yet each gets the 503. A right and a wrong password get the same answer and leave the client's session
+     * as it was: none is created, and a signed-in one is neither replaced nor dropped (in production any of that
+     * would show in a Set-Cookie header and tell the right password apart). Nothing is left behind: no account and
+     * no failed attempt.
      */
     @Test
     void aSignupOrALoginWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter() throws Exception {
         String member = "stock-login-lock-timeout-" + System.nanoTime() + "@example.com";
         signUp(member);
+        MockHttpSession signedIn = login(member, "demo123");
         String newcomer = "stock-signup-lock-timeout-" + System.nanoTime() + "@example.com";
         String signup = "{\"email\": \"" + newcomer + "\", \"password\": \"demo123\"}";
         try (Connection holder = dataSource.getConnection()) {
@@ -507,15 +512,20 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
                 assertDatabaseBusy(mockMvc.perform(post("/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(signup)));
-                ResultActions correctLogin = mockMvc.perform(post("/login")
-                        .param("username", member)
-                        .param("password", "demo123"));
-                assertDatabaseBusy(correctLogin);
-                Assertions.assertNull(correctLogin.andReturn().getRequest().getSession(false),
-                        "a login answered 503 must not leave a signed-in session behind");
-                assertDatabaseBusy(mockMvc.perform(post("/login")
-                        .param("username", member)
-                        .param("password", "wrong")));
+                for (String password : List.of("demo123", "wrong")) {
+                    ResultActions login = mockMvc.perform(post("/login")
+                            .param("username", member)
+                            .param("password", password));
+                    assertDatabaseBusy(login);
+                    Assertions.assertNull(login.andReturn().getRequest().getSession(false),
+                            "a login answered 503 must not create a session (password " + password + ")");
+                    assertDatabaseBusy(mockMvc.perform(post("/login")
+                            .session(signedIn)
+                            .param("username", member)
+                            .param("password", password)));
+                    Assertions.assertFalse(signedIn.isInvalid(),
+                            "a login answered 503 must leave the session it came with (password " + password + ")");
+                }
             } finally {
                 holder.rollback();
             }
@@ -525,6 +535,7 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
                 "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, newcomer));
         Assertions.assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT failed_login_attempts FROM customers WHERE email = ?", Integer.class, member));
+        mockMvc.perform(get("/me").session(signedIn)).andExpect(status().isOk());
         mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(signup))
                 .andExpect(status().isCreated());
         login(member, "demo123");
