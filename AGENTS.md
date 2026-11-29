@@ -40,7 +40,7 @@ cd backend
 FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo ./gradlew bootRun
 ```
 
-`INIT_DB=always` is no longer used for schema reset. For a disposable local reset, stop the backend, confirm the local database has no data that must be kept, then recreate the `onlineorder` database or delete only the PostgreSQL Compose volume declared in `backend/docker-compose.yml` as `onlineorder-pg-local`. Rerun the backend afterward so Flyway can apply migrations again.
+`INIT_DB=always` is no longer used for schema reset. For a disposable local reset, stop the backend, confirm the local database has no data that must be kept, then recreate the `onlineorder` database or delete only the PostgreSQL Compose volume declared in `backend/docker-compose.yml` as `onlineorder-pg16-local`. Rerun the backend afterward so Flyway can apply migrations again. The PostgreSQL 15 volumes from before the move to 16 stay on disk until the owner removes them: `docker volume rm backend_onlineorder-pg-local` (Compose prefixes the project name; the replica's and the observability stack's are `backend_onlineorder-pg-replica-local` and `onlineorder-observability_postgres-data`, where those ran).
 
 ```sh
 cd backend
