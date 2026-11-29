@@ -31,7 +31,6 @@ import java.util.List;
  * cents. Subclasses pick the database.
  */
 @SpringBootTest(properties = {
-        "spring.session.store-type=none",
         "spring.cache.type=none",
         "app.kafka.enabled=false",
         "app.outbox.publisher-enabled=false",

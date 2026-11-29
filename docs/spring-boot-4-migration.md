@@ -170,8 +170,10 @@ The environment variables in front of them (`REDIS_SESSION_NAMESPACE`, `OTEL_EXP
 deployment's own Spring variables (`MANAGEMENT_SERVER_PORT`, `SPRING_DATA_REDIS_PASSWORD`,
 `SPRING_KAFKA_PROPERTIES_*`, `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE`) still bind.
 
-`spring.session.store-type` (in `application*.yml` and several tests) was already removed in Spring Boot 3.0 and does
-nothing; it is left as it was.
+`spring.session.store-type` was already removed in Spring Boot 3.0: no property or class in the Spring Boot 4.2 jars
+reads it. Its settings (`redis` in `application.yml`, `none` in `application-h2.yml` and in 46 test classes) did
+nothing and were deleted, so drop it from ported code too. Sessions are in Redis in every profile, `h2` included; a
+test keeps them out by excluding both session auto-configurations (see "Spring Boot module packages").
 
 ## 4. Runtime comparison with Spring Boot 3.5
 
