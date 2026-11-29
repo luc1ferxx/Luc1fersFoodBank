@@ -94,8 +94,11 @@ account (`last_login_at`, or the failed attempts) run in the security filter cha
 `ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."). A right password records
 its login inside the authentication, before Spring Security saves the signed-in session, so a busy database fails
 that login as a whole: right and wrong passwords then get the same `503`, no session and no failed attempt, and the
-answer says nothing about the password. A Kafka listener whose transaction fails that way retries the record as a
-transient failure for up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
+answer says nothing about the password (pods of the previous release still tell them apart, section 15). A lookup
+that times out also logs Spring Security's own ERROR line with its stack trace ("An internal error occurred while
+trying to authenticate the user."); keep that logger as it is, since it reports real faults too. A Kafka listener
+whose transaction fails that way retries the record as a transient failure for up to
+`KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port
 
@@ -1847,7 +1850,10 @@ in a quiet period then. Only pods of the previous release serve meanwhile (the p
 after Flyway), and they answer these with their old errors, not section 1's `503`: a signup or a wrong password gets
 `401` "Authentication required", staff provisioning `500`, and a right password `500` with the client signed in all
 the same; none carries `Retry-After`, and the log shows `UncategorizedSQLException` (SQL state `55P03`) instead of the
-"Database busy" WARN line.
+"Database busy" WARN line. Those answers tell a right password from a wrong one and count no wrong one, the gap this
+release closes for itself (section 1), so keep the window shut: with step 1 below no write fails while V16 waits for
+its lock, and above about two million customers, where the builds alone outlast 3 s, take `POST /login` offline at
+the ingress until V16 has committed.
 
 The wait for the lock can outlast the builds. Flyway's connections have no `lock_timeout` (section 14), so V16 waits
 without limit behind any session that holds a conflicting lock on `customers`: an uncommitted write (a `psql` session
@@ -1855,9 +1861,9 @@ idle in transaction), a manual `VACUUM` or `ANALYZE`, or an autovacuum that prev
 others does not give way. Writes fail for as long as that session holds on, past 3 minutes the startup probe restarts
 the container, and the next start queues again. So:
 
-1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '10s'"` for this release (step 1 of "Deploying the release with
-   V7-V7_2", section 7): a lock held longer then fails V16 after 10 s, which rolls back and is retried when the pod
-   restarts, instead of holding the writes back.
+1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '2s'"` for this release (step 1 of "Deploying the release with
+   V7-V7_2", section 7). It is below the pool's 3 s: a lock held longer fails V16 after 2 s, before any write queued
+   behind it gives up, and V16 rolls back and is retried when the pod restarts, while the queued writes go through.
 2. Just before the deploy, look for sessions V16 would queue behind. Every row is one; let it finish or end it:
 
    ```sql
