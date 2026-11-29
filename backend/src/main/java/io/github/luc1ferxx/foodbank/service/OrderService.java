@@ -7,7 +7,6 @@ import io.github.luc1ferxx.foodbank.audit.AuditLogService;
 import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderHistoryItemEntity;
-import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.fulfilment.AfterCommit;
@@ -80,7 +79,6 @@ public class OrderService implements OrderLifecycleCommands {
      */
     private static final Set<OrderStatus> REFUNDED_WHEN_CANCELLED = Set.of(OrderStatus.PAID, OrderStatus.ACCEPTED);
 
-    private static final int IDEMPOTENCY_KEY_MAX_LENGTH = 255;
     private static final String IDEMPOTENCY_STATUS_PROCESSING = "PROCESSING";
     private static final String IDEMPOTENCY_STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String ORDER_STATUS_OPERATION = "ORDER_STATUS_TRANSITION";
@@ -195,7 +193,7 @@ public class OrderService implements OrderLifecycleCommands {
     @Transactional
     public OrderDto idempotentTransitionOrderStatus(Long actorCustomerId, Long orderId, String targetStatus, String idempotencyKey) {
         OrderStatus normalizedTargetStatus = OrderStatus.normalize(targetStatus);
-        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
         String scope = ORDER_STATUS_SCOPE_PREFIX + orderId;
         String requestHash = buildRequestHash(
                 ORDER_STATUS_OPERATION,
@@ -243,7 +241,7 @@ public class OrderService implements OrderLifecycleCommands {
 
     @Transactional
     public OrderDto idempotentCancelOrder(Long actorCustomerId, Long orderId, String idempotencyKey) {
-        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
         String scope = ORDER_CANCEL_SCOPE_PREFIX + orderId;
         String requestHash = buildRequestHash(
                 ORDER_CANCEL_OPERATION,
@@ -630,18 +628,6 @@ public class OrderService implements OrderLifecycleCommands {
 
     private int normalizeLimit(int limit) {
         return Math.max(1, Math.min(limit, 100));
-    }
-
-
-    private String normalizeIdempotencyKey(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new BadRequestException("Idempotency-Key header is required");
-        }
-        String normalizedKey = idempotencyKey.trim();
-        if (normalizedKey.length() > IDEMPOTENCY_KEY_MAX_LENGTH) {
-            throw new BadRequestException("Idempotency-Key header must be 255 characters or fewer");
-        }
-        return normalizedKey;
     }
 
 

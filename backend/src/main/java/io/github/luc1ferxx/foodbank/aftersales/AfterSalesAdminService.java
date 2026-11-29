@@ -9,6 +9,7 @@ import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
+import io.github.luc1ferxx.foodbank.service.IdempotencyKeys;
 import io.github.luc1ferxx.foodbank.statemachine.Decision;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -172,7 +173,7 @@ public class AfterSalesAdminService {
     ) {
         Long adminId = Objects.requireNonNull(actor.customerId(), "An arbitration needs the admin's login");
         Arbitration arbitration = Arbitration.of(body);
-        String key = IdempotentRequests.normalizeKey(idempotencyKey);
+        String key = IdempotencyKeys.normalize(idempotencyKey);
         String requestHash = IdempotentRequests.sha256("operation=AFTER_SALES_ARBITRATE\n"
                 + "method=POST\n"
                 + "route=" + ARBITRATE_ROUTE + "\n"

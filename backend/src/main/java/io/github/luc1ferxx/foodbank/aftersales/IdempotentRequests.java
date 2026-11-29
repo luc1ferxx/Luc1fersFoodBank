@@ -2,9 +2,9 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 
 import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
-import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.repository.IdempotencyRequestRepository;
+import io.github.luc1ferxx.foodbank.service.IdempotencyKeys;
 import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -33,8 +33,6 @@ import java.util.function.Supplier;
 @Component
 public class IdempotentRequests {
 
-    static final int KEY_MAX_LENGTH = 255;
-
     private static final String PROCESSING = "PROCESSING";
     private static final String SUCCEEDED = "SUCCEEDED";
 
@@ -48,23 +46,6 @@ public class IdempotentRequests {
     ) {
         this.idempotencyRequestRepository = idempotencyRequestRepository;
         this.idempotencyRequestInitializer = idempotencyRequestInitializer;
-    }
-
-
-    /**
-     * The trimmed key.
-     *
-     * @throws BadRequestException when it is missing, blank or longer than 255 characters
-     */
-    public static String normalizeKey(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new BadRequestException("Idempotency-Key header is required");
-        }
-        String normalizedKey = idempotencyKey.trim();
-        if (normalizedKey.length() > KEY_MAX_LENGTH) {
-            throw new BadRequestException("Idempotency-Key header must be 255 characters or fewer");
-        }
-        return normalizedKey;
     }
 
 
@@ -85,7 +66,7 @@ public class IdempotentRequests {
     /**
      * Runs {@code request} once for this customer, scope and key.
      *
-     * @param idempotencyKey a key from {@link #normalizeKey}
+     * @param idempotencyKey a key from {@link IdempotencyKeys#normalize}
      * @param requestHash    the hash of the canonical request; the same key with another request is refused
      * @param request        the request; returns the order and the case it opened or changed
      * @return the case the request is bound to: the one {@code request} returned, or for a replay the one the first
