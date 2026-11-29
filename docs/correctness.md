@@ -2,7 +2,7 @@
 
 ## Checkout
 
-- Checkout requires an `Idempotency-Key` header.
+- Checkout requires an `Idempotency-Key` header of at most 255 characters (a longer one is `400`, as for the order and after-sales commands).
 - The backend stores one durable idempotency record per customer, checkout scope, and key.
 - Repeating the same logical request returns the stored order result.
 - Reusing the same key with a different request fingerprint returns a conflict.

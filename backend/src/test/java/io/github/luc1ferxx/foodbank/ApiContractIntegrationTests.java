@@ -30,6 +30,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.ResultMatcher;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -346,6 +348,45 @@ class ApiContractIntegrationTests {
 
 
     /**
+     * Both checkouts take an Idempotency-Key of up to 255 characters, like the order and after-sales commands, and
+     * answer a longer one with their 400: on PostgreSQL a key of a few thousand characters can be too large for the
+     * unique index of idempotency_requests, a 500. The refusal writes nothing, so the same carts then check out.
+     */
+    @Test
+    void checkouts_shouldRefuseAnIdempotencyKeyOver255Characters() throws Exception {
+        MockHttpSession customer = signUpAndLogIn("long-key-");
+        MockHttpSession admin = logIn("demo@example.com", "demo123");
+        cartService.clearCart(jdbcTemplate.queryForObject(
+                "SELECT id FROM customers WHERE email = 'demo@example.com'", Long.class));
+        for (MockHttpSession session : List.of(customer, admin)) {
+            mockMvc.perform(post("/cart")
+                            .session(session)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"menu_id\": 1}"))
+                    .andExpect(status().isOk());
+        }
+        String tooLong = "k".repeat(256);
+        ResultMatcher[] refused = {
+                status().isBadRequest(),
+                jsonPath("$.code").value("BAD_REQUEST"),
+                jsonPath("$.message").value("Idempotency-Key header must be 255 characters or fewer")
+        };
+
+        mockMvc.perform(paidCheckout(customer, tooLong)).andExpectAll(refused);
+        mockMvc.perform(unpaidCheckout(admin, tooLong)).andExpectAll(refused);
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM idempotency_requests WHERE idempotency_key = ?", Integer.class, tooLong));
+        mockMvc.perform(paidCheckout(customer, "k".repeat(255)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"));
+        mockMvc.perform(unpaidCheckout(admin, "k".repeat(255)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PLACED"));
+    }
+
+
+    /**
      * The after-sales bodies of ADR 0002 section 11.5 in declaration order (null fields omitted), every amount with a
      * sibling currency, and order numbers as strings: a request just opened, the same case once its counter-offer was
      * accepted (offer, approval, merchant answer and refund), its lines, history steps and refund, and the overview
@@ -564,6 +605,22 @@ class ApiContractIntegrationTests {
             }
         }
         throw new AssertionError("No element with " + field + " " + value + " in " + array);
+    }
+
+
+    private static MockHttpServletRequestBuilder paidCheckout(MockHttpSession session, String idempotencyKey) {
+        return post("/payments/checkout")
+                .session(session)
+                .header("Idempotency-Key", idempotencyKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(CARD);
+    }
+
+
+    private static MockHttpServletRequestBuilder unpaidCheckout(MockHttpSession admin, String idempotencyKey) {
+        return post("/cart/checkout")
+                .session(admin)
+                .header("Idempotency-Key", idempotencyKey);
     }
 
 

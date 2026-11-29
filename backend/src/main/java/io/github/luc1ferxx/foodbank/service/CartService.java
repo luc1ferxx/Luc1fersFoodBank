@@ -53,6 +53,7 @@ public class CartService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CartService.class);
 
+    private static final int IDEMPOTENCY_KEY_MAX_LENGTH = 255;
     private static final String IDEMPOTENCY_STATUS_PROCESSING = "PROCESSING";
     private static final String IDEMPOTENCY_STATUS_SUCCEEDED = "SUCCEEDED";
 
@@ -554,7 +555,12 @@ public class CartService {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new BadRequestException("Idempotency-Key header is required");
         }
-        return idempotencyKey.trim();
+        String normalizedKey = idempotencyKey.trim();
+        // A key of a few thousand characters can be too large for PostgreSQL's unique index on the key (a 500).
+        if (normalizedKey.length() > IDEMPOTENCY_KEY_MAX_LENGTH) {
+            throw new BadRequestException("Idempotency-Key header must be 255 characters or fewer");
+        }
+        return normalizedKey;
     }
 
 
