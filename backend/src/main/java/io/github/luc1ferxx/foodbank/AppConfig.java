@@ -98,7 +98,12 @@ public class AppConfig {
             CustomerService customerService,
             ApiErrorResponseWriter apiErrorResponseWriter
     ) throws Exception {
-        AuthenticationManager passwordCheck = authenticationConfiguration.getAuthenticationManager();
+        // The password check (a ProviderManager) goes through the post-processor that adds Spring Security's
+        // authentication observation, as the manager HttpSecurity builds by default does: the observation covers the
+        // same work and keeps its authentication_method tag.
+        AuthenticationManager passwordCheck = authenticationManagerPostProcessor
+                .getIfUnique(ObjectPostProcessor::identity)
+                .postProcess(authenticationConfiguration.getAuthenticationManager());
         // A login records itself (last_login_at, its failed attempts reset) inside the authentication, before Spring
         // Security saves the signed-in session. When the database is too busy for that update, the login fails as a
         // whole: the failure handler answers 503 and no session exists, as for a wrong password it cannot count, so
@@ -113,10 +118,7 @@ public class AppConfig {
             return result;
         };
         http
-                // The post-processor adds Spring Security's authentication observation, as to a manager it builds.
-                .authenticationManager(authenticationManagerPostProcessor
-                        .getIfUnique(ObjectPostProcessor::identity)
-                        .postProcess(recordingLogin))
+                .authenticationManager(recordingLogin)
                 // No CSRF token (CodeQL java/spring-disabled-csrf-protection, accepted): the API is JSON over fetch
                 // from the same origin, and the session cookie is SameSite=Lax (application.yml), so a browser sends
                 // it on no cross-site POST, PUT, PATCH or DELETE, the login form included. What Lax leaves open is
