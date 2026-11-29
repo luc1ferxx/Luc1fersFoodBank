@@ -166,27 +166,6 @@ public class OrderService implements OrderLifecycleCommands {
 
 
     /**
-     * A status change by {@code actor}, with no idempotency record or audit entry. The admin endpoint uses
-     * {@link #idempotentTransitionOrderStatus}.
-     */
-    @Transactional
-    public OrderDto transitionOrderStatus(Long orderId, String targetStatus, OrderActor actor) {
-        OrderEntity order = orderRepository.lockById(orderId);
-        if (order == null) {
-            throw new ResourceNotFoundException("Order not found");
-        }
-        OrderStatus normalizedTargetStatus = OrderStatus.normalize(targetStatus);
-        return transitionLockedOrder(
-                order,
-                OrderStateMachine.adminTrigger(normalizedTargetStatus),
-                normalizedTargetStatus,
-                OrderLifecycleCommands.ADMIN_CANCELLED,
-                actor
-        ).order();
-    }
-
-
-    /**
      * The admin status change (PATCH /orders/{orderId}/status, ROLE_ADMIN only): recorded in the order history with
      * an ADMIN actor and in the audit log, once per idempotency key.
      */

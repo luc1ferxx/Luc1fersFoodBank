@@ -1809,8 +1809,8 @@ class FulfilmentPostgresIntegrationTests {
         deliverOrderEvent(order.orderId(), "order.paid", merchantInboxService::handle);
         MockHttpSession burgerKing = login(BURGER_KING_MERCHANT, MERCHANT_PASSWORD);
         // PATCH /orders/{id}/status by an admin; the merchant consumer has not seen order.accepted yet.
-        orderService.transitionOrderStatus(
-                order.orderId(), "ACCEPTED", OrderActor.admin(customerIdOf("demo@example.com")));
+        orderService.idempotentTransitionOrderStatus(
+                customerIdOf("demo@example.com"), order.orderId(), "ACCEPTED", UUID.randomUUID().toString());
         double acceptedBefore = merchantDecisions("accepted");
 
         mockMvc.perform(post("/merchant/orders/{id}/accept", order.orderId()).session(burgerKing))
@@ -1871,7 +1871,8 @@ class FulfilmentPostgresIntegrationTests {
     void orderPaidReplayedAfterTheOrderWasAccepted_shouldShowTheAcceptedOrder() throws Exception {
         PaidOrder order = paidOrderAt("SGD Tofu House");
         OrderEventEnvelope paid = latestOrderEvent(order.orderId(), "order.paid");
-        orderService.transitionOrderStatus(order.orderId(), "ACCEPTED", OrderActor.system());
+        orderLifecycleCommands.transitionRestaurantOrder(
+                order.orderId(), order.restaurantId(), OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
         MockHttpSession sgdTofu = login(SGD_TOFU_MERCHANT, MERCHANT_PASSWORD);
 
         deliverOrderEvent(order.orderId(), "order.accepted", merchantInboxService::handle);

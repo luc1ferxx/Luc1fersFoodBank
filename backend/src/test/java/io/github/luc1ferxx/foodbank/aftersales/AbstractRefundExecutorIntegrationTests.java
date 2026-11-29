@@ -1,11 +1,13 @@
 package io.github.luc1ferxx.foodbank.aftersales;
 
 
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import io.github.luc1ferxx.foodbank.repository.OrderPaymentRepository;
@@ -541,9 +543,12 @@ abstract class AbstractRefundExecutorIntegrationTests {
      */
     AfterSalesCaseEntity approvedRequest(Customer customer) {
         OrderDto paid = paidOrder(customer);
-        for (String next : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), next, OrderActor.system());
-        }
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(paid.id(), OrderActor.system()));
         long caseId = afterSalesCustomerService.open(customer.id(), paid.id(), new OpenAfterSalesBody(
                 "WHOLE_ORDER", List.of(), "MISSING_ITEM", "The fries were missing."), "open-" + paid.id()).id();
         Long merchantId = jdbcTemplate.queryForObject(

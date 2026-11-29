@@ -3,11 +3,13 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAfterSalesInboxService;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import io.github.luc1ferxx.foodbank.service.CartService;
@@ -691,9 +693,12 @@ abstract class AbstractAfterSalesApiIntegrationTests {
 
     CompletedOrder completedOrder(Customer customer, Long... menuItemIds) {
         OrderDto paid = paidOrder(customer, menuItemIds);
-        for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(paid.id(), status, OrderActor.system());
-        }
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(paid.id(), paid.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(paid.id(), OrderActor.system()));
         OrderEntity completed = orderRepository.findById(paid.id()).orElseThrow();
         List<Long> itemIds = jdbcTemplate.queryForList(
                 "SELECT id FROM order_history_items WHERE order_id = ? ORDER BY id", Long.class, paid.id());

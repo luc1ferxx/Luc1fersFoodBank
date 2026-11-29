@@ -8,12 +8,14 @@ import io.github.luc1ferxx.foodbank.aftersales.AfterSalesTrigger;
 import io.github.luc1ferxx.foodbank.fulfilment.dispatch.DispatchService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAfterSalesInboxService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantInboxService;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.OrderService;
@@ -423,9 +425,12 @@ class ApiContractIntegrationTests {
         cartService.addMenuItemToCart(customerId, 1L);
         cartService.addMenuItemToCart(customerId, 1L);
         OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", UUID.randomUUID().toString());
-        for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(order.id(), status, OrderActor.system());
-        }
+        orderService.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(order.id(), OrderActor.system()));
 
         JsonNode overview = json(mockMvc.perform(get("/after-sales/cases").session(session))
                 .andExpect(status().isOk()));

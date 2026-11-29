@@ -7,6 +7,7 @@ import io.github.luc1ferxx.foodbank.entity.MenuItemEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.entity.OrderHistoryItemEntity;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.repository.CartRepository;
 import io.github.luc1ferxx.foodbank.repository.CustomerRepository;
 import io.github.luc1ferxx.foodbank.repository.MenuItemRepository;
@@ -88,7 +89,7 @@ class OrderStatusTransitionRollbackTests {
     private AuditLogService auditLogService;
 
     @Test
-    void transitionOrderStatus_whenOutboxStepFails_shouldRollbackUpdatedStatusAndLeaveNoOutboxResidue() {
+    void transitionRestaurantOrder_whenOutboxStepFails_shouldRollbackUpdatedStatusAndLeaveNoOutboxResidue() {
         SeededOrder seededOrder = createOrderWithHistory("PAID");
         Mockito.doThrow(new IllegalStateException("forced outbox failure during status transition"))
                 .when(orderEventOutboxService)
@@ -96,7 +97,8 @@ class OrderStatusTransitionRollbackTests {
 
         IllegalStateException ex = Assertions.assertThrows(
                 IllegalStateException.class,
-                () -> orderService.transitionOrderStatus(seededOrder.orderId(), "ACCEPTED", OrderActor.system())
+                () -> orderService.transitionRestaurantOrder(seededOrder.orderId(), seededOrder.restaurantId(),
+                        OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system())
         );
 
         Assertions.assertTrue(ex.getMessage().contains("forced outbox failure during status transition"));
@@ -202,7 +204,8 @@ class OrderStatusTransitionRollbackTests {
         ));
         cartRepository.save(new CartEntity(null, customer.id(), BigDecimal.ZERO, "USD"));
         MenuItemEntity menuItem = menuItemRepository.findById(1L).orElseThrow();
-        OrderEntity order = orderRepository.save(new OrderEntity(null, customer.id(), menuItem.unitPrice(), status, now));
+        OrderEntity order = orderRepository.save(new OrderEntity(
+                null, customer.id(), menuItem.unitPrice(), status, now, menuItem.restaurantId(), null));
         orderHistoryItemRepository.save(new OrderHistoryItemEntity(
                 null,
                 order.id(),
@@ -215,7 +218,7 @@ class OrderStatusTransitionRollbackTests {
                 menuItem.imageUrl(),
                 "USD"
         ));
-        return new SeededOrder(customer.id(), order.id());
+        return new SeededOrder(customer.id(), order.id(), order.restaurantId());
     }
 
     private double transitionCount(String from, String to) {
@@ -261,6 +264,6 @@ class OrderStatusTransitionRollbackTests {
         return count == null ? 0 : count;
     }
 
-    private record SeededOrder(Long customerId, Long orderId) {
+    private record SeededOrder(Long customerId, Long orderId, Long restaurantId) {
     }
 }

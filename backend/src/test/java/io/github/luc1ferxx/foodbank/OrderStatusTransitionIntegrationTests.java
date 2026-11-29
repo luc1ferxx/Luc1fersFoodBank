@@ -8,6 +8,7 @@ import io.github.luc1ferxx.foodbank.entity.OrderHistoryItemEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.repository.CartRepository;
 import io.github.luc1ferxx.foodbank.repository.CustomerRepository;
 import io.github.luc1ferxx.foodbank.repository.MenuItemRepository;
@@ -77,10 +78,11 @@ class OrderStatusTransitionIntegrationTests {
     private ObjectMapper objectMapper;
 
     @Test
-    void transitionOrderStatus_whenSuccessful_shouldCommitUpdatedOrderAndOutboxEventTogether() throws Exception {
+    void transitionRestaurantOrder_whenSuccessful_shouldCommitUpdatedOrderAndOutboxEventTogether() throws Exception {
         SeededOrder seededOrder = createPaidOrderWithHistory();
 
-        orderService.transitionOrderStatus(seededOrder.orderId(), "ACCEPTED", OrderActor.system());
+        orderService.transitionRestaurantOrder(seededOrder.orderId(), seededOrder.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
 
         OrderEntity updatedOrder = orderRepository.findById(seededOrder.orderId()).orElseThrow();
         Assertions.assertEquals("ACCEPTED", updatedOrder.status());
@@ -97,12 +99,13 @@ class OrderStatusTransitionIntegrationTests {
     }
 
     @Test
-    void transitionOrderStatus_whenInvalid_shouldRejectStateChangeWithoutOutboxSideEffects() {
+    void idempotentCancelOrder_whenInvalid_shouldRejectStateChangeWithoutOutboxSideEffects() {
         SeededOrder seededOrder = createCompletedOrderWithHistory();
 
         Assertions.assertThrows(
                 ConflictException.class,
-                () -> orderService.transitionOrderStatus(seededOrder.orderId(), "CANCELLED", OrderActor.system())
+                () -> orderService.idempotentCancelOrder(
+                        seededOrder.customerId(), seededOrder.orderId(), "invalid-cancel-key")
         );
 
         OrderEntity unchangedOrder = orderRepository.findById(seededOrder.orderId()).orElseThrow();
@@ -139,7 +142,8 @@ class OrderStatusTransitionIntegrationTests {
         ));
         cartRepository.save(new CartEntity(null, customer.id(), BigDecimal.ZERO, "USD"));
         MenuItemEntity menuItem = menuItemRepository.findById(1L).orElseThrow();
-        OrderEntity order = orderRepository.save(new OrderEntity(null, customer.id(), menuItem.unitPrice(), status, now));
+        OrderEntity order = orderRepository.save(new OrderEntity(
+                null, customer.id(), menuItem.unitPrice(), status, now, menuItem.restaurantId(), null));
         orderHistoryItemRepository.save(new OrderHistoryItemEntity(
                 null,
                 order.id(),
@@ -152,7 +156,7 @@ class OrderStatusTransitionIntegrationTests {
                 menuItem.imageUrl(),
                 "USD"
         ));
-        return new SeededOrder(customer.id(), order.id());
+        return new SeededOrder(customer.id(), order.id(), order.restaurantId());
     }
 
     private long countOrderHistoryItemsForOrder(Long orderId) {
@@ -181,6 +185,6 @@ class OrderStatusTransitionIntegrationTests {
         );
     }
 
-    private record SeededOrder(Long customerId, Long orderId) {
+    private record SeededOrder(Long customerId, Long orderId, Long restaurantId) {
     }
 }

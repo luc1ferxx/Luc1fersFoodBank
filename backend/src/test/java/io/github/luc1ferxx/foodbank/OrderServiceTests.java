@@ -108,7 +108,7 @@ class OrderServiceTests {
 
 
     @Test
-    void transitionOrderStatus_shouldAdvanceThroughAllowedState() {
+    void idempotentTransitionOrderStatus_shouldAdvanceThroughAllowedState() {
         OrderEntity paidOrder = new OrderEntity(5L, 1L, Money.of("19.0", "USD"), "PAID", LocalDateTime.of(2026, 4, 4, 12, 0));
         OrderHistoryItemEntity historyItem = new OrderHistoryItemEntity(
                 6L,
@@ -123,12 +123,13 @@ class OrderServiceTests {
                 "USD"
         );
 
+        stubFirstIdempotentAttempt(9L, "advance-key");
         Mockito.when(orderRepository.lockById(5L)).thenReturn(paidOrder);
         stubCompareAndSet();
         Mockito.when(orderHistoryItemRepository.findAllByOrderIdOrderByIdAsc(5L)).thenReturn(List.of(historyItem));
 
         LocalDateTime beforeTransition = LocalDateTime.now();
-        OrderDto result = orderService.transitionOrderStatus(5L, "ACCEPTED", OrderActor.system());
+        OrderDto result = orderService.idempotentTransitionOrderStatus(9L, 5L, "ACCEPTED", "advance-key");
         LocalDateTime afterTransition = LocalDateTime.now();
 
         Assertions.assertEquals("ACCEPTED", result.status());
@@ -161,26 +162,6 @@ class OrderServiceTests {
                 () -> orderService.idempotentCancelOrder(1L, 5L, "completed-cancel-key"));
         Mockito.verify(orderRepository, Mockito.never())
                 .compareAndSetStatus(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
-    }
-
-
-    @Test
-    void transitionOrderStatus_shouldRecordItsActorInTheHistory() {
-        OrderEntity paidOrder = new OrderEntity(5L, 1L, Money.of("19.0", "USD"), "PAID", LocalDateTime.of(2026, 4, 4, 12, 0));
-        Mockito.when(orderRepository.lockById(5L)).thenReturn(paidOrder);
-        stubCompareAndSet();
-
-        orderService.transitionOrderStatus(5L, "ACCEPTED", OrderActor.admin(9L));
-
-        Mockito.verify(orderStatusHistoryService).record(
-                Mockito.eq(5L),
-                Mockito.eq(OrderStatus.PAID),
-                Mockito.eq(OrderStatus.ACCEPTED),
-                Mockito.eq(OrderActor.admin(9L)),
-                Mockito.isNull(),
-                Mockito.any(LocalDateTime.class)
-        );
-        Mockito.verifyNoInteractions(auditLogService);
     }
 
 
@@ -697,10 +678,11 @@ class OrderServiceTests {
             PREPARING, COMPLETED, false
             """)
     void adminPatch_shouldOpenARefundOnlyForTheCancelOfAPaidOrder(OrderStatus from, OrderStatus to, boolean refunded) {
+        stubFirstIdempotentAttempt(9L, "refund-patch-key");
         Mockito.when(orderRepository.lockById(5L)).thenReturn(order(from.name(), null));
         stubCompareAndSet();
 
-        orderService.transitionOrderStatus(5L, to.name(), OrderActor.admin(9L));
+        orderService.idempotentTransitionOrderStatus(9L, 5L, to.name(), "refund-patch-key");
 
         Mockito.verify(cancellationRefunds, Mockito.times(refunded ? 1 : 0))
                 .refundCancelledOrder(Mockito.any());
@@ -833,10 +815,11 @@ class OrderServiceTests {
             PREPARING, COMPLETED, false
             """)
     void adminPatch_shouldGiveBackStockOnlyForACancel(OrderStatus from, OrderStatus to, boolean released) {
+        stubFirstIdempotentAttempt(9L, "stock-patch-key");
         Mockito.when(orderRepository.lockById(5L)).thenReturn(order(from.name(), null));
         stubCompareAndSet();
 
-        orderService.transitionOrderStatus(5L, to.name(), OrderActor.admin(9L));
+        orderService.idempotentTransitionOrderStatus(9L, 5L, to.name(), "stock-patch-key");
 
         Mockito.verify(stockService, Mockito.times(released ? 1 : 0)).release(5L);
         Mockito.verifyNoMoreInteractions(stockService);

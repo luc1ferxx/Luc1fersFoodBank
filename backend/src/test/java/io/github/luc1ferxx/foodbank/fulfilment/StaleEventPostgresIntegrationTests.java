@@ -8,6 +8,7 @@ import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAfterSalesInboxS
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAfterSalesService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantInboxService;
 import io.github.luc1ferxx.foodbank.fulfilment.notification.DeliveryNotificationService;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.fulfilment.timeout.OrderDeadlineService;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
@@ -16,6 +17,7 @@ import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.EventSequenceTracker;
@@ -499,9 +501,12 @@ class StaleEventPostgresIntegrationTests {
      */
     private long openedAfterSalesCase() {
         PaidOrder order = paidBurgerKingOrder();
-        for (String status : List.of("ACCEPTED", "PREPARING", "COMPLETED")) {
-            orderService.transitionOrderStatus(order.id(), status, OrderActor.system());
-        }
+        orderService.transitionRestaurantOrder(order.id(), BURGER_KING,
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        orderService.transitionRestaurantOrder(order.id(), BURGER_KING,
+                OrderStatus.ACCEPTED, OrderStatus.PREPARING, null, OrderActor.system());
+        Assertions.assertEquals(OrderLifecycleCommands.DeliveryCompletion.COMPLETED,
+                orderService.completeDeliveredOrder(order.id(), OrderActor.system()));
         Long orderId = order.id();
         return afterSalesCustomerService.open(
                 order.customerId(),
