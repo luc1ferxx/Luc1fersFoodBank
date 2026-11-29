@@ -420,7 +420,10 @@ management:
         liveness:
           include: ${MANAGEMENT_HEALTH_LIVENESS_INCLUDE:livenessState,ping}
         readiness:
-          include: ${MANAGEMENT_HEALTH_READINESS_INCLUDE:readinessState,db,redis}
+          # The readiness state only. Every pod shares the database and Redis, so with them in this group one outage
+          # takes every pod out of the Service at once, and the ingress answers 503 even for the static assets and the
+          # catalog, which keeps serving from L1 and the database when Redis fails. /actuator/health still has both.
+          include: ${MANAGEMENT_HEALTH_READINESS_INCLUDE:readinessState}
   metrics:
     tags:
       application: ${spring.application.name}

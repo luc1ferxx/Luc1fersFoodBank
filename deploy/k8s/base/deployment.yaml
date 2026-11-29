@@ -94,7 +94,9 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
-          # readinessState + db + redis (management.endpoint.health.group.readiness).
+          # The readiness state only (management.endpoint.health.group.readiness): a database or Redis outage
+          # reaches every pod at once, and failing them all would leave the Service without endpoints.
+          # /actuator/health still reports both.
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness

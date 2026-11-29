@@ -276,8 +276,8 @@ Rate limiter failing open (`OnlineOrderRateLimiterFailingOpen`, docs/correctness
 - Check Redis: `redis-cli PING`; `INFO memory` (`used_memory` against `maxmemory`; with `maxmemory-policy noeviction`
   a full Redis refuses the script's `HSET`); `redis-cli --latency` and `LATENCY LATEST`; `INFO clients` against
   `maxclients`; and that the application's Redis user may run `EVALSHA` and `EVAL` (`ACL GETUSER <user>`). Redis also
-  holds the sessions and the catalog's L2 cache, so a full outage shows in the readiness probe and the 5xx rate too; a
-  failure that only the script hits shows only here.
+  holds the sessions and the catalog's L2 cache, so a full outage shows in `/actuator/health` (`DOWN`) and the 5xx
+  rate too (the readiness probe leaves Redis out, section 4); a failure that only the script hits shows only here.
 - It resolves about 8.5 minutes after the last failure. Nothing needs replaying: the requests let through ran normally.
   Buckets refuse again from the first successful check (a bucket whose key is gone starts full). Do not silence the
   alert with `SECURITY_RATE_LIMIT_ENABLED=false`: that removes the limits for good and hides the next failure.
@@ -355,11 +355,14 @@ docker build -t onlineorder:local .
 
 Pod details: non-root uid 10001, read-only root filesystem with an `emptyDir` on `/tmp`, all capabilities dropped,
 RuntimeDefault seccomp, no service account token. Startup probe `/actuator/health/liveness` on 8081 (up to 3 minutes
-for Flyway), liveness the same, readiness `/actuator/health/readiness` (readiness state, database, Redis). Shutdown:
-`preStop` sleeps 10s so the endpoint removal reaches kube-proxy and the Ingress, then SIGTERM starts Spring's graceful
-shutdown (`SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=30s`); `terminationGracePeriodSeconds: 60` covers both.
-Prometheus scrapes pods through `prometheus.io/scrape|port|path` annotations (8081, `/actuator/prometheus`); the
-NetworkPolicy opens 8081 only to the `monitoring` namespace.
+for Flyway), liveness the same, readiness `/actuator/health/readiness` with the readiness state only
+(`MANAGEMENT_HEALTH_READINESS_INCLUDE`): a database or Redis outage reaches every pod at once, and failing readiness on
+all of them would leave the Service without endpoints, so that the Ingress would answer `503` even for the static
+assets and the cached catalog (which falls back to L1 and the database when Redis fails). `/actuator/health` still
+reports both. Shutdown: `preStop` sleeps 10s so the endpoint removal reaches kube-proxy and the Ingress, then SIGTERM
+starts Spring's graceful shutdown (`SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=30s`);
+`terminationGracePeriodSeconds: 60` covers both. Prometheus scrapes pods through `prometheus.io/scrape|port|path`
+annotations (8081, `/actuator/prometheus`); the NetworkPolicy opens 8081 only to the `monitoring` namespace.
 
 PostgreSQL, Redis and Kafka are managed services. Replace the `example.internal` addresses in the overlays, then
 create the Secret (never commit it; use your secret manager or External Secrets in real clusters):
