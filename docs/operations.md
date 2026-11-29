@@ -1834,9 +1834,32 @@ V16 (`backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`) add
 
 ### Rollout (V16)
 
-Like V3, both are plain `CREATE INDEX` statements in Flyway's transaction: from its build until V16 commits, each table
-serves reads (the login lookups among them) but holds back every write. Signups, staff provisioning and the update every
-login makes (`last_login_at`, or the failed attempts) therefore wait for both builds, measured at 0.8 s each for a
-million customers on PostgreSQL 16. That update gives up after the pool's `lock_timeout` (3 s), so above about two
-million customers logins fail until V16 commits: deploy it in a quiet period then. Pods of the previous release may run
-next to it: the indexes change no result, and their statements use them as soon as V16 commits.
+Like V3, both are plain `CREATE INDEX` statements in Flyway's transaction, and each takes a `SHARE` lock on its table.
+Reads pass (the login lookups among them, and the foreign key checks of other tables' writes), but every write to
+`customers`, and from the second statement on to `authorities`, queues behind V16 from the moment it asks for that
+lock until it commits. Signups, staff provisioning and the update every login makes (`last_login_at`, or the failed
+attempts) therefore wait for both builds, measured at 0.8 s each for a million customers on PostgreSQL 16, and give up
+with a `503` after the pool's `lock_timeout` (3 s), so above about two million customers logins fail until V16
+commits: deploy it in a quiet period then.
+
+The wait for the lock can outlast the builds. Flyway's connections have no `lock_timeout` (section 14), so V16 waits
+without limit behind any session that holds a conflicting lock on `customers`: an uncommitted write (a `psql` session
+idle in transaction), a manual `VACUUM` or `ANALYZE`, or an autovacuum that prevents wraparound, which unlike the
+others does not give way. Writes fail for as long as that session holds on, past 3 minutes the startup probe restarts
+the container, and the next start queues again. So:
+
+1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '10s'"` for this release (step 1 of "Deploying the release with
+   V7-V7_2", section 7): a lock held longer then fails V16 after 10 s, which rolls back and is retried when the pod
+   restarts, instead of holding the writes back.
+2. Just before the deploy, look for sessions V16 would queue behind. Every row is one; let it finish or end it:
+
+   ```sql
+   SELECT a.pid, a.backend_type, a.state, a.xact_start, l.relation::regclass, l.mode, left(a.query, 80) AS query
+   FROM pg_locks l
+   JOIN pg_stat_activity a ON a.pid = l.pid
+   WHERE l.relation IN ('customers'::regclass, 'authorities'::regclass)
+     AND l.mode NOT IN ('AccessShareLock', 'RowShareLock');
+   ```
+
+Pods of the previous release may run next to it: the indexes change no result, and their statements use them as soon
+as V16 commits.
