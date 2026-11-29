@@ -84,8 +84,9 @@ one DEBUG line from `ApiExceptionHandler` ("Client went away while the response 
 request still counts in `http_server_requests`, with the status the response already carried and `exception="none"`
 (the observation filter tags only an exception that escaped the dispatcher or was sent through `sendError`).
 
-A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock or ran past
-`statement_timeout` (10 s) answers `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` (its transaction rolled back) and
+A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
+read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
+`503 SERVICE_UNAVAILABLE` with `Retry-After: 1` (its transaction rolled back) and
 logs one WARN line from `ApiExceptionHandler` ("Database busy, answered 503: POST /payments/checkout:
 org.springframework.dao.CannotAcquireLockException: ...", with the matched route template), which tells it from the
 503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). The update a login makes to its account runs in the
@@ -1230,7 +1231,7 @@ the defaults; 0 still disables it).
 | Pool exhausted | That read waits `pool.connection-timeout`, then runs on the primary; the replica stays in rotation | `reason="replica_failed"` reads |
 | Promoted, or not a standby | Never gets reads (`NOT_STANDBY`): its data diverges from the primary's | routable 0 |
 | Primary unreachable | No lag can be measured, every replica leaves rotation (`PRIMARY_UNKNOWN`); reads fail with the primary, as without replicas | routable 0 |
-| Query cancelled by recovery | A long replica read can be cancelled when it conflicts with replayed WAL; `hot_standby_feedback=on` (the compose replica sets it) avoids most | 500 on that read |
+| Query cancelled by recovery | A long replica read can be cancelled when it conflicts with replayed WAL (SQL state 40001, a `CannotAcquireLockException`); `hot_standby_feedback=on` (the compose replica sets it) avoids most | `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` on that read, and the WARN "Database busy, answered 503" (section 1) |
 
 A read that is in the middle of its transaction on a replica when the replica dies fails like any query on a failing
 database; there is no transparent retry. New reads fall back to the primary.
