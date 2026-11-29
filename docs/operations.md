@@ -400,7 +400,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `DATABASE_REPLICA_USERNAME`, `DATABASE_REPLICA_PASSWORD` | the primary's login | Secret, only for a separate replica login |
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
 | `REDIS_SESSION_NAMESPACE` | `onlineorder:session` (the session format version `:v2` is always appended) | - |
-| `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ORDER_TOPIC_REPLICAS` | localhost:9092, 1 | ConfigMap (3 replicas) |
+| `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ORDER_TOPIC_REPLICAS` | localhost:9092, 1 | ConfigMap (3 replicas, so `min.insync.replicas=2`; section 8) |
 | `MANAGEMENT_SERVER_PORT` | unset (actuator on 8080) | ConfigMap and observability compose: 8081 |
 | `TRACING_EXPORT_ENABLED` | false | ConfigMap: true |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | ConfigMap: in-cluster collector |
@@ -721,6 +721,25 @@ WHERE o.id = m.order_id AND m.order_no IS NULL AND m.status IN ('PAID', 'ACCEPTE
 UPDATE deliveries d SET order_no = o.order_no
 FROM orders o
 WHERE o.id = d.order_id AND d.order_no IS NULL AND d.status IN ('ASSIGNED', 'PICKED_UP');
+```
+
+**Topics and `min.insync.replicas`.** At startup the application creates its five topics (by default `order-events`,
+`order-events.dlt`, `delivery-events`, `merchant-events` and `after-sales-events`) with `KAFKA_ORDER_TOPIC_REPLICAS`
+replicas (3 on Kubernetes) and, from 3 replicas on, `min.insync.replicas=2` (1 below that). The producers send with
+`acks=all`, which waits for the in-sync replicas only, so with the broker default of 1 an acknowledged event could sit
+on the leader alone and be lost with it. With two of the three replicas down or out of sync, sends fail
+(`NOT_ENOUGH_REPLICAS`) and the events stay in the outbox, retried as after any failed publish. KafkaAdmin applies topic
+configs only to the topics it creates, so topics that already exist (created by an earlier release or by hand) keep
+what they have; set it on them once (`--command-config` holds the client settings of a managed cluster, its SASL
+credentials for example):
+
+```sh
+for topic in order-events order-events.dlt delivery-events merchant-events after-sales-events; do
+  bin/kafka-configs.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+    --entity-type topics --entity-name "$topic" --alter --add-config min.insync.replicas=2
+done
+bin/kafka-configs.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+  --entity-type topics --entity-name order-events --describe
 ```
 
 **A blocked aggregate** (`OnlineOrderOutboxAggregatesBlocked`): the publisher only claims the head of each aggregate,

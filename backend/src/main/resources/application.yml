@@ -171,6 +171,7 @@ app:
     order-dlt-topic: ${KAFKA_ORDER_DLT_TOPIC:order-events.dlt}
     order-dlt-group: ${KAFKA_ORDER_DLT_GROUP:onlineorder-dlt}
     partitions: ${KAFKA_ORDER_TOPIC_PARTITIONS:3}
+    # Replicas of every topic the application creates; from 3 on they get min.insync.replicas=2 (KafkaConfig.topic).
     replicas: ${KAFKA_ORDER_TOPIC_REPLICAS:1}
     # Batch-wide deadline for the outbox publisher's Kafka acks; must stay >= the producer's
     # max.block.ms + delivery.timeout.ms (5s + 10s), and below app.outbox.claim-timeout.

@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.aftersales;
 
 
+import io.github.luc1ferxx.foodbank.KafkaConfig;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,6 +24,6 @@ public class AfterSalesKafkaConfig {
             @Value("${app.kafka.partitions:3}") int partitions,
             @Value("${app.kafka.replicas:1}") short replicas
     ) {
-        return new NewTopic(topicName, partitions, replicas);
+        return KafkaConfig.topic(topicName, partitions, replicas);
     }
 }
