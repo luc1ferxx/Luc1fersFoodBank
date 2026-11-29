@@ -491,7 +491,8 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
      * The same lock timeout in a signup and in the update every login makes, behind the SHARE lock that V16's
      * CREATE INDEX holds on customers (reads pass, writes wait). The signup's inserts run through
      * JdbcUserDetailsManager and the login's update in the form login's handlers, which ApiExceptionHandler does not
-     * reach, yet each gets the 503. Nothing is left behind: no account, no failed attempt.
+     * reach, yet each gets the 503. Nothing is left behind: no account, no failed attempt, and no signed-in session
+     * from the login whose password was right (the filter saves it before the handler's update times out).
      */
     @Test
     void aSignupOrALoginWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter() throws Exception {
@@ -506,9 +507,12 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
                 assertDatabaseBusy(mockMvc.perform(post("/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(signup)));
-                assertDatabaseBusy(mockMvc.perform(post("/login")
+                ResultActions correctLogin = mockMvc.perform(post("/login")
                         .param("username", member)
-                        .param("password", "demo123")));
+                        .param("password", "demo123"));
+                assertDatabaseBusy(correctLogin);
+                Assertions.assertNull(correctLogin.andReturn().getRequest().getSession(false),
+                        "a login answered 503 must not leave a signed-in session behind");
                 assertDatabaseBusy(mockMvc.perform(post("/login")
                         .param("username", member)
                         .param("password", "wrong")));

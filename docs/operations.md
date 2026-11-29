@@ -91,7 +91,8 @@ logs one WARN line from `ApiExceptionHandler` ("Database busy, answered 503: POS
 org.springframework.dao.CannotAcquireLockException: ...", with the matched route template), which tells it from the
 503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). The update a login makes to its account runs in the
 form login's handlers (`AppConfig`), which `ApiExceptionHandler` does not reach; they answer and log the same ("...
-POST /login: ..."). A Kafka listener whose transaction fails that way retries the record as a transient failure for
+POST /login: ..."), and a login with the right password answered so is not signed in: the handler drops the session
+that Spring Security saved before it ran. A Kafka listener whose transaction fails that way retries the record as a transient failure for
 up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port

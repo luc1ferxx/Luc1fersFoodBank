@@ -46,8 +46,8 @@ The test suite covers:
 - dead-letter replay behavior
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
 - authentication, login lockout, session handling, a signup and both login outcomes waiting longer than
-  `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`
-  (`StockPostgresIntegrationTests`), the login lookups using the `LOWER(email)` indexes on PostgreSQL
+  `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`, the right password left
+  signed out (`StockPostgresIntegrationTests`), the login lookups using the `LOWER(email)` indexes on PostgreSQL
   (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address

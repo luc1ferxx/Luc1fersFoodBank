@@ -32,6 +32,7 @@ import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
+import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
@@ -178,6 +179,9 @@ public class AppConfig {
                             try {
                                 customerService.recordSuccessfulLogin(auth.getName());
                             } catch (PessimisticLockingFailureException | QueryTimeoutException ex) {
+                                // The filter saved the signed-in session before this handler ran: drop it, so that
+                                // the 503 leaves the client signed out and its retry is a whole new login.
+                                new SecurityContextLogoutHandler().logout(req, res, auth);
                                 writeDatabaseBusy(apiErrorResponseWriter, req, res, ex);
                                 return;
                             }
