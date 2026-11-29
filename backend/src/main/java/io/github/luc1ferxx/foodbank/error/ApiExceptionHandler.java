@@ -198,10 +198,11 @@ public class ApiExceptionHandler {
 
 
     /**
-     * A statement waited longer than lock_timeout for a lock (CannotAcquireLockException, see JdbcConfig), lost a
-     * deadlock, or ran past statement_timeout (QueryTimeoutException, also a Redis command timeout). The transaction
-     * rolled back, so the client can retry, with the same Idempotency-Key. One WARN line, since no metric tells these
-     * 503s from the pool's (Hikari counts those), with the route template, never the raw URI (log injection).
+     * A statement waited longer than lock_timeout for a lock (on PostgreSQL a CannotAcquireLockException, see
+     * JdbcConfig; on H2 a QueryTimeoutException), lost a deadlock, or ran past statement_timeout
+     * (QueryTimeoutException, also a Redis command timeout). The transaction rolled back, so the client can retry, with
+     * the same Idempotency-Key. One WARN line, since no metric tells these 503s from the pool's (Hikari counts those),
+     * with the route template, never the raw URI (log injection).
      */
     @ExceptionHandler({PessimisticLockingFailureException.class, QueryTimeoutException.class})
     public ResponseEntity<ApiErrorResponse> handleDatabaseBusy(DataAccessException ex, HttpServletRequest request) {

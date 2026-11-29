@@ -30,7 +30,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 
-import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -99,9 +98,6 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
     @Autowired
     private PaymentService paymentService;
-
-    @Autowired
-    private DataSource dataSource;
 
 
     /**
@@ -425,46 +421,10 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
 
     /**
-     * A checkout that waits on its item's row longer than lock_timeout (3 s) gets 503 SERVICE_UNAVAILABLE with a
-     * Retry-After, not a 500: the lock timeout (55P03) is a CannotAcquireLockException (JdbcConfig). Its transaction
-     * rolled back, so it leaves nothing behind and the retry with the same key pays.
-     */
-    @Test
-    void aCheckoutWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter_andItsRetryShouldPay() throws Exception {
-        Customer customer = customer("stock-lock-timeout-");
-        long burger = menuItem(restaurant(), "Burger", 5);
-        addToCart(customer.id(), burger, 1);
-        String key = "pay-" + customer.id();
-        String fullCart = cart(customer.id());
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        try (RowLockHolder row = PostgresRowLocks.holdRowLock(
-                executor, transactionManager, jdbcTemplate, "menu_items", burger)) {
-            payAndCheckout(customer, key)
-                    .andExpect(status().isServiceUnavailable())
-                    .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
-                    .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
-                    .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"))
-                    .andExpect(jsonPath("$.status").value(503));
-            row.release();
-        } finally {
-            executor.shutdownNow();
-        }
-
-        Assertions.assertEquals(fullCart, cart(customer.id()));
-        Assertions.assertEquals(0, orders(customer.id()));
-        Assertions.assertEquals(0, idempotencyRecords(customer.id(), key));
-        Assertions.assertEquals(5, stock(burger));
-        payAndCheckout(customer, key)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("PAID"));
-        Assertions.assertEquals(4, stock(burger));
-    }
-
-
-    /**
-     * The same lock timeout in a Kafka listener, here the order-delivery listener's pickup record (delivery.picked_up)
-     * behind a held order row: a transient database failure, which the listeners retry for minutes
-     * (KafkaListenerConfig) instead of dead-lettering the event after their three quick retries.
+     * The lock timeout (55P03) in a Kafka listener, here the order-delivery listener's pickup record
+     * (delivery.picked_up) behind a held order row: a transient database failure, which the listeners retry for
+     * minutes (KafkaListenerConfig) instead of dead-lettering the event after their three quick retries. The checkout's
+     * 503 for it is a case of AbstractStockIntegrationTests, on both databases.
      */
     @Test
     void aLockTimeoutInAKafkaListener_shouldBeATransientFailure() throws Exception {

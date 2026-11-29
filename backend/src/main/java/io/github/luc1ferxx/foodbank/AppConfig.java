@@ -66,8 +66,8 @@ public class AppConfig {
 
 
     /**
-     * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a lock timeout
-     * in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
+     * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a PostgreSQL
+     * lock timeout in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
      * UncategorizedSQLException (500).
      */
     @Bean
