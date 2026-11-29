@@ -123,7 +123,6 @@ The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-bo
 | Start frontend dev server | `cd frontend && npm start` |
 | Type-check, lint and test frontend | `cd frontend && npm run typecheck && npm run lint && npm test` |
 | Build frontend | `cd frontend && npm run build` |
-| Copy frontend build into backend | `cd frontend && npm run deploy:backend` |
 | Build executable jar | `cd backend && ./gradlew bootJar --no-daemon` |
 | Run load test | `k6 run load-tests/order-flow.js`, against a backend started with `SECURITY_RATE_LIMIT_ENABLED=false` (the `signup` and `login` buckets per IP and `payment-checkout` per user refuse it otherwise) |
 | Race buyers for one limited item | `BASE_URL=http://localhost:18080 STOCK=100 BUYERS=400 k6 run load-tests/stock-race.js`, against the stack of `load-tests/catalog-bench.compose.yml` (usage and options in the script's header) |
