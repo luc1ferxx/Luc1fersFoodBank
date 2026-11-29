@@ -27,7 +27,8 @@ import java.util.Map;
 public final class OrderStateMachine {
 
     /**
-     * The 4.1 table. The merchant and delivery triggers also allow SYSTEM, which jobs and tests use for them.
+     * The 4.1 table. The merchant and delivery triggers also allow SYSTEM, which jobs and tests use for them. The admin
+     * triggers allow only ADMIN, although 4.1 lists SYSTEM for them too: only the admin PATCH fires them.
      */
     public static final StateMachine<OrderStatus, OrderTrigger, OrderActor.Type, OrderTransitionContext>
             DEFINITION = StateMachine.builder(
@@ -79,33 +80,33 @@ public final class OrderStateMachine {
                     .add()
             .on(OrderTrigger.ADMIN_MARK_PAID)
                     .from(OrderStatus.PLACED).to(OrderStatus.PAID)
-                    .by(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM)
+                    .by(OrderActor.Type.ADMIN)
                     .alreadyDoneWhen((status, context) -> status == OrderStatus.PAID)
                     .add()
             .on(OrderTrigger.ADMIN_ACCEPT)
                     .from(OrderStatus.PAID).to(OrderStatus.ACCEPTED)
-                    .by(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM)
+                    .by(OrderActor.Type.ADMIN)
                     .alreadyDoneWhen((status, context) -> status == OrderStatus.ACCEPTED)
                     .add()
             .on(OrderTrigger.ADMIN_START_PREPARING)
                     .from(OrderStatus.ACCEPTED).to(OrderStatus.PREPARING)
-                    .by(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM)
+                    .by(OrderActor.Type.ADMIN)
                     .alreadyDoneWhen((status, context) -> status == OrderStatus.PREPARING)
                     .add()
             .on(OrderTrigger.ADMIN_COMPLETE)
                     .from(OrderStatus.PREPARING).to(OrderStatus.COMPLETED)
-                    .by(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM)
+                    .by(OrderActor.Type.ADMIN)
                     .alreadyDoneWhen((status, context) -> status == OrderStatus.COMPLETED)
                     .add()
             .on(OrderTrigger.ADMIN_CANCEL)
                     .from(OrderStatus.PLACED, OrderStatus.PAID, OrderStatus.ACCEPTED).to(OrderStatus.CANCELLED)
-                    .by(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM)
+                    .by(OrderActor.Type.ADMIN)
                     .alreadyDoneWhen((status, context) -> status == OrderStatus.CANCELLED)
                     .add()
             .on(OrderTrigger.ADMIN_KEEP_PLACED)
                     // No order moves back to PLACED: only ever a no-op.
                     .to(OrderStatus.PLACED)
-                    .by(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM)
+                    .by(OrderActor.Type.ADMIN)
                     .alreadyDoneWhen((status, context) -> status == OrderStatus.PLACED)
                     .add()
             .build();
