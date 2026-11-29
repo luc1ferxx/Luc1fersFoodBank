@@ -28,11 +28,12 @@ Build the backend jar with embedded frontend assets:
 The test suite covers:
 
 - checkout idempotency, rollback, and concurrent checkout behavior
-- menu item stock on PostgreSQL and H2 (`StockH2IntegrationTests`, `StockPostgresIntegrationTests`): paid and unpaid
-  checkouts taking it, `409 OUT_OF_STOCK` from the early check and from the take leaving nothing behind (a retry with
-  the same key then goes through), replays taking nothing more, every cancel path giving it back once but not after
-  the pickup, limits changed after the order, the take and the give-back in ascending menu item id whatever order the
-  cart had, the check constraint, and the admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
+- menu item stock on PostgreSQL and H2 (`StockH2IntegrationTests`, `StockPostgresIntegrationTests`): paid checkouts
+  and an admin's unpaid one taking it (a customer's unpaid checkout is `403` and takes nothing), `409 OUT_OF_STOCK`
+  from the early check and from the take leaving nothing behind (a retry with the same key then goes through),
+  replays taking nothing more, every cancel path giving it back once but not after the pickup, limits changed after
+  the order, the take and the give-back in ascending menu item id whatever order the cart had, the check constraint,
+  and the admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
   the last unit, a checkout refused for its second item, a checkout racing a cancel and a limit removed while a
   checkout waits, each in both serial orders (`PostgresRowLocks`), the item rows a waiting take or give-back already
   holds (a `NOWAIT` probe), a cart add next to an uncommitted take, a burst of concurrent checkouts selling exactly

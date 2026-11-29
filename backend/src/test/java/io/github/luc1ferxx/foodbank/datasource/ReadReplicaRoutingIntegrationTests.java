@@ -209,8 +209,13 @@ class ReadReplicaRoutingIntegrationTests {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"menu_id\": " + firstMenuItemId() + "}"))
                     .andExpect(status().isOk());
-            String placed = mockMvc.perform(post("/cart/checkout").session(customer)
-                            .header("Idempotency-Key", "replica-" + System.nanoTime()))
+            String placed = mockMvc.perform(post("/payments/checkout").session(customer)
+                            .header("Idempotency-Key", "replica-" + System.nanoTime())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"cardholder_name": "Replica Tester", "card_number": "4242424242424242",
+                                     "expiry": "12/30", "cvv": "123"}
+                                    """))
                     .andExpect(status().isOk())
                     .andReturn().getResponse().getContentAsString();
             orderId = objectMapper.readTree(placed).get("id").asLong();

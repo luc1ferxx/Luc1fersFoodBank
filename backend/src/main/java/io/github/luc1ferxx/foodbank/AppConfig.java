@@ -108,6 +108,9 @@ public class AppConfig {
                                 .requestMatchers(HttpMethod.PATCH, "/admin/menu-items/*", "/admin/restaurants/*").hasRole("ADMIN")
                                 .requestMatchers("/admin/menu-items/*/stock").hasRole("ADMIN")
                                 .requestMatchers(HttpMethod.PATCH, "/orders/*/status").hasRole("ADMIN")
+                                // An unpaid PLACED order takes stock that only its cancel gives back: an admin tool
+                                // (a phone order), or any login could hold an item's remainder without paying.
+                                .requestMatchers(HttpMethod.POST, "/cart/checkout").hasRole("ADMIN")
                                 .requestMatchers(HttpMethod.POST, "/dead-letters/*/replay").hasRole("ADMIN")
                                 .requestMatchers("/admin/audit-log").hasRole("ADMIN")
                                 // Fulfilment: merchant endpoints are scoped to the merchant's restaurant in the service.

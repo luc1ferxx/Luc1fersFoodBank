@@ -96,13 +96,13 @@ would be stale by the time it is read.
   cancel gives nothing back (the `orders.picked_up_at` read of the refund rule, made once under the same lock).
 - **`PLACED` orders hold stock too.** `POST /cart/checkout` takes stock like `POST /payments/checkout`, because an
   admin can mark a `PLACED` order paid (`ADMIN_MARK_PAID`): if only paid checkouts took stock, that path would oversell.
-  The order keeps the stock once it is paid and gives it back when it is cancelled, by the customer, an admin or the
-  payment timeout (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). `POST /cart/checkout` needs only a login
-  and no payment (the UI never calls it), so any account can take an item off sale this way: one cart line can ask for
-  the whole remainder (cart quantities have no upper bound) and hold it until the payment timeout, which never comes
-  on `h2`, then check out again; the early 409, which takes no lock, lets it find the remainder by trying quantities.
-  That is an accepted limit ([limitations](limitations.md)); closing it would mean taking a `PLACED` order's stock only
-  when an admin marks it paid, or capping what unpaid orders hold.
+  The order keeps the stock once it is paid and gives it back when it is cancelled, by its owner, an admin or the
+  payment timeout (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). Nothing is paid for such an order, so
+  `POST /cart/checkout` is admin-only (`AppConfig`; the UI never calls it): unpaid orders are an admin's tool, for
+  example for a phone order. Open to every login, it would let any account take an item off sale for free, since one
+  cart line can ask for the whole remainder (cart quantities have no upper bound) and hold it until the payment
+  timeout, which never comes on `h2`. A customer's attempt is `403` and takes nothing, so a customer holds stock only
+  with a paid order.
 - **Admin API.** `GET`, `PUT` (`{"remaining": 10}`, from 0 to 1,000,000) and `DELETE` on
   `/admin/menu-items/{menuItemId}/stock` read, set and remove a limit ([API](api.md#admin-and-recovery-apis)). A limit
   is an absolute value: how many can still be ordered. The three are admin-only (`/admin/menu-items/*/stock` in
@@ -424,7 +424,7 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
   | `login` (IP) | `POST /login` | 10, one every 6 s |
   | `signup` (IP) | `POST /signup` | 5, one every 12 s |
   | `cart` | `POST /cart`, `DELETE /cart`, `PUT` and `DELETE /cart/items/{id}` | 60, one every second |
-  | `cart-checkout` | `POST /cart/checkout` | 20, one every 3 s |
+  | `cart-checkout` | `POST /cart/checkout` (admin) | 20, one every 3 s |
   | `payment-checkout` | `POST /payments/checkout` | 10, one every 6 s |
   | `order-cancel` | `POST /orders/{id}/cancel` | 20, one every 3 s |
   | `customer-after-sales` | `POST /orders/{id}/after-sales`, `POST /after-sales/cases/{id}/accept-offer`, `decline-offer`, `escalate`, `withdraw` | 20, one every 3 s |

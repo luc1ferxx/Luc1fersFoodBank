@@ -131,23 +131,33 @@ abstract class AbstractStockIntegrationTests {
 
 
     /**
-     * An admin can mark a PLACED order paid, so an unpaid order holds its stock until it is paid or cancelled.
+     * An admin can mark a PLACED order paid, so an unpaid order holds its stock until it is paid or cancelled. Only an
+     * admin can place one: a customer's unpaid checkout is refused before it takes anything.
      */
     @Test
-    void unpaidCheckout_shouldTakeStockToo_andItsCancelShouldGiveItBack() throws Exception {
+    void unpaidCheckout_shouldBeAnAdminsAndTakeStockToo_andItsCancelShouldGiveItBack() throws Exception {
         Customer bob = customer("stock-placed-");
         long burger = menuItem(restaurant(), "Burger", 4);
         addToCart(bob.id(), burger, 3);
+        String bobsCart = cart(bob.id());
 
-        long orderId = orderId(mockMvc.perform(post("/cart/checkout")
-                        .session(bob.session())
-                        .header("Idempotency-Key", "place-" + bob.id()))
+        placeUnpaid(bob, "place-" + bob.id())
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        Assertions.assertEquals(4, stock(burger));
+        Assertions.assertEquals(0, orders(bob.id()));
+        Assertions.assertEquals(bobsCart, cart(bob.id()));
+
+        Customer admin = new Customer(adminId(), login(ADMIN_EMAIL, "demo123"));
+        cartService.clearCart(admin.id());
+        addToCart(admin.id(), burger, 3);
+        long orderId = orderId(placeUnpaid(admin, "place-" + burger)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PLACED")));
         Assertions.assertEquals(1, stock(burger));
         Assertions.assertEquals(Map.of(burger, true), marks(orderId));
 
-        cancel(bob, orderId, "cancel-" + orderId)
+        cancel(admin, orderId, "cancel-" + orderId)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
 
@@ -674,6 +684,16 @@ abstract class AbstractStockIntegrationTests {
                 .header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(CARD));
+    }
+
+
+    /**
+     * POST /cart/checkout, which turns the cart into an unpaid PLACED order: an admin's tool.
+     */
+    ResultActions placeUnpaid(Customer customer, String key) throws Exception {
+        return mockMvc.perform(post("/cart/checkout")
+                .session(customer.session())
+                .header("Idempotency-Key", key));
     }
 
 

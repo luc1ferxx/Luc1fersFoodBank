@@ -86,6 +86,10 @@ public class CartController {
     }
 
 
+    /**
+     * Checks out the caller's cart as an unpaid PLACED order, which takes stock like a paid one. Admins only
+     * ({@code AppConfig}); customers check out through POST /payments/checkout.
+     */
     @PostMapping("/cart/checkout")
     public OrderDto checkout(
             Principal principal,

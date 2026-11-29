@@ -62,6 +62,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("h2")
 class ApiContractIntegrationTests {
 
+    private static final String CARD = """
+            {"cardholder_name": "Money User", "card_number": "4242424242424242", "expiry": "12/30", "cvv": "123"}
+            """;
+
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
         registry.add("spring.session.store-type", () -> "none");
@@ -319,9 +323,11 @@ class ApiContractIntegrationTests {
                 .andExpect(jsonPath("$.currency").value("USD"))
                 .andExpect(jsonPath("$.order_items[0].price").value(4.89))
                 .andExpect(jsonPath("$.order_items[0].currency").value("USD"));
-        mockMvc.perform(post("/cart/checkout")
+        mockMvc.perform(post("/payments/checkout")
                         .session(session)
-                        .header("Idempotency-Key", "money-contract-" + System.nanoTime()))
+                        .header("Idempotency-Key", "money-contract-" + System.nanoTime())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(CARD))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total_price").value(9.78))
                 .andExpect(jsonPath("$.currency").value("USD"))
