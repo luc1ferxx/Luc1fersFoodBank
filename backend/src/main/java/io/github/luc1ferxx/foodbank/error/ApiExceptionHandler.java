@@ -92,7 +92,8 @@ public class ApiExceptionHandler {
 
 
     /**
-     * Names only the parameter, as for a missing header.
+     * Names only the parameter, as for a missing header. No mapping has a required one today;
+     * ApiExceptionHandlerMissingParameterTests pins the answer the first will get.
      */
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ApiErrorResponse> handleMissingParameter(
