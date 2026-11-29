@@ -170,13 +170,13 @@ class OrderServiceTests {
         Mockito.when(orderRepository.lockById(5L)).thenReturn(paidOrder);
         stubCompareAndSet();
 
-        orderService.transitionOrderStatus(5L, "ACCEPTED", OrderActor.system());
+        orderService.transitionOrderStatus(5L, "ACCEPTED", OrderActor.admin(9L));
 
         Mockito.verify(orderStatusHistoryService).record(
                 Mockito.eq(5L),
                 Mockito.eq(OrderStatus.PAID),
                 Mockito.eq(OrderStatus.ACCEPTED),
-                Mockito.eq(OrderActor.system()),
+                Mockito.eq(OrderActor.admin(9L)),
                 Mockito.isNull(),
                 Mockito.any(LocalDateTime.class)
         );
