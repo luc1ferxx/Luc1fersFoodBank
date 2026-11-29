@@ -88,11 +88,17 @@ public class PaymentService {
     }
 
 
+    /**
+     * The request's idempotency fingerprint. It takes only the card's last four digits: the checkout keeps a hash of it
+     * for days (idempotency_requests.request_hash), and an unkeyed hash of a whole card number with a known BIN and
+     * Luhn digit gives the number back to anyone who tries the rest.
+     */
     private String buildRequestHash(Long customerId, PaymentCheckoutBody body) {
+        String cardNumber = normalizeDigits(body.cardNumber());
         String normalizedPayload = String.join("|",
                 String.valueOf(customerId),
                 body.cardholderName().trim(),
-                normalizeDigits(body.cardNumber()),
+                cardNumber.substring(cardNumber.length() - 4),
                 body.expiry().trim()
         );
 

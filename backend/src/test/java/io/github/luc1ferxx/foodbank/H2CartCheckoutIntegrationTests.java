@@ -155,6 +155,46 @@ class H2CartCheckoutIntegrationTests {
     }
 
 
+    /**
+     * The payment's idempotency fingerprint takes only the card's last four digits, so the hash the checkout stores is
+     * the same for two cards that differ only in the middle digits, and a replay with such a card is the same request.
+     * Other last four digits make another request.
+     */
+    @Test
+    void paymentCheckout_shouldFingerprintTheCardByItsLastFourDigitsOnly() {
+        Long customerId = customerId("demo@example.com");
+        cartService.clearCart(customerId);
+        String first = "h2-card-first-" + System.nanoTime();
+        String second = "h2-card-second-" + System.nanoTime();
+
+        cartService.addMenuItemToCart(customerId, 1L);
+        OrderDto paid = paymentService.payAndCheckout(customerId, first, card("4242424242424242"));
+        cartService.addMenuItemToCart(customerId, 1L);
+        paymentService.payAndCheckout(customerId, second, card("4242000000004242"));
+
+        Assertions.assertEquals(storedRequestHash(customerId, first), storedRequestHash(customerId, second));
+        Assertions.assertEquals(paid.id(),
+                paymentService.payAndCheckout(customerId, first, card("5555666677774242")).id());
+        Assertions.assertThrows(ConflictException.class,
+                () -> paymentService.payAndCheckout(customerId, first, card("4242424242424243")));
+    }
+
+
+    private static PaymentCheckoutBody card(String cardNumber) {
+        return new PaymentCheckoutBody("Demo User", cardNumber, "12/30", "123");
+    }
+
+
+    private String storedRequestHash(Long customerId, String idempotencyKey) {
+        return jdbcTemplate.queryForObject(
+                "SELECT request_hash FROM idempotency_requests WHERE customer_id = ? AND idempotency_key = ?",
+                String.class,
+                customerId,
+                idempotencyKey
+        );
+    }
+
+
     private int countPayments(Long orderId) {
         Integer payments = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM order_payments WHERE order_id = ?",

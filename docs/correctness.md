@@ -6,6 +6,8 @@
 - The backend stores one durable idempotency record per customer, checkout scope, and key.
 - Repeating the same logical request returns the stored order result.
 - Reusing the same key with a different request fingerprint returns a conflict.
+- The payment checkout's fingerprint hashes the customer, the cardholder name, the card's last four digits and the expiry, never the whole card number: the checkout keeps a hash of it in `idempotency_requests.request_hash` for `CLEANUP_IDEMPOTENCY_RETENTION` (3d), and an unkeyed hash of a whole card number with a known BIN and Luhn digit gives the number back to anyone who tries the rest. A retry with the same key and a card that differs only in the middle digits is the same request.
+- Fingerprints from before this change took the whole card number. A retry, with the same key, of a payment checkout completed before the change no longer matches its stored record and gets `409 CONFLICT` ("Idempotency key was already used with a different request") instead of its order, until the record expires. The order exists all the same (`GET /orders` lists it), and it emptied the cart, so a retry with a new key gets `400` ("Your cart is empty") unless the cart was filled again: nothing is paid twice.
 - Checkout locks the cart row, creates the order, snapshots order items, writes the outbox event, clears the cart, takes the stock of limited items ("Stock" below), and stores the idempotency result in one database transaction.
 - If the transaction fails before commit, all checkout writes roll back together.
 
