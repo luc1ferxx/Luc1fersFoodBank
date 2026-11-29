@@ -339,6 +339,13 @@ What it shows:
   /dumps/java_pid1.hprof.gz: File exists"), then unpack it and open the `.hprof` in Eclipse MAT (Leak Suspects, the
   dominator tree). The GC log of the run that ran out is the newest rotated `/tmp/gc.log.<n>`.
 
+  A dump holds whatever the JVM had in memory: the values of `onlineorder-secrets` (the database, Redis and Kafka
+  credentials), session ids, and the passwords of logins and the card numbers and CVVs of payment checkouts in
+  flight. Treat it like that Secret. Only operators who may read the Secret should have `pods/exec` (which
+  `kubectl cp` uses too) and `pods/ephemeralcontainers` (`kubectl debug`, below) in the namespace. Copy and analyse a
+  dump only on a restricted machine, delete every copy (the `.hprof.gz` and the unpacked `.hprof`) once the analysis
+  is done, and rotate the credentials if a copy left that machine. The same goes for a dump `jcmd` writes (below).
+
   ```sh
   kubectl -n <ns> cp <pod>:/dumps/java_pid1.hprof.gz java_pid1.hprof.gz
   kubectl -n <ns> exec <pod> -- rm /dumps/java_pid1.hprof.gz
