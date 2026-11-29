@@ -5,6 +5,7 @@ import io.github.luc1ferxx.foodbank.PostgresRowLocks.RowLockHolder;
 import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.model.MenuItemStockDto;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.model.PaymentCheckoutBody;
 import io.github.luc1ferxx.foodbank.service.PaymentService;
@@ -14,7 +15,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -24,6 +28,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +39,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+
+
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 
 /**
@@ -397,6 +407,71 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
             Assertions.assertEquals(Map.of("PAID", 7, refused("Burger"), 13), outcomes);
             Assertions.assertEquals(0, stock(burger));
             Assertions.assertEquals(7, markedLines(burger));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+
+    /**
+     * A checkout that waits on its item's row longer than lock_timeout (3 s) gets 503 SERVICE_UNAVAILABLE with a
+     * Retry-After, not a 500: the lock timeout (55P03) is a CannotAcquireLockException (JdbcConfig). Its transaction
+     * rolled back, so it leaves nothing behind and the retry with the same key pays.
+     */
+    @Test
+    void aCheckoutWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter_andItsRetryShouldPay() throws Exception {
+        Customer customer = customer("stock-lock-timeout-");
+        long burger = menuItem(restaurant(), "Burger", 5);
+        addToCart(customer.id(), burger, 1);
+        String key = "pay-" + customer.id();
+        String fullCart = cart(customer.id());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (RowLockHolder row = PostgresRowLocks.holdRowLock(
+                executor, transactionManager, jdbcTemplate, "menu_items", burger)) {
+            payAndCheckout(customer, key)
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
+                    .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"))
+                    .andExpect(jsonPath("$.status").value(503));
+            row.release();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Assertions.assertEquals(fullCart, cart(customer.id()));
+        Assertions.assertEquals(0, orders(customer.id()));
+        Assertions.assertEquals(0, idempotencyRecords(customer.id(), key));
+        Assertions.assertEquals(5, stock(burger));
+        payAndCheckout(customer, key)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"));
+        Assertions.assertEquals(4, stock(burger));
+    }
+
+
+    /**
+     * The same lock timeout in a Kafka listener, here the order-delivery listener's pickup record (delivery.picked_up)
+     * behind a held order row: a transient database failure, which the listeners retry for minutes
+     * (KafkaListenerConfig) instead of dead-lettering the event after their three quick retries.
+     */
+    @Test
+    void aLockTimeoutInAKafkaListener_shouldBeATransientFailure() throws Exception {
+        long customer = signUp("stock-lock-timeout-" + System.nanoTime() + "@example.com");
+        OrderDto paid = order(customer, "PAID", menuItem(restaurant(), "Burger", 5), 1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (RowLockHolder row = PostgresRowLocks.holdRowLock(
+                executor, transactionManager, jdbcTemplate, "orders", paid.id())) {
+            CannotAcquireLockException timedOut = Assertions.assertThrows(CannotAcquireLockException.class,
+                    () -> orderLifecycleCommands.recordPickup(paid.id(), LocalDateTime.now(), OrderActor.system()));
+            SQLException cause = Assertions.assertInstanceOf(SQLException.class, timedOut.getMostSpecificCause());
+            Assertions.assertEquals("55P03", cause.getSQLState());
+            // Wrapped as DeliveryCompletionConsumer and the listener container wrap it.
+            Assertions.assertTrue(KafkaListenerConfig.isTransientDatabaseFailure(new ListenerExecutionFailedException(
+                    "Listener method threw exception",
+                    new IllegalStateException("Unable to process delivery event for the order", timedOut)
+            )));
+            row.release();
         } finally {
             executor.shutdownNow();
         }

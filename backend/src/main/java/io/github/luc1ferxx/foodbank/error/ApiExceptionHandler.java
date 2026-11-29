@@ -10,6 +10,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
@@ -128,6 +132,32 @@ public class ApiExceptionHandler {
                 HttpStatus.SERVICE_UNAVAILABLE,
                 request
         );
+    }
+
+
+    /**
+     * A statement waited longer than lock_timeout for a lock (CannotAcquireLockException, see JdbcConfig), lost a
+     * deadlock, or ran past statement_timeout (QueryTimeoutException, also a Redis command timeout). The transaction
+     * rolled back, so the client can retry, with the same Idempotency-Key. One WARN line, since no metric tells these
+     * 503s from the pool's (Hikari counts those), with the route template, never the raw URI (log injection).
+     */
+    @ExceptionHandler({PessimisticLockingFailureException.class, QueryTimeoutException.class})
+    public ResponseEntity<ApiErrorResponse> handleDatabaseBusy(DataAccessException ex, HttpServletRequest request) {
+        Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        LOGGER.warn(
+                "Database busy, answered 503: {} {}: {}",
+                request.getMethod(),
+                route != null ? route : "?",
+                ex.toString()
+        );
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "1")
+                .body(errorResponseFactory.create(
+                        "SERVICE_UNAVAILABLE",
+                        "Service temporarily unavailable, please retry",
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        request
+                ));
     }
 
 

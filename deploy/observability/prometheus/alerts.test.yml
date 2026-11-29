@@ -47,7 +47,7 @@ tests:
               severity: critical
             exp_annotations:
               summary: More than 5% of OnlineOrder requests fail with 5xx
-              description: 9.091% of requests answered 5xx over the last 5 minutes. 503 SERVICE_UNAVAILABLE means the Hikari pool is saturated; check the Hikari pending panel.
+              description: 9.091% of requests answered 5xx over the last 5 minutes. 503 SERVICE_UNAVAILABLE means the Hikari pool is saturated (check the Hikari pending panel) or statements hit lock_timeout or statement_timeout (WARN lines "Database busy, answered 503").
 
   - name: healthy traffic raises nothing
     interval: 1m

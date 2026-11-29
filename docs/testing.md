@@ -35,8 +35,10 @@ The test suite covers:
   cart had, the check constraint, and the admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
   the last unit, a checkout refused for its second item, a checkout racing a cancel and a limit removed while a
   checkout waits, each in both serial orders (`PostgresRowLocks`), the item rows a waiting take or give-back already
-  holds (a `NOWAIT` probe), a cart add next to an uncommitted take, and a burst of concurrent checkouts selling exactly
-  what is left; the service's branches (`StockServiceTests`)
+  holds (a `NOWAIT` probe), a cart add next to an uncommitted take, a burst of concurrent checkouts selling exactly
+  what is left, and a checkout waiting longer than `lock_timeout` answered `503` with `Retry-After` (its retry with
+  the same key pays), the same lock timeout being a transient failure for the Kafka listeners; the service's branches
+  (`StockServiceTests`)
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
 - Kafka consumer deduplication and notification idempotency
