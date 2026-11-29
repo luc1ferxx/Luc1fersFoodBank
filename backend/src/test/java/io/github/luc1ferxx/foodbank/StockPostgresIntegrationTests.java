@@ -542,6 +542,38 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
     }
 
 
+    /**
+     * A login whose account lookup itself waits out lock_timeout never checked the password: it gets the same 503 and
+     * counts no failed attempt. The lock is on authorities only, which the lookup reads second, so the update that
+     * would count a failed attempt (on customers) would get through: a 401 or a counted attempt would show here.
+     */
+    @Test
+    void aLoginWhoseLookupWaitsLongerThanTheLockTimeout_shouldGet503AndCountNothing() throws Exception {
+        String member = "stock-lookup-lock-timeout-" + System.nanoTime() + "@example.com";
+        signUp(member);
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement statement = holder.createStatement()) {
+                statement.execute("LOCK TABLE authorities IN ACCESS EXCLUSIVE MODE");
+                for (String password : List.of("demo123", "wrong")) {
+                    ResultActions login = mockMvc.perform(post("/login")
+                            .param("username", member)
+                            .param("password", password));
+                    assertDatabaseBusy(login);
+                    Assertions.assertNull(login.andReturn().getRequest().getSession(false),
+                            "a login answered 503 must not create a session (password " + password + ")");
+                }
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT failed_login_attempts FROM customers WHERE email = ?", Integer.class, member));
+        login(member, "demo123");
+    }
+
+
     // ---- helpers ----
 
 
