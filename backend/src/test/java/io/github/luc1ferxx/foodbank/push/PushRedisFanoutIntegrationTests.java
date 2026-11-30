@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -29,17 +30,21 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 
 
 /**
  * The redis fan-out against a real Redis: two instances, each with its own streams, publisher and subscription on its
  * own connection factory. A signal published on one reaches the other's stream of the recipient (and its own), the
- * subscription comes back after Redis drops its connection, and a publish to an unreachable Redis fails open. Each
- * instance's probe proves its own subscription ({@code onlineorder.push.subscribed}): 1 once the probe came back,
- * 0 while Redis hangs, 1 again afterwards, and another instance's probe changes nothing.
+ * subscription comes back after Redis drops its connection, a publish to an unreachable Redis fails open, and a
+ * signal dropped at a full delivery queue is counted like a failed publish. Each instance's probe proves its own
+ * subscription ({@code onlineorder.push.subscribed}): 1 once the probe came back, 0 while Redis hangs, 1 again
+ * afterwards, and another instance's probe changes nothing.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class PushRedisFanoutIntegrationTests {
@@ -297,6 +302,50 @@ class PushRedisFanoutIntegrationTests {
     }
 
 
+    @Test
+    void delivering_whenTheDeliveryQueueIsFull_shouldCountTheDroppedSignalsAsPublishFailures() {
+        Instance instance = newInstance();
+        awaitSubscribed(instance);
+        CountDownLatch released = new CountDownLatch(1);
+        // Holds the push-delivery thread at its first write, so the messages behind it stay in its queue.
+        PushStream.Channel stuck = new PushStream.Channel() {
+            @Override
+            public void send(String frame) {
+                try {
+                    released.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+
+            @Override
+            public void complete() {
+            }
+        };
+        Assertions.assertEquals(PushStreamRegistry.Registration.REGISTERED, instance.registry().register(
+                new PushStream(2L, Set.of(PushRecipient.restaurant(2L)), PushStream.AccessCheck.ALWAYS, stuck)));
+        byte[] channel = CHANNEL.getBytes(StandardCharsets.UTF_8);
+        byte[] signal = "{\"recipient\":\"restaurant:2\",\"topic\":\"merchant.orders\"}"
+                .getBytes(StandardCharsets.UTF_8);
+        try {
+            // Straight on the channel, past the publisher's queue: the first signal holds the thread and
+            // QUEUE_CAPACITY more fill its queue, so at least one is dropped there.
+            new StringRedisTemplate(raw).executePipelined((RedisCallback<Object>) connection -> {
+                for (int i = 0; i < PushWorker.QUEUE_CAPACITY + 2; i++) {
+                    connection.publish(channel, signal);
+                }
+                return null;
+            });
+
+            Awaitility.await("a signal dropped at the full delivery queue is counted").atMost(WAIT)
+                    .until(() -> instance.publishFailures() >= 1.0);
+        } finally {
+            released.countDown();
+        }
+    }
+
+
     private Instance newInstance() {
         return newInstance(null);
     }
@@ -409,6 +458,11 @@ class PushRedisFanoutIntegrationTests {
 
         double subscribed() {
             return meters.get(PushMetrics.SUBSCRIBED).gauge().value();
+        }
+
+
+        double publishFailures() {
+            return meters.get(PushMetrics.PUBLISH_FAILURES).counter().count();
         }
 
 

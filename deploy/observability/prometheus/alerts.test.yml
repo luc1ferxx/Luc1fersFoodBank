@@ -720,8 +720,8 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: Push signals are lost before Redis
-              description: '15 push signal(s) could not be published in the last 5 minutes, and publishes have kept failing for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. The WARN log "Could not publish a push signal on Redis channel ..." (one per streak) has the cause; check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1 (docs/operations.md section 13).'
+              summary: Push signals are lost before they reach the streams
+              description: '15 push signal(s) could not be handed on in the last 5 minutes, and signals have kept being lost for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. A failed publish logs the WARN "Could not publish a push signal on Redis channel ..." (one per streak) with its cause: check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1. Without that WARN, the push-publisher or push-delivery queue of an instance is full behind its stuck thread, which a thread dump shows (docs/operations.md section 13).'
       - eval_time: 45m
         alertname: OnlineOrderPushPublishFailures
         exp_alerts: []

@@ -107,9 +107,11 @@ public class PushSubscription implements SmartLifecycle, DisposableBean, Message
         listenerContainer.setConnectionFactory(connectionFactory);
         listenerContainer.addMessageListener(this, new ChannelTopic(channel));
         listenerContainer.addMessageListener(this, new ChannelTopic(probeChannel));
-        // A full delivery queue drops the message (at most once, best effort) instead of failing the listener.
+        // A full delivery queue drops the message (at most once, best effort) instead of failing the listener, and
+        // counts it as a publish failure like the fan-outs' full queues.
         listenerContainer.setTaskExecutor(task -> {
             if (!deliveryWorker.submit(task)) {
+                metrics.publishFailed();
                 LOGGER.debug("Push signal dropped: the delivery queue is full");
             }
         });
