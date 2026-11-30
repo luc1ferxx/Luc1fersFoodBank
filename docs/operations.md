@@ -91,15 +91,21 @@ logs one WARN line from `ApiExceptionHandler` ("Database busy, answered 503: POS
 org.springframework.dao.CannotAcquireLockException: ...", with the matched route template), which tells it from the
 503 of a saturated pool (`OnlineOrderHikariConnectionTimeouts`). A login's account lookup and its update of the
 account (`last_login_at`, or the failed attempts) run in the security filter chain (`AppConfig`), which
-`ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."). A right password records
-its login inside the authentication, before Spring Security saves the signed-in session, so a busy database fails
-that login as a whole: right and wrong passwords then get the same `503`, no session and no failed attempt, and the
-answer says nothing about the password (pods of the previous release still tell them apart, section 15). Every failed
-login whose lookup answered makes the update, a locked or disabled account's too, so those get the same `503` instead
-of standing out with a `401` at once; while a lock runs, the update changes neither its count nor its end. A lookup
-that times out also logs Spring Security's own ERROR line with its stack trace ("An internal error occurred while
-trying to authenticate the user."); keep that logger as it is, since it reports real faults too. A Kafka listener
-whose transaction fails that way retries the record as a transient failure for up to
+`ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."), and so it does when the
+lookup or the update gets no pooled connection within `connection-timeout` (2 s): the same `503` with `Retry-After`,
+and a WARN line that names the pool's exception (`CannotGetJdbcConnectionException` from the lookup,
+`CannotCreateTransactionException` from the update; with read replicas on, as in staging and prod,
+`TransientDataAccessResourceException` from both, followed by the statement and Hikari's "Connection is not
+available" message, because the lazy proxy of section 11 defers the physical connection to the first statement), where
+the API's 503 of a saturated pool has neither. A right
+password records its login inside the authentication, before Spring Security saves the signed-in session, so a busy
+database fails that login as a whole: right and wrong passwords then get the same `503`, no session and no failed
+attempt, and the answer says nothing about the password (pods of the previous release still tell them apart, section
+15). Every failed login whose lookup answered makes the update, a locked or disabled account's too, so those get the
+same `503` instead of standing out with a `401` at once; while a lock runs, the update changes neither its count nor
+its end. A lookup that times out or gets no connection also logs Spring Security's own ERROR line with its stack trace
+("An internal error occurred while trying to authenticate the user."); keep that logger as it is, since it reports
+real faults too. A Kafka listener whose transaction fails that way retries the record as a transient failure for up to
 `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port
@@ -476,7 +482,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `JAVA_OPTS` | see the image | image |
 | `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 8) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
-| `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 5s, true | - |
+| `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
 | `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12 | - |
 | `PUSH_FANOUT`, `PUSH_CHANNEL`, `PUSH_STREAM_TIMEOUT`, `PUSH_KEEPALIVE_INTERVAL`, `PUSH_PROBE_INTERVAL`, `PUSH_MAX_STREAMS_PER_USER`, `PUSH_MAX_STREAMS` | `redis`, `onlineorder:push:v1`, 30m, 25s, 30s, 5, 2000 (section 13) | - |
 
@@ -943,8 +949,13 @@ takes them: for a new `order_status_history` partition first `orders` (SHARE ROW
 then the parent table alone and its default partition (ACCESS EXCLUSIVE). Reads and writes of the table wait for a
 moment; when rows move out of the default partition they wait until the move commits, then go to the new partition,
 so a row written meanwhile is neither lost nor left in the default partition, and the job cannot deadlock with a
-status change that holds its order. `PARTITIONS_LOCK_TIMEOUT` (5s) makes the step give up instead of queueing every
-insert behind a long-running query, and the next run retries.
+status change that holds its order. `PARTITIONS_LOCK_TIMEOUT` (1s) bounds each of these waits, so a step gives up
+instead of queueing every insert behind a long-running query, and the next run retries. Keep it below the pool's
+`lock_timeout` (3 s, `DATABASE_LOCK_TIMEOUT_MS`): while the job waits for a lock, later requests that conflict with it
+queue behind the job's (for ACCESS EXCLUSIVE reads and writes of the table, for `orders` writes), so with a setting at
+or above the pool's they can fail first, with `55P03` (a `503` for a request, section 1). The waits add up for a new
+`order_status_history` partition, which holds each lock it got while it waits for the next: a write of `orders` can
+wait through all three, up to about three times the setting.
 `MaintenanceCleanupService` skips the partitioned tables. Turning `PARTITIONS_MAINTENANCE_ENABLED` off also stops
 retention for them.
 
@@ -970,7 +981,7 @@ Alerts and what to do:
 
   ```sql
   BEGIN;
-  SET LOCAL lock_timeout = '5s';
+  SET LOCAL lock_timeout = '1s';                          -- below the pool's 3 s, like PARTITIONS_LOCK_TIMEOUT
   LOCK TABLE orders IN SHARE ROW EXCLUSIVE MODE;          -- order_status_history only
   LOCK TABLE ONLY audit_log IN ACCESS EXCLUSIVE MODE;
   LOCK TABLE audit_log_default IN ACCESS EXCLUSIVE MODE;
@@ -1700,7 +1711,8 @@ polling, never to wrong data.
 
 | Thread | Does |
 | --- | --- |
-| `push-keepalive` | Every `PUSH_KEEPALIVE_INTERVAL` (25s): `:keepalive` to every stream (finds the clients that went away), then the active flag of every merchant and rider stream, read from the primary; a deactivated login gets `event: forbidden` and its stream ends |
+| `push-keepalive` | Every `PUSH_KEEPALIVE_INTERVAL` (25s): `:keepalive` to every stream (finds the clients that went away). It reads nothing from the database, so a slow or unreachable database never delays a keepalive |
+| `push-access-check` | One `PUSH_KEEPALIVE_INTERVAL` after its previous round ended: the active flag of every merchant and rider stream, read from the primary; a deactivated login gets `event: forbidden` and its stream ends, and a check that fails keeps the stream |
 | `push-publisher` | The Redis `PUBLISH` of each committed signal (`PUSH_FANOUT=redis`), so a writer never waits for Redis |
 | `push-delivery` | Writes each signal the subscription received to this pod's streams of its recipient |
 | `push-subscriber` | Starts the subscription in the background and retries it (1s, doubling to 30s) while Redis is unreachable at startup; afterwards Lettuce reconnects and subscribes again by itself. Once the subscription started, every `PUSH_PROBE_INTERVAL` (30s) it publishes a probe on the `:probe` channel and checks that the previous one came back, which feeds `onlineorder_push_subscribed` |

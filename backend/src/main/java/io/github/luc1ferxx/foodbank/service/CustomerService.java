@@ -3,6 +3,7 @@ package io.github.luc1ferxx.foodbank.service;
 
 import io.github.luc1ferxx.foodbank.entity.CartEntity;
 import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
+import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.money.Money;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.dao.DataIntegrityViolationException;
 
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 
 
@@ -27,6 +29,9 @@ public class CustomerService {
 
     private static final int LOGIN_LOCK_THRESHOLD = 5;
     private static final long LOGIN_LOCK_MINUTES = 15;
+
+    // BCrypt's limit: Spring Security 7's BCryptPasswordEncoder throws IllegalArgumentException for a longer password.
+    private static final int MAX_PASSWORD_BYTES = 72;
 
 
     private final CartRepository cartRepository;
@@ -52,7 +57,7 @@ public class CustomerService {
         email = email.toLowerCase();
         UserDetails user = User.builder()
                 .username(email)
-                .password(passwordEncoder.encode(password))
+                .password(encodePassword(password))
                 .roles("USER")
                 .build();
         try {
@@ -79,6 +84,7 @@ public class CustomerService {
      *
      * @param role the role without its prefix, for example MERCHANT
      * @throws ConflictException EMAIL_ALREADY_REGISTERED when any login uses this email, in any letter case
+     * @throws BadRequestException when the password is over 72 bytes in UTF-8, as for a signup
      */
     @Transactional
     public CustomerEntity createStaffLogin(String email, String password, String firstName, String lastName, String role) {
@@ -88,7 +94,7 @@ public class CustomerService {
         }
         UserDetails user = User.builder()
                 .username(normalizedEmail)
-                .password(passwordEncoder.encode(password))
+                .password(encodePassword(password))
                 .roles(role)
                 .build();
         try {
@@ -134,5 +140,18 @@ public class CustomerService {
             return;
         }
         customerRepository.recordSuccessfulLogin(email.trim().toLowerCase(), LocalDateTime.now());
+    }
+
+
+    /**
+     * Counts the UTF-8 bytes BCrypt reads, not characters: a common CJK character is three of them.
+     *
+     * @throws BadRequestException when the password is longer than BCrypt takes
+     */
+    private String encodePassword(String password) {
+        if (password.getBytes(StandardCharsets.UTF_8).length > MAX_PASSWORD_BYTES) {
+            throw new BadRequestException("Password must be at most " + MAX_PASSWORD_BYTES + " bytes");
+        }
+        return passwordEncoder.encode(password);
     }
 }

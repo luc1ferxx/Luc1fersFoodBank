@@ -3,9 +3,11 @@ package io.github.luc1ferxx.foodbank;
 
 import io.github.luc1ferxx.foodbank.datasource.ReadYourWritesTracker;
 import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
+import io.github.luc1ferxx.foodbank.error.ApiExceptionHandler;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -15,8 +17,6 @@ import org.springframework.boot.security.autoconfigure.web.servlet.PathRequest;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.dao.PessimisticLockingFailureException;
-import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -110,8 +110,11 @@ public class AppConfig {
             Authentication result = passwordCheck.authenticate(authentication);
             try {
                 customerService.recordSuccessfulLogin(result.getName());
-            } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
-                throw new AuthenticationServiceException("The login could not be recorded", busy);
+            } catch (RuntimeException ex) {
+                if (!databaseBusy(ex)) {
+                    throw ex;
+                }
+                throw new AuthenticationServiceException("The login could not be recorded", ex);
             }
             return result;
         };
@@ -142,6 +145,8 @@ public class AppConfig {
                 )
                 .authorizeHttpRequests(auth ->
                         auth
+                                // Spring Boot's error page for an error the request already got (a 415, 406, 500), not a 401.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .requestMatchers(PathRequest.toStaticResources().atCommonLocations()).permitAll()
                                 .requestMatchers(EndpointRequest.to("health", "info")).permitAll()
                                 // Separate management port (in-cluster only): Prometheus scrapes and probes.
@@ -208,11 +213,9 @@ public class AppConfig {
                             res.setStatus(HttpStatus.OK.value());
                         })
                         .failureHandler((req, res, ex) -> {
-                            // The account lookup or the login's own update (recordingLogin) waited out the database:
+                            // The account lookup or the login's own update (recordingLogin) found the database busy:
                             // the attempt has no outcome to count.
-                            if (ex instanceof AuthenticationServiceException
-                                    && (ex.getCause() instanceof PessimisticLockingFailureException
-                                    || ex.getCause() instanceof QueryTimeoutException)) {
+                            if (databaseBusy(ex.getCause())) {
                                 writeDatabaseBusy(apiErrorResponseWriter, req, res, ex.getCause());
                                 return;
                             }
@@ -220,8 +223,11 @@ public class AppConfig {
                             // lock as it is), so a busy database answers them the same 503 as any other account.
                             try {
                                 customerService.recordFailedLoginAttempt(req.getParameter("username"));
-                            } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
-                                writeDatabaseBusy(apiErrorResponseWriter, req, res, busy);
+                            } catch (RuntimeException updateFailed) {
+                                if (!databaseBusy(updateFailed)) {
+                                    throw updateFailed;
+                                }
+                                writeDatabaseBusy(apiErrorResponseWriter, req, res, updateFailed);
                                 return;
                             }
                             apiErrorResponseWriter.write(
@@ -242,8 +248,28 @@ public class AppConfig {
 
 
     /**
-     * The login's account lookup or update hit lock_timeout, a deadlock or statement_timeout: the 503 and the WARN line
-     * of ApiExceptionHandler, which does not reach the form login's handlers in the security filter chain.
+     * The database was too busy for the login, anywhere in the cause chain: one of the types ApiExceptionHandler
+     * answers with 503 (no connection from the pool, lock_timeout, a deadlock, statement_timeout). A failed account
+     * lookup arrives wrapped in Spring Security's InternalAuthenticationServiceException, a pool timeout in
+     * CannotGetJdbcConnectionException or CannotCreateTransactionException, or with read replicas in
+     * TransientDataAccessResourceException over Hikari's SQLTransientConnectionException.
+     */
+    private static boolean databaseBusy(Throwable ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            for (Class<? extends Exception> busy : ApiExceptionHandler.DATABASE_BUSY) {
+                if (busy.isInstance(cause)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+
+    /**
+     * The login's account lookup or update got no connection from the pool, hit lock_timeout, a deadlock or
+     * statement_timeout: the 503, Retry-After and WARN line that ApiExceptionHandler gives the last three (its 503 for
+     * the pool has neither), since it does not reach the form login's handlers in the security filter chain.
      */
     private static void writeDatabaseBusy(
             ApiErrorResponseWriter apiErrorResponseWriter,

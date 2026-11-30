@@ -15,8 +15,9 @@ import java.time.Duration;
  *                          instance, {@link Fanout#LOCAL} only to this instance's streams
  * @param channel           the Redis pub/sub channel of the redis fan-out; the suffix versions the message format
  * @param streamTimeout     a stream is completed after this long; the browser opens a new one by itself
- * @param keepaliveInterval time between keepalive comments, each followed by the re-check of a merchant's or rider's
- *                          active flag; keep it well below the proxies' read timeout
+ * @param keepaliveInterval time between keepalive comments, and from one re-check of the merchants' and riders'
+ *                          active flags to the next (on a thread of its own); keep it well below the proxies' read
+ *                          timeout
  * @param probeInterval     time between the probes each instance of the redis fan-out sends itself on the ":probe"
  *                          sibling of the channel; a probe that has not come back by the next one reads as a lost
  *                          subscription ({@code onlineorder.push.subscribed} 0)

@@ -29,9 +29,9 @@ import {
   type StreamAnswer,
   customerRecipient,
   publishSignal,
+  recheckAccess,
   restaurantRecipient,
   riderRecipient,
-  sendKeepalive,
   serveEventStreams,
 } from "./fakeEventSource";
 import { type FakeContext, merchantRoutes, riderRoutes } from "./fakeFulfilment";
@@ -577,8 +577,8 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
     receiveMerchantOrder,
     /** Dispatch assigned a delivery to the signed-in rider. */
     assignDelivery,
-    /** A keepalive: open streams of a login deactivated meanwhile get `forbidden`. */
-    keepalive: sendKeepalive,
+    /** The server's re-check: open streams of a login deactivated meanwhile get `forbidden`. */
+    recheckAccess,
   };
 }
 

@@ -278,6 +278,12 @@ abstract class AbstractAfterSalesAdminIntegrationTests {
         arbitrate(admin, caseId, "partial-cents", arbitration("PARTIAL", "1.005", "x"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Amount must have at most 2 decimal places"));
+        // toPlainString would build this amount's billion digits and copy them: more than the test JVM's 1 GB heap.
+        arbitrate(admin, caseId, "partial-exponent", "{\"decision\":\"PARTIAL\",\"amount\":1e999999999,\"note\":\"x\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message")
+                        .value("The amount must be more than 0 and less than the requested amount"));
         for (String amount : List.of("0", "-1.00", order.total().amount().toPlainString())) {
             arbitrate(admin, caseId, "partial-" + amount, arbitration("PARTIAL", amount, "x"))
                     .andExpect(status().isBadRequest())

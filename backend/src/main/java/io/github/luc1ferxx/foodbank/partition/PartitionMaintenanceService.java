@@ -42,10 +42,11 @@ import java.util.function.Supplier;
  * {@code pg_try_advisory_xact_lock(namespace, hashtext(table))}: an instance that does not get it skips the table
  * until the next run, and every step re-reads the catalog under the lock, so steps are idempotent. A DDL step takes
  * the table locks it needs before any DDL, in the order application transactions take them (see lockForDdl): ACCESS
- * EXCLUSIVE on the parent table and its default partition for a moment (for a move, while the rows move); a
+ * EXCLUSIVE on the parent table and its default partition for a moment (for a move, while the rows move). A
  * {@code lock_timeout} (app.partitions.lock-timeout) makes the step give up instead of queueing every insert behind a
- * long-running query, and the next run retries. On H2 nothing is partitioned and the job does nothing;
- * MaintenanceCleanupService deletes rows there.
+ * long-running query, and the next run retries. A waiting lock request queues later conflicting ones behind it, so
+ * the setting must stay below the pool's lock_timeout: otherwise a write queued behind the step can fail before the
+ * step gives up. On H2 nothing is partitioned and the job does nothing; MaintenanceCleanupService deletes rows there.
  *
  * <p>Meters: {@code onlineorder.partitions.created}, {@code onlineorder.partitions.dropped} and
  * {@code onlineorder.partitions.maintenance.failures}, tagged with the table; the partition gauges are in
@@ -83,7 +84,8 @@ public class PartitionMaintenanceService {
             @Value("${app.partitions.maintenance-enabled:true}") boolean maintenanceEnabled,
             @Value("${app.cleanup.enabled:true}") boolean cleanupEnabled,
             @Value("${app.partitions.months-ahead:3}") int monthsAhead,
-            @Value("${app.partitions.lock-timeout:5s}") Duration lockTimeout,
+            // Must stay below the pool's lock_timeout (3 s by default): writes queued behind the job give up then.
+            @Value("${app.partitions.lock-timeout:1s}") Duration lockTimeout,
             @Value("${app.cleanup.processed-event-retention:14d}") Duration processedEventRetention,
             @Value("${app.cleanup.audit-log-retention:0d}") Duration auditLogRetention,
             @Value("${app.cleanup.order-status-history-retention:0d}") Duration orderStatusHistoryRetention,

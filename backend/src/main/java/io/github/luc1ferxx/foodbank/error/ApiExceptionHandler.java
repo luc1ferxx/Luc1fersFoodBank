@@ -35,6 +35,7 @@ import org.springframework.http.converter.HttpMessageNotWritableException;
 
 
 import java.sql.SQLTransientConnectionException;
+import java.util.List;
 
 
 @RestControllerAdvice
@@ -175,6 +176,20 @@ public class ApiExceptionHandler {
     ) {
         return build("METHOD_NOT_ALLOWED", safeMessage(ex, "Method not allowed"), HttpStatus.METHOD_NOT_ALLOWED, request);
     }
+
+
+    /**
+     * The types handleDatabaseUnavailable and handleDatabaseBusy answer with 503: keep it the union of their
+     * {@code @ExceptionHandler} lists. AppConfig's login handlers run in the security filter chain, which this advice
+     * does not reach, and look for these types in an exception's cause chain.
+     */
+    public static final List<Class<? extends Exception>> DATABASE_BUSY = List.of(
+            CannotGetJdbcConnectionException.class,
+            CannotCreateTransactionException.class,
+            SQLTransientConnectionException.class,
+            PessimisticLockingFailureException.class,
+            QueryTimeoutException.class
+    );
 
 
     /**

@@ -223,10 +223,11 @@ class OutboxAggregateOrderingPostgresTests {
         poisoned.add("ORDER:" + blockedOrder + ":1");
         AtomicInteger acks = new AtomicInteger();
         List<String> sent = Collections.synchronizedList(new ArrayList<>());
+        // No random timeouts: each one ends a run, and the retry below gives the aggregate a fixed 4 runs.
         OutboxEventPublisher publisher = publisher(kafka(acks, event -> {
             sent.add(aggregateKey(event) + ":" + sequence(event));
             return false;
-        }, event -> poisoned.contains(aggregateKey(event) + ":" + sequence(event))));
+        }, event -> poisoned.contains(aggregateKey(event) + ":" + sequence(event)), false));
 
         for (int run = 0; run < MAX_ATTEMPTS + 2; run++) {
             publisher.publishPendingEvents();

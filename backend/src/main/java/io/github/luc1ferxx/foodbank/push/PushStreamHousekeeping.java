@@ -15,14 +15,17 @@ import java.util.function.LongSupplier;
 
 
 /**
- * Keeps the open streams alive on one thread of its own ("push-keepalive"), not on the shared Spring scheduler: a
- * TaskScheduler bean of its own would make Spring Boot back off its scheduler for every {@code @Scheduled} job.
+ * Keeps the open streams alive on one thread of its own ("push-keepalive") and re-checks the staff streams on another
+ * ("push-access-check"), not on the shared Spring scheduler: a TaskScheduler bean of its own would make Spring Boot
+ * back off its scheduler for every {@code @Scheduled} job.
  *
  * <p>Every {@code app.push.keepalive-interval} (25s) a tick writes the {@code :keepalive} comment to every stream,
- * which also finds the streams whose client went away, then re-checks the active flag of every merchant's and rider's
- * stream: a login that was deactivated gets {@code event: forbidden} and its stream is completed. The keepalives go
- * first, so a slow database delays only the checks. A check that fails (the database is unreachable) keeps the
- * stream; every merchant and rider request checks the flag again anyway.
+ * which also finds the streams whose client went away. One interval after the previous re-check finished, the active
+ * flag of every merchant's and rider's stream is read again: a login that was deactivated gets
+ * {@code event: forbidden} and its stream is completed. The re-checks read the database, so they run on their own
+ * thread: a slow or unreachable database delays only them, never a keepalive, whose gap must stay below the proxies'
+ * read timeouts (120s on the ingress). A check that fails (the database is unreachable) keeps the stream; every
+ * merchant and rider request checks the flag again anyway.
  *
  * <p>A stream that is still registered one interval after its own timeout (its connection's callbacks never came, say
  * because the request never went async) is completed and dropped, so no stream outlives
@@ -35,6 +38,8 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
 
     static final String THREAD_NAME = "push-keepalive";
 
+    static final String ACCESS_CHECK_THREAD_NAME = "push-access-check";
+
     private static final Logger LOGGER = LoggerFactory.getLogger(PushStreamHousekeeping.class);
 
     private final PushStreamRegistry registry;
@@ -42,10 +47,11 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
     private final long maxAgeNanos;
     private final LongSupplier nanoTime;
     private ScheduledExecutorService executor;
+    private ScheduledExecutorService accessChecks;
 
 
     /**
-     * @param interval      time between ticks
+     * @param interval      time between ticks, and from the end of one re-check of the staff streams to the next
      * @param streamTimeout the streams' own timeout; a stream registered one interval longer than that is dropped
      */
     public PushStreamHousekeeping(PushStreamRegistry registry, Duration interval, Duration streamTimeout) {
@@ -72,18 +78,25 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
             return;
         }
         registry.open();
-        executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, THREAD_NAME);
+        executor = daemonExecutor(THREAD_NAME);
+        accessChecks = daemonExecutor(ACCESS_CHECK_THREAD_NAME);
+        long intervalMillis = Math.max(1L, interval.toMillis());
+        executor.scheduleWithFixedDelay(this::tick, intervalMillis, intervalMillis, TimeUnit.MILLISECONDS);
+        accessChecks.scheduleWithFixedDelay(this::checkAccess, intervalMillis, intervalMillis, TimeUnit.MILLISECONDS);
+    }
+
+
+    private static ScheduledExecutorService daemonExecutor(String name) {
+        return Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, name);
             thread.setDaemon(true);
             return thread;
         });
-        long intervalMillis = Math.max(1L, interval.toMillis());
-        executor.scheduleWithFixedDelay(this::tick, intervalMillis, intervalMillis, TimeUnit.MILLISECONDS);
     }
 
 
     /**
-     * One run. Never throws: an exception would cancel every later run of a ScheduledExecutorService task.
+     * One keepalive run. Never throws: an exception would cancel every later run of a ScheduledExecutorService task.
      */
     void tick() {
         try {
@@ -97,7 +110,18 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
                     stream.send(SseFrames.KEEPALIVE);
                 }
             }
-            for (PushStream stream : streams) {
+        } catch (RuntimeException ex) {
+            LOGGER.warn("Push stream keepalive failed", ex);
+        }
+    }
+
+
+    /**
+     * One re-check of the merchant and rider streams. Never throws, like {@link #tick}.
+     */
+    void checkAccess() {
+        try {
+            for (PushStream stream : registry.streams()) {
                 boolean staff = stream.accessCheck() != PushStream.AccessCheck.ALWAYS;
                 if (staff && !stream.isClosed() && !stillAllowed(stream)) {
                     LOGGER.info("Push stream of user {} closed: the merchant account or rider was deactivated",
@@ -106,7 +130,7 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
                 }
             }
         } catch (RuntimeException ex) {
-            LOGGER.warn("Push stream keepalive failed", ex);
+            LOGGER.warn("Push stream access check failed", ex);
         }
     }
 
@@ -129,7 +153,9 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
             return;
         }
         executor.shutdownNow();
+        accessChecks.shutdownNow();
         executor = null;
+        accessChecks = null;
     }
 
 

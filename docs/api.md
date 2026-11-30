@@ -4,7 +4,7 @@
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/signup` | Create a customer account |
+| `POST` | `/signup` | Create a customer account, body `email`, `password`, `first_name`, `last_name`; a password over 72 bytes in UTF-8 (the most BCrypt takes; a character outside ASCII takes 2 to 4) is `400 BAD_REQUEST` "Password must be at most 72 bytes" |
 | `POST` | `/login` | Start a server-side session |
 | `POST` | `/logout` | End the session |
 | `GET` | `/me` | Read current session user: `roles`, plus the bound `merchant` / `rider` (or `null`) for staff logins |
@@ -72,6 +72,14 @@ API errors use a consistent JSON shape and include the OpenTelemetry trace id, w
   "timestamp": "2026-05-07T05:00:00Z"
 }
 ```
+
+The errors Spring MVC answers through Spring Boot's error page get Spring Boot's answer instead, for a signed-in and an
+anonymous caller alike: an unsupported `Content-Type` (`415`), an exception no handler covers (`500`), and an `Accept`
+header the API has no converter for (`406`). Its body follows the `Accept` header. A client that prefers `text/html`,
+as a browser loading the URL as a page does, gets Spring Boot's Whitelabel HTML page, which shows the status, its
+reason and the time but no message or stack trace. Otherwise a header that allows JSON (`*/*` does) gets a JSON body
+with `timestamp`, `status`, `error` and `path` and no `code`, `message`, `trace_id` or stack trace, and one that allows
+no type the API writes, such as `application/xml` or `text/plain`, gets no body.
 
 A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
 that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,

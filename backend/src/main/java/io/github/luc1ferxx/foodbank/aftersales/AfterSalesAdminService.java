@@ -351,8 +351,8 @@ public class AfterSalesAdminService {
 
 
     /**
-     * The checked shape of an arbitration (400 BAD_REQUEST): its decision, the amount only a PARTIAL decision takes,
-     * and its note, trimmed.
+     * The checked shape of an arbitration (400 BAD_REQUEST): its decision, the amount only a PARTIAL decision takes
+     * (at most what a money column holds, with at most two decimal places), and its note, trimmed.
      */
     private record Arbitration(String decision, AfterSalesTrigger trigger, BigDecimal amount, String note) {
 
@@ -373,7 +373,18 @@ public class AfterSalesAdminService {
             if (body.note() == null || body.note().isBlank()) {
                 throw new BadRequestException("An arbitration needs a note");
             }
-            return new Arbitration(decision, trigger, body.amount(), body.note().trim());
+            BigDecimal amount = body.amount();
+            if (amount != null) {
+                // Before the request hash prints it (1e999999999 has a billion digits) and Money scales it. The range
+                // goes first: stripping the zeros of 1000e2147483647 overflows the scale.
+                if (amount.abs().compareTo(Money.MAX_AMOUNT) > 0) {
+                    throw new BadRequestException("The amount must be more than 0 and less than the requested amount");
+                }
+                if (amount.stripTrailingZeros().scale() > Money.SCALE) {
+                    throw new BadRequestException("Amount must have at most " + Money.SCALE + " decimal places");
+                }
+            }
+            return new Arbitration(decision, trigger, amount, body.note().trim());
         }
 
 
@@ -389,8 +400,8 @@ public class AfterSalesAdminService {
          * The amount in the case's currency, or null without one. The single writer checks that it is more than zero
          * and less than the requested amount once the case may be arbitrated.
          *
-         * @throws BadRequestException for more decimal places than the currency has (section 19.5), or for an amount
-         *                             beyond what a money column holds, which no request reaches
+         * @throws BadRequestException for more decimal places than the currency has (section 19.5); {@link #of} has
+         *                             refused an amount beyond what a money column holds
          */
         Money amountIn(AfterSalesCaseEntity current) {
             if (amount == null) {
@@ -400,12 +411,7 @@ public class AfterSalesAdminService {
             if (amount.stripTrailingZeros().scale() > digits) {
                 throw new BadRequestException("Amount must have at most " + digits + " decimal places");
             }
-            try {
-                return Money.of(amount, current.currency());
-            } catch (ArithmeticException ex) {
-                throw new BadRequestException("The amount must be more than 0 and less than the requested "
-                        + Money.of(current.requestedAmount(), current.currency()));
-            }
+            return Money.of(amount, current.currency());
         }
     }
 }

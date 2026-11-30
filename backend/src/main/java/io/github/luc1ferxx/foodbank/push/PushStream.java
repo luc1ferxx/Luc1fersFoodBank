@@ -32,8 +32,8 @@ public final class PushStream {
     /**
      * @param userId      the customer id of the login, which the per-user limit counts
      * @param recipients  the recipients whose signals this stream receives
-     * @param accessCheck re-checked on every keepalive; {@link AccessCheck#ALWAYS} for a stream without staff
-     *                    recipients
+     * @param accessCheck re-checked one keepalive interval after the previous re-check ended, on a thread of its own;
+     *                    {@link AccessCheck#ALWAYS} for a stream without staff recipients
      * @param channel     the connection
      */
     public PushStream(long userId, Set<PushRecipient> recipients, AccessCheck accessCheck, Channel channel) {

@@ -91,7 +91,8 @@ class StaffAuditIntegrationTests {
         long merchantId = merchant.get("merchant_id").asLong();
         long customerId = merchant.get("customer_id").asLong();
 
-        // Refused requests roll back and write nothing: the email is taken, the restaurant does not exist.
+        // Refused requests roll back and write nothing: the email is taken, the restaurant does not exist, the password
+        // is longer than the 72 bytes BCrypt takes.
         mockMvc.perform(post("/admin/merchants")
                         .session(admin)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -104,6 +105,17 @@ class StaffAuditIntegrationTests {
                         .content(createBody("audit-nowhere-" + System.nanoTime() + "@example.com",
                                 "\"restaurant_id\": 987654321")))
                 .andExpect(status().isNotFound());
+        String longPasswordEmail = "audit-long-password-" + System.nanoTime() + "@example.com";
+        mockMvc.perform(post("/admin/merchants")
+                        .session(admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody(longPasswordEmail, "\"restaurant_id\": 1")
+                                .replace(STAFF_PASSWORD, "p".repeat(73))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Password must be at most 72 bytes"));
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, longPasswordEmail));
 
         // Deactivating twice is one change; reactivating is another.
         for (boolean active : List.of(false, false, true)) {

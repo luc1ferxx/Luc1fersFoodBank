@@ -51,8 +51,11 @@ The test suite covers:
   `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`, a right and a wrong
   password alike, neither creating, replacing nor dropping a session, a locked or a disabled account's login with
   either password answered the same `503` without creating one, and a login whose account lookup times out answered
-  the same without counting a failed attempt (`StockPostgresIntegrationTests`), the login lookups using the
-  `LOWER(email)` indexes on PostgreSQL
+  the same without counting a failed attempt (`StockPostgresIntegrationTests`), the same `503` for a login whose
+  lookup or own update gets no pooled connection within `connection-timeout`, also as the read-replica routing reports
+  it (`TransientDataAccessResourceException` over Hikari's exception), with either password and without a session or
+  a counted attempt, while an update that fails for another reason still escapes (`LoginPoolTimeoutTests`,
+  on H2), the login lookups using the `LOWER(email)` indexes on PostgreSQL
   (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
@@ -83,7 +86,8 @@ The test suite covers:
   (`AuditLogIntegrationTests`, `StaffAuditIntegrationTests`), and `DELETE /cart` (`CartClearIntegrationTests`)
 - the data tier: upgrading a populated V8 database to monthly partitions and numbered orders on PostgreSQL and H2
   (`ScaleMigration*Tests`), partition creation, row moves out of the default partition (also with a writer racing the
-  move), the lock order against a status change, retention drops, the maintenance lock and metrics
+  move), the lock order against a status change, a write queued behind the job's waiting lock request committing
+  once the job gives up, retention drops, the maintenance lock and metrics
   (`PartitionMaintenancePostgresIntegrationTests`), deduplication across partitions under concurrency, including two
   marks of one key racing into different months (`ProcessedEventDedupAcrossPartitionsPostgresTests`), the Snowflake generator's uniqueness, monotonicity,
   clock steps and worker-id bounds (`SnowflakeIdGeneratorTests`), leased worker ids with takeovers and clock skew

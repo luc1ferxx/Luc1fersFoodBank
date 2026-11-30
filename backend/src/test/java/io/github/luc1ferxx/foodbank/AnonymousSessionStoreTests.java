@@ -25,6 +25,8 @@ import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 
 import java.util.List;
@@ -60,6 +62,9 @@ class AnonymousSessionStoreTests {
     @Autowired
     private RestTestClient restTestClient;
 
+    @Autowired
+    private ObjectMapper objectMapper;
+
 
     @BeforeEach
     void clearSessions() {
@@ -67,8 +72,11 @@ class AnonymousSessionStoreTests {
     }
 
 
+    /**
+     * A request for /error itself is a REQUEST dispatch: only the error dispatch of another request may show the page.
+     */
     @ParameterizedTest
-    @ValueSource(strings = {"/cart", "/orders", "/me", "/notifications", "/actuator/metrics", "/unknown-spa-route"})
+    @ValueSource(strings = {"/cart", "/orders", "/me", "/notifications", "/actuator/metrics", "/unknown-spa-route", "/error"})
     void anonymousGet_toProtectedPath_shouldNotStoreSessionOrIssueSessionCookie(String path) {
         EntityExchangeResult<String> response = restTestClient.get()
                 .uri(url(path))
@@ -124,6 +132,11 @@ class AnonymousSessionStoreTests {
     }
 
 
+    /**
+     * Spring MVC answers an unsupported Content-Type with sendError(415), and the container forwards it to Spring
+     * Boot's error page, which an anonymous caller may reach: 415 in Boot's body, which names no message and no
+     * stack trace, instead of the entry point's 401. MockMvc performs no error dispatch, so only this class sees it.
+     */
     @Test
     void anonymousRequest_thatEndsInErrorDispatch_shouldNotStoreSessionOrIssueSessionCookie() {
         HttpHeaders headers = browserHeaders();
@@ -136,7 +149,51 @@ class AnonymousSessionStoreTests {
                 .exchange()
                 .returnResult(String.class);
 
-        Assertions.assertTrue(response.getStatus().is4xxClientError());
+        Assertions.assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE, response.getStatus());
+        JsonNode body = objectMapper.readTree(response.getResponseBody());
+        Assertions.assertEquals(List.of("timestamp", "status", "error", "path"), List.copyOf(body.propertyNames()));
+        Assertions.assertEquals(415, body.get("status").asInt());
+        Assertions.assertEquals("/signup", body.get("path").asString());
+        assertNoSessionCreated(response);
+    }
+
+
+    /**
+     * No converter writes XML: Spring MVC's sendError(406) reaches the error page too, and Spring Boot's error controller
+     * answers the status without a body, since it cannot write XML either.
+     */
+    @Test
+    void anonymousGet_thatAcceptsNoMediaTypeTheApiWrites_shouldGet406() {
+        EntityExchangeResult<String> response = restTestClient.get()
+                .uri(url("/restaurants/menu"))
+                .accept(MediaType.APPLICATION_XML)
+                .exchange()
+                .returnResult(String.class);
+
+        Assertions.assertEquals(HttpStatus.NOT_ACCEPTABLE, response.getStatus());
+        Assertions.assertNull(response.getResponseBody());
+        assertNoSessionCreated(response);
+    }
+
+
+    /**
+     * A client that prefers text/html gets the 406 as Spring Boot's Whitelabel page, which ends with the status line: a
+     * message or a stack trace would come after it.
+     */
+    @Test
+    void anonymousGet_thatAcceptsOnlyHtml_shouldGetTheWhitelabelPageWithoutMessage() {
+        EntityExchangeResult<String> response = restTestClient.get()
+                .uri(url("/restaurants/menu"))
+                .accept(MediaType.TEXT_HTML)
+                .exchange()
+                .returnResult(String.class);
+
+        Assertions.assertEquals(HttpStatus.NOT_ACCEPTABLE, response.getStatus());
+        Assertions.assertTrue(MediaType.TEXT_HTML.equalsTypeAndSubtype(response.getResponseHeaders().getContentType()));
+        String body = response.getResponseBody();
+        Assertions.assertTrue(body.startsWith("<html><body><h1>Whitelabel Error Page</h1>"), body);
+        String statusLine = "<div>There was an unexpected error (type=Not Acceptable, status=406).</div>";
+        Assertions.assertTrue(body.endsWith(statusLine + "</body></html>"), body);
         assertNoSessionCreated(response);
     }
 
