@@ -49,9 +49,10 @@ The test suite covers:
 - authentication, login lockout (a locked account's login, with a right or a wrong password, answered `401` without
   extending or resetting the lock), session handling, a signup and both login outcomes waiting longer than
   `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`, a right and a wrong
-  password alike, on a locked or a disabled account too, neither creating, replacing nor dropping a session, and a
-  login whose account lookup times out answered the same without counting a failed attempt
-  (`StockPostgresIntegrationTests`), the login lookups using the `LOWER(email)` indexes on PostgreSQL
+  password alike, neither creating, replacing nor dropping a session, a locked or a disabled account's login with
+  either password answered the same `503` without creating one, and a login whose account lookup times out answered
+  the same without counting a failed attempt (`StockPostgresIntegrationTests`), the login lookups using the
+  `LOWER(email)` indexes on PostgreSQL
   (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
