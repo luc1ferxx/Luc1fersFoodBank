@@ -81,7 +81,7 @@ export class FakeEventSource extends EventTarget {
   }
 
   /**
-   * The keepalive found the login deactivated: `event: forbidden`, then the server
+   * The server's re-check found the login deactivated: `event: forbidden`, then the server
    * completes the stream, which the browser reconnects unless the client closed it.
    */
   forbid(): void {
@@ -146,11 +146,12 @@ export function publishSignal(recipient: string, topic: PushTopic) {
 }
 
 /**
- * The keepalive's re-check of the login (every 25 s on the server): `forbidden` to every
- * open stream once the server would refuse a new connect with 403 (a deactivated
- * merchant or rider). The fake backend has one user, so it checks that one.
+ * The server's re-check of the login (every 25 s, on a thread of its own, apart from the
+ * keepalives): `forbidden` to every open stream once the server would refuse a new connect
+ * with 403 (a deactivated merchant or rider). The fake backend has one user, so it checks
+ * that one.
  */
-export function sendKeepalive() {
+export function recheckAccess() {
   const answer = server?.();
   if (answer && "refusedWith" in answer && answer.refusedWith === 403) {
     streams.filter((stream) => stream.readyState === OPEN).forEach((stream) => stream.forbid());

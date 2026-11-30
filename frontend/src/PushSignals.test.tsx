@@ -305,9 +305,9 @@ describe("push signals", () => {
     await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(2));
     endCoalesceWindow();
 
-    // An admin deactivates the merchant; the next keepalive finds out.
+    // An admin deactivates the merchant; the server's next re-check finds out.
     backend.state.user = withMerchantActive(false);
-    act(() => backend.keepalive());
+    act(() => backend.recheckAccess());
 
     expect(stream.closedByClient).toBe(true);
     expect(stream.readyState).toBe(stream.CLOSED);
