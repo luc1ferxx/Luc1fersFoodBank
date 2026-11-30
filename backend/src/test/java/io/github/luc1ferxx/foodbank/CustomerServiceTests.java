@@ -95,6 +95,25 @@ class CustomerServiceTests {
     }
 
 
+    /**
+     * Only the login's insert can find the email taken. A name PostgreSQL refuses (a NUL: SQL state 22021, which
+     * Spring translates to DataIntegrityViolationException) was answered 409 "Email already exists".
+     */
+    @Test
+    void signUp_whenAStepAfterTheInsertFails_shouldNotAnswerThatTheEmailExists() {
+        DataIntegrityViolationException refused = new DataIntegrityViolationException("invalid byte sequence");
+        Mockito.doThrow(refused)
+                .when(customerRepository)
+                .updateNameByEmail(Mockito.anyString(), Mockito.any(), Mockito.any());
+
+        Assertions.assertSame(refused, Assertions.assertThrows(DataIntegrityViolationException.class, () ->
+                customerService.signUp("user@example.com", "password", "Ada", "Lovelace")
+        ));
+
+        Mockito.verifyNoInteractions(cartRepository);
+    }
+
+
     @Test
     void createStaffLogin_shouldCreateAnEncodedLoginWithOnlyTheStaffRoleAndNoCart() {
         CustomerEntity login = new CustomerEntity(

@@ -62,17 +62,18 @@ public class CustomerService {
                 .build();
         try {
             userDetailsManager.createUser(user);
-            customerRepository.updateNameByEmail(email, firstName, lastName);
-
-            CustomerEntity savedCustomer = customerRepository.findByEmail(email);
-            if (savedCustomer == null) {
-                throw new ConflictException("Unable to create customer profile");
-            }
-            Money emptyTotal = Money.zero(Money.LEGACY_CURRENCY);
-            cartRepository.save(new CartEntity(null, savedCustomer.id(), emptyTotal.amount(), emptyTotal.currencyCode()));
         } catch (DataIntegrityViolationException ex) {
+            // Only the login's insert can find the email taken: a failure after it is not answered as one.
             throw new ConflictException("Email already exists");
         }
+        customerRepository.updateNameByEmail(email, firstName, lastName);
+
+        CustomerEntity savedCustomer = customerRepository.findByEmail(email);
+        if (savedCustomer == null) {
+            throw new ConflictException("Unable to create customer profile");
+        }
+        Money emptyTotal = Money.zero(Money.LEGACY_CURRENCY);
+        cartRepository.save(new CartEntity(null, savedCustomer.id(), emptyTotal.amount(), emptyTotal.currencyCode()));
     }
 
 

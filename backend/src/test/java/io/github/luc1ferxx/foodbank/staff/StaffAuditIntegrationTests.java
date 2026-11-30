@@ -116,19 +116,22 @@ class StaffAuditIntegrationTests {
                 .andExpect(jsonPath("$.message").value("Password must be at most 72 bytes"));
         Assertions.assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, longPasswordEmail));
-        // A merchant's or a rider's first or last name over 100 characters is refused before the service runs.
+        // A merchant's or a rider's first or last name over 100 characters or with a control character (here the
+        // JSON escape of U+0000) is refused before the service runs.
         String longNameEmail = "audit-long-name-" + System.nanoTime() + "@example.com";
         Map<String, String> staffBodies = Map.of(
                 "/admin/merchants", createBody(longNameEmail, "\"restaurant_id\": 1"),
                 "/admin/riders", createBody(longNameEmail, "\"phone\": \"(408) 555-0142\""));
         for (Map.Entry<String, String> staff : staffBodies.entrySet()) {
             for (String name : List.of("\"Audit\"", "\"Staff\"")) {
-                mockMvc.perform(post(staff.getKey())
-                                .session(admin)
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content(staff.getValue().replace(name, "\"" + "n".repeat(101) + "\"")))
-                        .andExpect(status().isBadRequest())
-                        .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+                for (String refusedName : List.of("n".repeat(101), "Ann\\u0000")) {
+                    mockMvc.perform(post(staff.getKey())
+                                    .session(admin)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(staff.getValue().replace(name, "\"" + refusedName + "\"")))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+                }
             }
         }
         Assertions.assertEquals(0, jdbcTemplate.queryForObject(

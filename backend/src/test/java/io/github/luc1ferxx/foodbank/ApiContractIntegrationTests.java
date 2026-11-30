@@ -262,6 +262,30 @@ class ApiContractIntegrationTests {
 
 
     /**
+     * A name takes no control character (U+0000 to U+001F, U+007F). PostgreSQL refuses U+0000 in text, which the
+     * signup answered 409 "Email already exists"; H2 stores it. The JSON escapes stay escapes here: a raw NUL in the
+     * body would be malformed JSON instead.
+     */
+    @Test
+    void signup_whenANameHoldsAControlCharacter_shouldAnswer400AndCreateNoAccount() throws Exception {
+        String email = "control-character-" + System.nanoTime() + "@example.com";
+        String signup = """
+                {"email": "%s", "password": "demo123", "first_name": "%s", "last_name": "%s"}
+                """;
+
+        for (String refused : List.of(
+                signup.formatted(email, "Ann\\u0000", "Lee"),
+                signup.formatted(email, "Ann", "Lee\\t"))) {
+            mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(refused))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, email));
+    }
+
+
+    /**
      * An empty body, a fraction for a whole number, a parameter of the wrong type and a missing header get 400 with a
      * fixed message, not the framework's: that names the controller method's Java signature for the missing body and
      * the field's Java type for the fraction, quotes the value for the type mismatch and names the parameter's Java
