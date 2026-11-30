@@ -52,8 +52,9 @@ The test suite covers:
   password alike, neither creating, replacing nor dropping a session, a locked or a disabled account's login with
   either password answered the same `503` without creating one, and a login whose account lookup times out answered
   the same without counting a failed attempt (`StockPostgresIntegrationTests`), the same `503` for a login whose
-  lookup or own update gets no pooled connection within `connection-timeout`, with either password and without a
-  session or a counted attempt, while an update that fails for another reason still escapes (`LoginPoolTimeoutTests`,
+  lookup or own update gets no pooled connection within `connection-timeout`, also as the read-replica routing reports
+  it (`TransientDataAccessResourceException` over Hikari's exception), with either password and without a session or
+  a counted attempt, while an update that fails for another reason still escapes (`LoginPoolTimeoutTests`,
   on H2), the login lookups using the `LOWER(email)` indexes on PostgreSQL
   (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),

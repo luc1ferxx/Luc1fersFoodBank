@@ -8,6 +8,7 @@ import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -156,6 +157,32 @@ class LoginPoolTimeoutTests {
         Assertions.assertNull(jdbcTemplate.queryForObject(
                 "SELECT last_login_at FROM customers WHERE email = ?", LocalDateTime.class, member));
         login(member, PASSWORD).andExpect(status().isOk());
+    }
+
+
+    /**
+     * With read replicas on, as in staging and prod, the lazy connection proxy takes a pooled connection only at the
+     * first statement, so a pool timeout reaches the lookup and both updates as TransientDataAccessResourceException
+     * over Hikari's exception (docs/operations.md section 1). Only that cause makes it a busy database.
+     */
+    @Test
+    void aLoginThatTimesOutOnThePoolBehindTheReplicaRouting_shouldGet503AndCountNothing() throws Exception {
+        String member = signUp("pool-replica-");
+        TransientDataAccessResourceException poolTimeout = new TransientDataAccessResourceException(
+                "PreparedStatementCallback; SQL [...]",
+                new SQLTransientConnectionException(
+                        "onlineorder-db - Connection is not available, request timed out after 250ms."));
+        Mockito.doThrow(poolTimeout).doCallRealMethod().when(users).loadUserByUsername(member);
+        assertDatabaseBusy(login(member, PASSWORD), PASSWORD);
+
+        CustomerService target = AopTestUtils.getUltimateTargetObject(customerService);
+        Mockito.doThrow(poolTimeout).when(target).recordSuccessfulLogin(member);
+        Mockito.doThrow(poolTimeout).when(target).recordFailedLoginAttempt(member);
+        for (String password : List.of(PASSWORD, "wrong")) {
+            assertDatabaseBusy(login(member, password), password);
+        }
+
+        Assertions.assertEquals(0, failedAttempts(member));
     }
 
 
