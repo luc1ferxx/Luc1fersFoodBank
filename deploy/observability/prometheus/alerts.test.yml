@@ -759,7 +759,7 @@ tests:
               instance: app:8081
             exp_annotations:
               summary: Push subscription down on app:8081
-              description: 'Instance app:8081 has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1 or cannot reach Redis, so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
+              description: 'Instance app:8081 has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1, cannot reach Redis, or its push-delivery thread is stuck (a thread dump shows it), so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
       - eval_time: 30m
         alertname: OnlineOrderPushSubscriptionDown
         exp_alerts: []
@@ -795,7 +795,7 @@ tests:
               instance: app:8082
             exp_annotations:
               summary: Push subscription down on app:8082
-              description: 'Instance app:8082 has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1 or cannot reach Redis, so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
+              description: 'Instance app:8082 has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1, cannot reach Redis, or its push-delivery thread is stuck (a thread dump shows it), so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
       - eval_time: 30m
         alertname: OnlineOrderPushSubscriptionDown
         exp_alerts: []

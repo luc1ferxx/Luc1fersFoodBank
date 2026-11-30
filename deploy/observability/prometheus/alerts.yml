@@ -372,8 +372,8 @@ groups:
       # {"probe":"<its id>","seq":N}; onlineorder_push_subscribed is 1 while its own probe comes back before the next
       # one (every other instance's probe is ignored) and 0 while it does not, or while the probe cannot be published.
       # 0 means its own probe did not come back: it is not subscribed (Redis restarted and Lettuce has not subscribed
-      # again) while publishing fine, or it cannot reach Redis at all; either way its streams get keepalives only, and
-      # its consoles fall back to the 60 s poll. A fresh instance reads 0 only until its first probe returns
+      # again) while publishing fine, it cannot reach Redis at all, or its push-delivery thread, which handles the
+      # probes too, is stuck; either way its streams get keepalives only, and its consoles fall back to the 60 s poll. A fresh instance reads 0 only until its first probe returns
       # (milliseconds), well within the `for`. Pods of two
       # releases with different PUSH_CHANNEL values each probe their own channel, so the gauge does not see that split
       # (those pods do not see each other's signals during the rollout, which costs the fallback polls). With
@@ -385,7 +385,7 @@ groups:
           severity: warning
         annotations:
           summary: Push subscription down on {{ $labels.instance }}
-          description: 'Instance {{ $labels.instance }} has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1 or cannot reach Redis, so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
+          description: 'Instance {{ $labels.instance }} has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1, cannot reach Redis, or its push-delivery thread is stuck (a thread dump shows it), so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
 
       # A stream connect is answered 503 when the instance already holds app.push.max-streams (2000), while it shuts
       # down, or when the login lookups at connect (merchant and rider bindings) cannot reach the database. The browser

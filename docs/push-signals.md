@@ -85,6 +85,6 @@ messages: every `app.push.probe-interval` it publishes `{"probe":"<its id>","seq
 instance's probe is ignored, and with `fanout=local` the gauge is a constant 1). The Grafana row "Push signals (SSE)"
 shows them, and three alerts watch them: `OnlineOrderPushPublishFailures` (signals lost before they reach the streams
 for 10 minutes), `OnlineOrderPushSubscriptionDown` (an instance has not received its own probe for 5 minutes: it is
-not subscribed to the channel or cannot reach Redis, so it publishes fine but receives nothing and its consoles are on
-the 60 s fallback poll) and `OnlineOrderPushStreamsRefused` (an instance answered 503 to streams for 10 minutes).
+not subscribed to the channel, cannot reach Redis, or its `push-delivery` thread is stuck, so it receives nothing and
+its consoles are on the 60 s fallback poll) and `OnlineOrderPushStreamsRefused` (an instance answered 503 to streams for 10 minutes).
 docs/operations.md section 13 has the runbook for each.
