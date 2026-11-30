@@ -33,22 +33,26 @@ The test suite covers:
   from the early check and from the take leaving nothing behind (a retry with the same key then goes through),
   replays taking nothing more, every cancel path giving it back once but not after the pickup, limits changed after
   the order, the take and the give-back in ascending menu item id whatever order the cart had, the check constraint,
-  and the admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
+  a checkout waiting longer than `lock_timeout` answered `503` with `Retry-After` (its retry with the same key pays;
+  the lock timeout is a `CannotAcquireLockException` on PostgreSQL and a `QueryTimeoutException` on H2), and the
+  admin API with its 400, 401, 403 and 404; on PostgreSQL, two checkouts for
   the last unit, a checkout refused for its second item, a checkout racing a cancel and a limit removed while a
   checkout waits, each in both serial orders (`PostgresRowLocks`), the item rows a waiting take or give-back already
   holds (a `NOWAIT` probe), a cart add next to an uncommitted take, a burst of concurrent checkouts selling exactly
-  what is left, and a checkout waiting longer than `lock_timeout` answered `503` with `Retry-After` (its retry with
-  the same key pays), the same lock timeout being a transient failure for the Kafka listeners; the service's branches
+  what is left, and a lock timeout being a transient failure for the Kafka listeners; the service's branches
   (`StockServiceTests`)
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
 - Kafka consumer deduplication and notification idempotency
 - dead-letter replay behavior
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
-- authentication, login lockout, session handling, a signup and both login outcomes waiting longer than
+- authentication, login lockout (a locked account's login, with a right or a wrong password, answered `401` without
+  extending or resetting the lock), session handling, a signup and both login outcomes waiting longer than
   `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`, a right and a wrong
-  password alike, neither creating, replacing nor dropping a session, and a login whose account lookup times out
-  answered the same without counting a failed attempt (`StockPostgresIntegrationTests`), the login lookups using the `LOWER(email)` indexes on PostgreSQL
+  password alike, neither creating, replacing nor dropping a session, a locked or a disabled account's login with
+  either password answered the same `503` without creating one, and a login whose account lookup times out answered
+  the same without counting a failed attempt (`StockPostgresIntegrationTests`), the login lookups using the
+  `LOWER(email)` indexes on PostgreSQL
   (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
@@ -133,7 +137,7 @@ The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-bo
 | Run load test | `k6 run load-tests/order-flow.js`, against a backend started with `SECURITY_RATE_LIMIT_ENABLED=false` (the `signup` and `login` buckets per IP and `payment-checkout` per user refuse it otherwise) |
 | Race buyers for one limited item | `BASE_URL=http://localhost:18080 STOCK=100 BUYERS=400 k6 run load-tests/stock-race.js`, against the stack of `load-tests/catalog-bench.compose.yml` (usage and options in the script's header) |
 | Backend CI gates | `cd backend && ./gradlew test jacocoTestReport jacocoTestCoverageVerification spotbugsMain -x buildFrontend -x syncFrontendBuild --no-daemon` |
-| One CI test shard (of 4) | `cd backend && ./gradlew test -PtestShard=2/4 -x buildFrontend -x syncFrontendBuild --no-daemon` |
+| One CI test shard (of 4); the shard is an input of `test`, so another shard or a full run after it runs again | `cd backend && ./gradlew test -PtestShard=2/4 -x buildFrontend -x syncFrontendBuild --no-daemon` |
 | Observability stack + app | `ONLINEORDER_SCRAPE_TARGETS=./prometheus/targets/compose docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build` (Grafana on 3001) |
 | Build the image | `docker build -t onlineorder:local .` |
 | Render Kubernetes manifests | `kubectl kustomize deploy/k8s/overlays/staging` |

@@ -124,7 +124,7 @@ class OrderStateMachineTests {
     void actors_shouldBeThoseOfTheTable() {
         Set<OrderActor.Type> merchant = EnumSet.of(OrderActor.Type.MERCHANT, OrderActor.Type.SYSTEM);
         Set<OrderActor.Type> delivery = EnumSet.of(OrderActor.Type.RIDER, OrderActor.Type.SYSTEM);
-        Set<OrderActor.Type> admin = EnumSet.of(OrderActor.Type.ADMIN, OrderActor.Type.SYSTEM);
+        Set<OrderActor.Type> admin = EnumSet.of(OrderActor.Type.ADMIN);
         Map<OrderTrigger, Set<OrderActor.Type>> expected = new EnumMap<>(OrderTrigger.class);
         expected.put(OrderTrigger.CUSTOMER_CANCEL, EnumSet.of(OrderActor.Type.CUSTOMER));
         expected.put(OrderTrigger.MERCHANT_ACCEPT, merchant);
@@ -156,7 +156,9 @@ class OrderStateMachineTests {
             "ACCEPT_TIMEOUT, MERCHANT",
             "DELIVERY_PREPARE, MERCHANT",
             "DELIVERY_COMPLETE, CUSTOMER",
+            "ADMIN_MARK_PAID, SYSTEM",
             "ADMIN_CANCEL, CUSTOMER",
+            "ADMIN_CANCEL, SYSTEM",
             "ADMIN_KEEP_PLACED, MERCHANT"
     })
     void decide_byAnActorOutsideTheTable_shouldThrow(OrderTrigger trigger, OrderActor.Type actor) {
@@ -295,9 +297,8 @@ class OrderStateMachineTests {
     }
 
 
-    @ParameterizedTest
-    @EnumSource(value = OrderActor.Type.class, names = {"ADMIN", "SYSTEM"})
-    void adminTriggers_shouldMakeTheOldTableMoveToTheirTargetAndAnswerTheTargetUnchanged(OrderActor.Type actor) {
+    @Test
+    void adminTriggers_shouldMakeTheOldTableMoveToTheirTargetAndAnswerTheTargetUnchanged() {
         for (OrderStatus target : OrderStatus.values()) {
             OrderTrigger trigger = OrderStateMachine.adminTrigger(target);
             List<String> expected = new ArrayList<>();
@@ -311,7 +312,8 @@ class OrderStateMachineTests {
                 }
             }
 
-            Assertions.assertEquals(expected, decisionsFromEveryStatus(trigger, actor, null), trigger.name());
+            Assertions.assertEquals(
+                    expected, decisionsFromEveryStatus(trigger, OrderActor.Type.ADMIN, null), trigger.name());
         }
     }
 

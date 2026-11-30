@@ -30,7 +30,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 
-import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -99,9 +98,6 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
     @Autowired
     private PaymentService paymentService;
-
-    @Autowired
-    private DataSource dataSource;
 
 
     /**
@@ -425,46 +421,10 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
 
     /**
-     * A checkout that waits on its item's row longer than lock_timeout (3 s) gets 503 SERVICE_UNAVAILABLE with a
-     * Retry-After, not a 500: the lock timeout (55P03) is a CannotAcquireLockException (JdbcConfig). Its transaction
-     * rolled back, so it leaves nothing behind and the retry with the same key pays.
-     */
-    @Test
-    void aCheckoutWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter_andItsRetryShouldPay() throws Exception {
-        Customer customer = customer("stock-lock-timeout-");
-        long burger = menuItem(restaurant(), "Burger", 5);
-        addToCart(customer.id(), burger, 1);
-        String key = "pay-" + customer.id();
-        String fullCart = cart(customer.id());
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        try (RowLockHolder row = PostgresRowLocks.holdRowLock(
-                executor, transactionManager, jdbcTemplate, "menu_items", burger)) {
-            payAndCheckout(customer, key)
-                    .andExpect(status().isServiceUnavailable())
-                    .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
-                    .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
-                    .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"))
-                    .andExpect(jsonPath("$.status").value(503));
-            row.release();
-        } finally {
-            executor.shutdownNow();
-        }
-
-        Assertions.assertEquals(fullCart, cart(customer.id()));
-        Assertions.assertEquals(0, orders(customer.id()));
-        Assertions.assertEquals(0, idempotencyRecords(customer.id(), key));
-        Assertions.assertEquals(5, stock(burger));
-        payAndCheckout(customer, key)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("PAID"));
-        Assertions.assertEquals(4, stock(burger));
-    }
-
-
-    /**
-     * The same lock timeout in a Kafka listener, here the order-delivery listener's pickup record (delivery.picked_up)
-     * behind a held order row: a transient database failure, which the listeners retry for minutes
-     * (KafkaListenerConfig) instead of dead-lettering the event after their three quick retries.
+     * The lock timeout (55P03) in a Kafka listener, here the order-delivery listener's pickup record
+     * (delivery.picked_up) behind a held order row: a transient database failure, which the listeners retry for
+     * minutes (KafkaListenerConfig) instead of dead-lettering the event after their three quick retries. The checkout's
+     * 503 for it is a case of AbstractStockIntegrationTests, on both databases.
      */
     @Test
     void aLockTimeoutInAKafkaListener_shouldBeATransientFailure() throws Exception {
@@ -543,6 +503,53 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
 
     /**
+     * A locked and a disabled account get that same 503, a right and a wrong password alike: their failed login makes
+     * the update any failed login makes, which waits out lock_timeout too. A 401 at once would tell them from every
+     * other account. Nothing is left behind, and outside the window the locked account answers 401 at once and keeps
+     * its count and its lock: a failed attempt neither extends nor resets it.
+     */
+    @Test
+    void aLockedOrDisabledLoginWaitingLongerThanTheLockTimeout_shouldGetTheSame503() throws Exception {
+        String locked = "stock-locked-lock-timeout-" + System.nanoTime() + "@example.com";
+        String disabled = "stock-disabled-lock-timeout-" + System.nanoTime() + "@example.com";
+        signUp(locked);
+        signUp(disabled);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            mockMvc.perform(post("/login").param("username", locked).param("password", "wrong"))
+                    .andExpect(status().isUnauthorized());
+        }
+        jdbcTemplate.update("UPDATE customers SET enabled = FALSE WHERE email = ?", disabled);
+        Map<String, Object> lockout = failedAttemptsAndLock(locked);
+        Assertions.assertEquals(5, ((Number) lockout.get("failed_login_attempts")).intValue());
+        Assertions.assertNotNull(lockout.get("locked_until"));
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement statement = holder.createStatement()) {
+                statement.execute("LOCK TABLE customers IN SHARE MODE");
+                for (String account : List.of(locked, disabled)) {
+                    for (String password : List.of("demo123", "wrong")) {
+                        ResultActions login = mockMvc.perform(post("/login")
+                                .param("username", account)
+                                .param("password", password));
+                        assertDatabaseBusy(login);
+                        Assertions.assertNull(login.andReturn().getRequest().getSession(false),
+                                "a login answered 503 must not create a session (" + account + ", " + password + ")");
+                    }
+                }
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        Assertions.assertEquals(lockout, failedAttemptsAndLock(locked));
+        Assertions.assertEquals(0, ((Number) failedAttemptsAndLock(disabled).get("failed_login_attempts")).intValue());
+        mockMvc.perform(post("/login").param("username", locked).param("password", "wrong"))
+                .andExpect(status().isUnauthorized());
+        Assertions.assertEquals(lockout, failedAttemptsAndLock(locked));
+    }
+
+
+    /**
      * A login whose account lookup itself waits out lock_timeout never checked the password: it gets the same 503 and
      * counts no failed attempt. The lock is on authorities only, which the lookup reads second, so the update that
      * would count a failed attempt (on customers) would get through: a 401 or a counted attempt would show here.
@@ -585,6 +592,12 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
                 .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
                 .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"));
+    }
+
+
+    private Map<String, Object> failedAttemptsAndLock(String email) {
+        return jdbcTemplate.queryForMap(
+                "SELECT failed_login_attempts, locked_until FROM customers WHERE email = ?", email);
     }
 
 

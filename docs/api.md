@@ -35,7 +35,7 @@
 | `PATCH` | `/admin/menu-items/{menuItemId}` | Update a menu item's `name`, `description` or `price`; evicts that restaurant's cached menu after commit |
 | `PATCH` | `/admin/restaurants/{restaurantId}` | Update a restaurant's `name`, `address`, `phone` or `image_url`; evicts the cached restaurant list after commit |
 | `GET` | `/admin/menu-items/{menuItemId}/stock` | A menu item's stock limit, `{"menu_item_id": 5, "remaining": 7}`, without `remaining` when the item is unlimited (see [Stock](correctness.md#stock)); `404` for an unknown item |
-| `PUT` | `/admin/menu-items/{menuItemId}/stock` | Set the limit, body `{"remaining": 10}` with a whole number from 0 to 1,000,000: a missing, `null`, non-numeric or out-of-range `remaining` is `400`, while Jackson's default coercion cuts a fraction to its whole part (`10.9` sets 10, `-0.5` sets 0) and reads a numeric string as its number; answers like `GET`; `404` for an unknown item; audited when the limit changed |
+| `PUT` | `/admin/menu-items/{menuItemId}/stock` | Set the limit, body `{"remaining": 10}` with a whole number from 0 to 1,000,000: a missing, `null`, non-numeric, fractional (`10.9`, `-0.5`, also `10.0`) or out-of-range `remaining` is `400`, while a numeric string is still read as its number; answers like `GET`; `404` for an unknown item; audited when the limit changed |
 | `DELETE` | `/admin/menu-items/{menuItemId}/stock` | Remove the limit (the item is unlimited again); answers `{"menu_item_id": 5}`; `404` for an unknown item; audited when the item had a limit |
 | `POST` | `/dead-letters/{deadLetterEventId}/replay` | Replay a stored dead-letter event |
 | `GET`, `POST` | `/admin/merchants`, `/admin/riders` | List or provision merchant and rider logins (see [Provisioning merchants and riders](fulfilment.md#provisioning-merchants-and-riders)) |
@@ -72,3 +72,10 @@ API errors use a consistent JSON shape and include the OpenTelemetry trace id, w
   "timestamp": "2026-05-07T05:00:00Z"
 }
 ```
+
+A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
+that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,
+which Jackson would otherwise cut to its whole part before validation
+(`spring.jackson.deserialization.accept-float-as-int: false`). Two endpoints take an optional body:
+`POST /payments/checkout` answers a missing one with `400 BAD_REQUEST` and the message `Payment details are required`,
+and `POST /after-sales/cases/{caseId}/escalate` goes ahead without one, with no note.

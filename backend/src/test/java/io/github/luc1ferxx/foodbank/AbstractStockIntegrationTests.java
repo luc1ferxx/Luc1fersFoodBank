@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -36,6 +37,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +52,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -110,6 +115,9 @@ abstract class AbstractStockIntegrationTests {
 
     @Autowired
     PlatformTransactionManager transactionManager;
+
+    @Autowired
+    DataSource dataSource;
 
 
     @Test
@@ -290,6 +298,49 @@ abstract class AbstractStockIntegrationTests {
 
         Assertions.assertEquals(0, stock(burger));
         Assertions.assertEquals(Map.of(burger, true), marks(orderId));
+    }
+
+
+    /**
+     * A checkout that waits on its item's row longer than lock_timeout (3 s) gets 503 SERVICE_UNAVAILABLE with a
+     * Retry-After, not a 500. PostgreSQL's lock timeout (55P03) is a CannotAcquireLockException (JdbcConfig); H2's
+     * (50200, SQL state HYT00) is an SQLTimeoutException, which the default translation makes a QueryTimeoutException.
+     * ApiExceptionHandler.handleDatabaseBusy answers both. A second pooled connection holds the row from before the
+     * request until after its answer, so the take waits out the whole lock_timeout. The checkout's transaction rolled
+     * back, so it leaves nothing behind and the retry with the same key pays.
+     */
+    @Test
+    void aCheckoutWaitingLongerThanTheLockTimeout_shouldGet503WithRetryAfter_andItsRetryShouldPay() throws Exception {
+        Customer customer = customer("stock-lock-timeout-");
+        long burger = menuItem(restaurant(), "Burger", 5);
+        addToCart(customer.id(), burger, 1);
+        String key = "pay-" + customer.id();
+        String fullCart = cart(customer.id());
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (PreparedStatement lock = holder.prepareStatement(
+                    "SELECT id FROM menu_items WHERE id = ? FOR UPDATE")) {
+                lock.setLong(1, burger);
+                lock.executeQuery();
+                payAndCheckout(customer, key)
+                        .andExpect(status().isServiceUnavailable())
+                        .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
+                        .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                        .andExpect(jsonPath("$.message").value("Service temporarily unavailable, please retry"))
+                        .andExpect(jsonPath("$.status").value(503));
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        Assertions.assertEquals(fullCart, cart(customer.id()));
+        Assertions.assertEquals(0, orders(customer.id()));
+        Assertions.assertEquals(0, idempotencyRecords(customer.id(), key));
+        Assertions.assertEquals(5, stock(burger));
+        payAndCheckout(customer, key)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"));
+        Assertions.assertEquals(4, stock(burger));
     }
 
 
@@ -495,9 +546,10 @@ abstract class AbstractStockIntegrationTests {
 
 
     /**
-     * A PUT needs a limit from 0 to 1,000,000 (a missing or misspelled one never removes the limit), an unknown item is
-     * the service's 404, and only admins pass the security rule: 401 signed out and 403 for a customer, on every
-     * method. None of them changes the limit or writes an audit entry.
+     * A PUT needs a whole number from 0 to 1,000,000 (a missing or misspelled one never removes the limit, and a
+     * fraction is refused, not cut to its whole part), an unknown item is the service's 404, and only admins pass the
+     * security rule: 401 signed out and 403 for a customer, on every method. None of them changes the limit or writes
+     * an audit entry.
      */
     @Test
     void theStockEndpoints_shouldRefuseBadLimitsUnknownItemsAndAnyoneButAnAdmin() throws Exception {
@@ -505,7 +557,14 @@ abstract class AbstractStockIntegrationTests {
         Customer kate = customer("stock-not-admin-");
         long burger = menuItem(restaurant(), "Burger", 3);
 
-        for (String body : List.of("{}", "{\"remaining\": -1}", "{\"remaining\": 1000001}", "{\"remainig\": 5}")) {
+        for (String body : List.of(
+                "{}",
+                "{\"remaining\": -1}",
+                "{\"remaining\": 1000001}",
+                "{\"remainig\": 5}",
+                "{\"remaining\": 2.5}",
+                "{\"remaining\": -0.5}"
+        )) {
             putStock(admin, burger, body).andExpect(status().isBadRequest());
         }
         for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.PUT, HttpMethod.DELETE)) {

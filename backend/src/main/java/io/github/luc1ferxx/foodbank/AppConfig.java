@@ -29,8 +29,6 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
-import org.springframework.security.authentication.LockedException;
-import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -66,8 +64,8 @@ public class AppConfig {
 
 
     /**
-     * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a lock timeout
-     * in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
+     * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a PostgreSQL
+     * lock timeout in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
      * UncategorizedSQLException (500).
      */
     @Bean
@@ -218,10 +216,10 @@ public class AppConfig {
                                 writeDatabaseBusy(apiErrorResponseWriter, req, res, ex.getCause());
                                 return;
                             }
+                            // Every other failed login makes this update, a locked or disabled account's too (it keeps a
+                            // lock as it is), so a busy database answers them the same 503 as any other account.
                             try {
-                                if (!(ex instanceof LockedException) && !(ex instanceof DisabledException)) {
-                                    customerService.recordFailedLoginAttempt(req.getParameter("username"));
-                                }
+                                customerService.recordFailedLoginAttempt(req.getParameter("username"));
                             } catch (PessimisticLockingFailureException | QueryTimeoutException busy) {
                                 writeDatabaseBusy(apiErrorResponseWriter, req, res, busy);
                                 return;

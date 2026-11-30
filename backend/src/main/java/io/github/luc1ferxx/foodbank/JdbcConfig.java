@@ -17,7 +17,9 @@ public class JdbcConfig {
      * translation (SQLExceptionSubclassTranslator, then the SQL state class) leaves PostgreSQL's lock_not_available
      * (55P03: the pool's lock_timeout ran out, or a NOWAIT lock was refused) an UncategorizedSQLException, which the
      * Kafka listeners do not retry as transient and ApiExceptionHandler does not answer with 503. This maps 55P03 to
-     * CannotAcquireLockException and hands every other SQLException to that default, its fallback.
+     * CannotAcquireLockException and hands every other SQLException to that default, its fallback. H2's lock timeout
+     * (50200, SQL state HYT00) needs no code here: it is an SQLTimeoutException, which that default already makes a
+     * QueryTimeoutException.
      */
     @Bean
     SQLExceptionTranslator sqlExceptionTranslator() {

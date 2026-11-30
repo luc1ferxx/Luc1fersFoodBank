@@ -25,6 +25,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -184,15 +185,18 @@ class AuthenticationFlowTests {
         Timestamp lockedUntil = (Timestamp) lockedRow.get("locked_until");
         Assertions.assertNotNull(lockedUntil);
 
-        EntityExchangeResult<String> lockedLoginResponse = login(email, password);
-        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, lockedLoginResponse.getStatus());
+        // A right and a wrong password alike: 401, and the failed attempt neither extends nor resets the lock.
+        for (String lockedPassword : List.of(password, "wrong-password")) {
+            EntityExchangeResult<String> lockedLoginResponse = login(email, lockedPassword);
+            Assertions.assertEquals(HttpStatus.UNAUTHORIZED, lockedLoginResponse.getStatus());
 
-        Map<String, Object> stillLockedRow = jdbcTemplate.queryForMap(
-                "SELECT failed_login_attempts, locked_until FROM customers WHERE email = ?",
-                email
-        );
-        Assertions.assertEquals(5, ((Number) stillLockedRow.get("failed_login_attempts")).intValue());
-        Assertions.assertEquals(lockedUntil, stillLockedRow.get("locked_until"));
+            Map<String, Object> stillLockedRow = jdbcTemplate.queryForMap(
+                    "SELECT failed_login_attempts, locked_until FROM customers WHERE email = ?",
+                    email
+            );
+            Assertions.assertEquals(5, ((Number) stillLockedRow.get("failed_login_attempts")).intValue());
+            Assertions.assertEquals(lockedUntil, stillLockedRow.get("locked_until"));
+        }
 
         jdbcTemplate.update(
                 "UPDATE customers SET locked_until = ? WHERE email = ?",
