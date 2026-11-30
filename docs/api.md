@@ -73,6 +73,11 @@ API errors use a consistent JSON shape and include the OpenTelemetry trace id, w
 }
 ```
 
+The errors Spring MVC answers through Spring Boot's error page have Spring Boot's body instead, with `timestamp`,
+`status`, `error` and `path` and no `code`, `message`, `trace_id` or stack trace, for a signed-in and an anonymous
+caller alike: an unsupported `Content-Type` (`415`), an exception no handler covers (`500`), and an `Accept` header
+the API has no converter for (`406`, with no body).
+
 A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
 that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,
 which Jackson would otherwise cut to its whole part before validation

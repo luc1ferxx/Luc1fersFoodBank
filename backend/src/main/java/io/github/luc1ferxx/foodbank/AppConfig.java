@@ -6,6 +6,7 @@ import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -142,6 +143,8 @@ public class AppConfig {
                 )
                 .authorizeHttpRequests(auth ->
                         auth
+                                // Spring Boot's error page for an error the request already got (a 415, 406, 500), not a 401.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                                 .requestMatchers(PathRequest.toStaticResources().atCommonLocations()).permitAll()
                                 .requestMatchers(EndpointRequest.to("health", "info")).permitAll()
                                 // Separate management port (in-cluster only): Prometheus scrapes and probes.
