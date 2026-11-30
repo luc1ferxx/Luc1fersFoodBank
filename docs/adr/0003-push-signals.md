@@ -29,7 +29,7 @@ The server pushes **change signals** over **Server-Sent Events** (SSE). A signal
 - `retry: 5000` once, when the stream opens;
 - a comment line `:keepalive` every 25 s.
 
-**Deactivation.** On each keepalive the server re-checks a merchant or rider login's active flag. If the login was deactivated, it sends `event: forbidden` and completes the stream. The client then stops reconnecting and shows the console's existing 403 notice. The REST reads re-check the flag on every request anyway.
+**Deactivation.** On each keepalive the server re-checks a merchant or rider login's active flag. If the login was deactivated, it sends `event: forbidden` and completes the stream. The client then stops reconnecting and shows the console's existing 403 notice. The REST reads re-check the flag on every request anyway. Amended 2026-11-29: the re-check runs on its own thread, `push-access-check`, one keepalive interval after its previous round ended, not with the keepalive: it reads the database, and a slow database must never delay a keepalive, whose gap has to stay below the proxies' read timeout (120 s on the ingress).
 
 **Response headers.**
 - `Cache-Control: no-cache`

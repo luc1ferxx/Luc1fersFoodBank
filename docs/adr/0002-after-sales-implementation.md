@@ -380,6 +380,9 @@ P5 的文档提交在这个范围之后。
     - 顾客有开放或 REFUNDING 的单时每 10s 轮询，商家每 15s 轮询，管理员不轮询。后续事项第 20 条之后，通知轮询读到新通知时，顾客的订单列表和售后 overview 也会重新读取。
     - fake backend 的数据结构与第 12.5 节不同（第 26 节）。
     - 金额输入按币种校验小数位（3a1c244）：商家还价和管理员部分仲裁的 `parseAmountInput` 接受售后单币种的 ISO 4217 小数位数（`minorDigits`，取自 `Intl`），JPY、KRW 这类没有辅币的币种只接受整数，fake backend 对多出的小数返回和后端相同的 400。这取代第 26 节偏差 6 的"前端只校验最多两位小数"。
+14. **订单状态机的管理员触发器和测试入口**（第 4.1 节）：
+    - 6 个 ADMIN_* 触发器只允许 ADMIN（42315be，PR #110）。第 4.1 节的表里它们的 actor 仍写作 ADMIN, SYSTEM。
+    - 只有测试调用的 `transitionOrderStatus` 重载都已删除：不带 actor 的由 920b9b1 删除，带 actor 的由 c15d665 删除（都在 PR #109）。测试改走这些步骤在生产代码里的入口（`transitionRestaurantOrder`、`completeDeliveredOrder`、`idempotentTransitionOrderStatus` 等）。所以第 4.1 节对这个重载的提及，以及"关于 actor 的说明"里引用的测试行号，都只是写作时的记录。
 
 **后续事项**（汇总第 19、22–26 节；"已完成"一栏已对照代码核实）
 
