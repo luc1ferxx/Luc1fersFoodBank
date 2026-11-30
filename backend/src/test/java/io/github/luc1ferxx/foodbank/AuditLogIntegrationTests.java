@@ -363,6 +363,14 @@ class AuditLogIntegrationTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"price\": 1.00}"))
                 .andExpect(status().isNotFound());
+        // @Digits lets this price through (it counts the digits in an int); @DecimalMax refuses it.
+        long menuItemId = jdbcTemplate.queryForObject("SELECT MAX(id) FROM menu_items", Long.class);
+        mockMvc.perform(patch("/admin/menu-items/{id}", menuItemId)
+                        .session(admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"price\": 1e2147483647}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
 
         Assertions.assertEquals(auditedBefore, countEntries());
     }

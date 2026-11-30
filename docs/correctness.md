@@ -155,8 +155,10 @@ stock for one item (usage in its header).
 - **API.** Every amount keeps its name and JSON number and gets a sibling `currency`: `price` + `currency` on menu
   items, cart lines and order items, `total_price` + `currency` on carts, orders and merchant orders, plus the
   restaurant's `currency`. `PATCH /admin/menu-items/{id}` takes a `price` in the restaurant's currency only (an
-  optional `currency` must match it, `400 CURRENCY_MISMATCH`; a JPY price with cents is `400 INVALID_AMOUNT`). A cart
-  whose total would exceed the column is refused with `400 CART_TOTAL_TOO_LARGE`.
+  optional `currency` must match it, `400 CURRENCY_MISMATCH`; a JPY price with cents is `400 INVALID_AMOUNT`), from 0
+  to 99,999,999.99 with at most two decimal places (`400 VALIDATION_FAILED` otherwise). The top is a `@DecimalMax`:
+  Hibernate Validator's `@Digits(integer = 8)` computes precision - scale in an int, which 1e2147483647 wraps, so it
+  lets that price through. A cart whose total would exceed the column is refused with `400 CART_TOTAL_TOO_LARGE`.
 - **Events.** Order events carry the order's currency once, as `data.currency`; their line items carry none. A
   consumer reads an event without one (published before V11) as USD.
 - **Frontend.** The DTO decoders validate every `currency` (`fieldsOf().currency`, a branded `CurrencyCode`; a

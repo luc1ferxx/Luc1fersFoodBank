@@ -32,7 +32,7 @@
 | `GET` | `/admin/outbox/events/failed?limit=50` | Inspect failed outbox events |
 | `POST` | `/admin/outbox/events/{eventId}/retry` | Reset failed outbox event to `PENDING` |
 | `POST` | `/admin/outbox/events/{eventId}/abandon` | Give up on a failed event that can never be published (`{"reason": ...}`, audited), releasing the later events of its aggregate |
-| `PATCH` | `/admin/menu-items/{menuItemId}` | Update a menu item's `name`, `description` or `price`; evicts that restaurant's cached menu after commit |
+| `PATCH` | `/admin/menu-items/{menuItemId}` | Update a menu item's `name`, `description` or `price` (0 to 99,999,999.99, at most two decimal places; `400 VALIDATION_FAILED` otherwise); evicts that restaurant's cached menu after commit |
 | `PATCH` | `/admin/restaurants/{restaurantId}` | Update a restaurant's `name`, `address`, `phone` or `image_url`; evicts the cached restaurant list after commit |
 | `GET` | `/admin/menu-items/{menuItemId}/stock` | A menu item's stock limit, `{"menu_item_id": 5, "remaining": 7}`, without `remaining` when the item is unlimited (see [Stock](correctness.md#stock)); `404` for an unknown item |
 | `PUT` | `/admin/menu-items/{menuItemId}/stock` | Set the limit, body `{"remaining": 10}` with a whole number from 0 to 1,000,000: a missing, `null`, non-numeric, fractional (`10.9`, `-0.5`, also `10.0`) or out-of-range `remaining` is `400`, while a numeric string is still read as its number; answers like `GET`; `404` for an unknown item; audited when the limit changed |

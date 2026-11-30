@@ -272,6 +272,11 @@ class AfterSalesMerchantDecisionsTests {
                 Assertions.assertThrows(BadRequestException.class, () -> decisions.decide(
                         CASE_ID, RESTAURANT_ID, AfterSalesResponse.offer(new BigDecimal("1e12"), null), MERCHANT)
                 ).getMessage());
+        // Stripping the zeros of this one overflows the scale (an ArithmeticException), so the range goes first.
+        Assertions.assertEquals("The amount must be more than 0 and less than the requested 16.09 USD",
+                Assertions.assertThrows(BadRequestException.class, () -> decisions.decide(CASE_ID, RESTAURANT_ID,
+                        AfterSalesResponse.offer(new BigDecimal("1000e2147483647"), null), MERCHANT)
+                ).getMessage());
 
         Mockito.when(caseRepository.lockByIdAndRestaurantId(CASE_ID, RESTAURANT_ID)).thenReturn(pending("JPY"));
         Assertions.assertEquals("Amount must have at most 0 decimal places", Assertions.assertThrows(
