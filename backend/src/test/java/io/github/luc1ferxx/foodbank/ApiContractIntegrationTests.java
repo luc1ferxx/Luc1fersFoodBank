@@ -194,6 +194,38 @@ class ApiContractIntegrationTests {
 
 
     /**
+     * BCrypt reads at most 72 bytes of a password, and Spring Security 7's encoder throws for a longer one: the signup
+     * answers 400 before it writes anything. The limit is in UTF-8 bytes, not characters: 25 times 密 (75 bytes) is
+     * refused, and 24 times (72 bytes) signs up and logs in.
+     */
+    @Test
+    void signup_whenThePasswordIsOver72Bytes_shouldAnswer400AndCreateNoAccount() throws Exception {
+        String email = "long-password-" + System.nanoTime() + "@example.com";
+        String signup = """
+                {"email": "%s", "password": "%s", "first_name": "Long", "last_name": "Password"}
+                """;
+
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup.formatted(email, "密".repeat(25))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Password must be at most 72 bytes"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.path").value("/signup"));
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, email));
+
+        String atTheLimit = "密".repeat(24);
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup.formatted(email, atTheLimit)))
+                .andExpect(status().isCreated());
+        logIn(email, atTheLimit);
+    }
+
+
+    /**
      * An empty body, a fraction for a whole number, a parameter of the wrong type and a missing header get 400 with a
      * fixed message, not the framework's: that names the controller method's Java signature for the missing body and
      * the field's Java type for the fraction, quotes the value for the type mismatch and names the parameter's Java

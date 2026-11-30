@@ -4,7 +4,7 @@
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/signup` | Create a customer account |
+| `POST` | `/signup` | Create a customer account, body `email`, `password`, `first_name`, `last_name`; a password over 72 bytes in UTF-8 (the most BCrypt takes; a character outside ASCII takes 2 to 4) is `400 BAD_REQUEST` "Password must be at most 72 bytes" |
 | `POST` | `/login` | Start a server-side session |
 | `POST` | `/logout` | End the session |
 | `GET` | `/me` | Read current session user: `roles`, plus the bound `merchant` / `rider` (or `null`) for staff logins |
