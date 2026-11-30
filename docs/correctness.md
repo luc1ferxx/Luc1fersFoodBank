@@ -75,7 +75,8 @@ would be stale by the time it is read.
   gets `503 SERVICE_UNAVAILABLE` with `Retry-After: 1`: its transaction rolled back, so a retry with the same
   `Idempotency-Key` is safe. The pool's `connection-timeout` (2 s) is shorter, though, so when checkouts of one item
   arrive faster than its row commits them, the waiters can fill the pool (30 connections, shared with the Kafka
-  listeners, the outbox publisher and cleanup) first, and unrelated requests on that instance then get a 503 too.
+  listeners, the outbox publisher and cleanup) first, and unrelated requests on that instance then get a 503 too,
+  logins included, which then count no failed attempt ([docs/operations.md](operations.md) section 1).
 - **Measured.** `load-tests/stock-race.js` against the stack of `load-tests/catalog-bench.compose.yml` (Kafka off),
   on the laptop of the README's "Measured" section: 400 buyers, each with one unit in the cart, paid at the same
   instant for an item limited to 100. In each of three runs exactly 100 were paid, the other 300 got

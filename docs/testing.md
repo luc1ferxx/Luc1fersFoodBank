@@ -51,8 +51,10 @@ The test suite covers:
   `lock_timeout` behind a `SHARE` lock on `customers` answered `503` with `Retry-After`, a right and a wrong
   password alike, neither creating, replacing nor dropping a session, a locked or a disabled account's login with
   either password answered the same `503` without creating one, and a login whose account lookup times out answered
-  the same without counting a failed attempt (`StockPostgresIntegrationTests`), the login lookups using the
-  `LOWER(email)` indexes on PostgreSQL
+  the same without counting a failed attempt (`StockPostgresIntegrationTests`), the same `503` for a login whose
+  lookup or own update gets no pooled connection within `connection-timeout`, with either password and without a
+  session or a counted attempt, while an update that fails for another reason still escapes (`LoginPoolTimeoutTests`,
+  on H2), the login lookups using the `LOWER(email)` indexes on PostgreSQL
   (`LoginEmailIndexPostgresTests`), and rate limiting: every write mapping covered by a bucket and
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
