@@ -30,6 +30,8 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
@@ -67,11 +69,22 @@ public class AppConfig {
     /**
      * Runs on Boot's JdbcTemplate, which carries JdbcConfig's translation, instead of building its own: a PostgreSQL
      * lock timeout in the inserts of a signup or a staff login is then a CannotAcquireLockException (503), not an
-     * UncategorizedSQLException (500).
+     * UncategorizedSQLException (500). A name holding U+0000 is an unknown account without a query, so the form login
+     * answers it like any other unknown email (401) instead of meeting PostgreSQL's refusal of the NUL.
      */
     @Bean
     UserDetailsManager users(JdbcTemplate jdbcTemplate) {
-        JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager();
+        JdbcUserDetailsManager userDetailsManager = new JdbcUserDetailsManager() {
+            @Override
+            public UserDetails loadUserByUsername(String username) {
+                // No login holds a NUL: PostgreSQL refuses one in text (SQL state 22021). Only an inner one gets
+                // here, since the form login trims the name.
+                if (username != null && username.indexOf('\0') >= 0) {
+                    throw new UsernameNotFoundException("No login holds a NUL character");
+                }
+                return super.loadUserByUsername(username);
+            }
+        };
         userDetailsManager.setJdbcTemplate(jdbcTemplate);
         userDetailsManager.setCreateUserSql("INSERT INTO customers (email, password, enabled) VALUES (?,?,?)");
         userDetailsManager.setCreateAuthoritySql("INSERT INTO authorities (email, authority) values (?,?)");

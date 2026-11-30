@@ -61,8 +61,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Merchant and rider logins on real PostgreSQL: admin provisioning, GET /me, the rider API, deactivation taking
- * effect on the next request of a session that still carries the role, the role matrix, and that a rider only ever
- * reaches their own deliveries. Kafka is off; dispatch is driven by feeding it the order.accepted the outbox recorded.
+ * effect on the next request of a session that still carries the role, the role matrix, that a rider only ever
+ * reaches their own deliveries, and a login whose username holds a NUL. Kafka is off; dispatch is driven by feeding it
+ * the order.accepted the outbox recorded.
  */
 @SpringBootTest(properties = {
         // Sessions live in the MockMvc session instead of Redis (it still caches the authorities like a real one).
@@ -232,6 +233,23 @@ class StaffAccountsPostgresIntegrationTests {
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+
+    /**
+     * PostgreSQL refuses U+0000 in text (SQL state 22021), so no login holds one. A username with a NUL inside it
+     * (the form login trims only the ends) is an unknown account: the account lookup and then the failed-attempt
+     * update used to fail on it, and the update's DataIntegrityViolationException escaped the filter chain. H2
+     * stores a NUL and answers 401 either way.
+     */
+    @Test
+    void login_whenTheUsernameHoldsANul_shouldAnswer401LikeAnUnknownAccount() throws Exception {
+        mockMvc.perform(post("/login")
+                        .param("username", "ann\u0000x@example.com")
+                        .param("password", DEMO_PASSWORD))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
+                .andExpect(jsonPath("$.message").value("Invalid email or password"));
     }
 
 

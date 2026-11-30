@@ -163,6 +163,29 @@ class CustomerServiceTests {
     }
 
 
+    /**
+     * No login holds a NUL, which PostgreSQL refuses in text (the update failed with SQL state 22021).
+     */
+    @Test
+    void recordFailedLoginAttempt_whenTheEmailHoldsANul_shouldNotTouchTheRepository() {
+        customerService.recordFailedLoginAttempt("ann\u0000x@example.com");
+
+        Mockito.verifyNoInteractions(customerRepository);
+    }
+
+
+    /**
+     * The form login checks the trimmed username, and the trim removes a NUL at either end: that login checked the
+     * password of the account it names, so its failure counts towards that account's lockout.
+     */
+    @Test
+    void recordFailedLoginAttempt_whenANulEndsTheEmail_shouldCountItForTheTrimmedEmail() {
+        customerService.recordFailedLoginAttempt("User@Example.com\u0000");
+
+        Mockito.verify(customerRepository).recordFailedLoginAttempt(Mockito.eq("user@example.com"), Mockito.any(), Mockito.eq(5));
+    }
+
+
     @Test
     void recordSuccessfulLogin_shouldResetFailuresAndSetLastLoginTimestamp() {
         customerService.recordSuccessfulLogin("user@example.com");

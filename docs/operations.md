@@ -103,9 +103,11 @@ database fails that login as a whole: right and wrong passwords then get the sam
 attempt, and the answer says nothing about the password (pods of the previous release still tell them apart, section
 15). Every failed login whose lookup answered makes the update, a locked or disabled account's too, so those get the
 same `503` instead of standing out with a `401` at once; while a lock runs, the update changes neither its count nor
-its end. A lookup that times out or gets no connection also logs Spring Security's own ERROR line with its stack trace
-("An internal error occurred while trying to authenticate the user."); keep that logger as it is, since it reports
-real faults too. A Kafka listener whose transaction fails that way retries the record as a transient failure for up to
+its end. Only a missing or blank username and one that still holds U+0000 once trimmed, which no account can have
+(PostgreSQL refuses the NUL in text), make no update; the NUL one makes no lookup either. A lookup that times out or
+gets no connection also logs Spring Security's own ERROR line with its stack trace ("An internal error occurred while
+trying to authenticate the user."); keep that logger as it is, since it reports real faults too. A Kafka listener
+whose transaction fails that way retries the record as a transient failure for up to
 `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port

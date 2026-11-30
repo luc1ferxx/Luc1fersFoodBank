@@ -127,8 +127,13 @@ public class CustomerService {
         if (email == null || email.isBlank()) {
             return;
         }
+        String normalizedEmail = email.trim().toLowerCase();
+        // No login holds a NUL (PostgreSQL refuses one, 22021); checked after the trim, so a trailing one still counts.
+        if (normalizedEmail.indexOf('\0') >= 0) {
+            return;
+        }
         customerRepository.recordFailedLoginAttempt(
-                email.trim().toLowerCase(),
+                normalizedEmail,
                 LocalDateTime.now().plusMinutes(LOGIN_LOCK_MINUTES),
                 LOGIN_LOCK_THRESHOLD
         );
