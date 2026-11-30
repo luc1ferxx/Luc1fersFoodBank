@@ -176,6 +176,28 @@ class AnonymousSessionStoreTests {
     }
 
 
+    /**
+     * A client that prefers text/html gets the 406 as Spring Boot's Whitelabel page, which ends with the status line: a
+     * message or a stack trace would come after it.
+     */
+    @Test
+    void anonymousGet_thatAcceptsOnlyHtml_shouldGetTheWhitelabelPageWithoutMessage() {
+        EntityExchangeResult<String> response = restTestClient.get()
+                .uri(url("/restaurants/menu"))
+                .accept(MediaType.TEXT_HTML)
+                .exchange()
+                .returnResult(String.class);
+
+        Assertions.assertEquals(HttpStatus.NOT_ACCEPTABLE, response.getStatus());
+        Assertions.assertTrue(MediaType.TEXT_HTML.equalsTypeAndSubtype(response.getResponseHeaders().getContentType()));
+        String body = response.getResponseBody();
+        Assertions.assertTrue(body.startsWith("<html><body><h1>Whitelabel Error Page</h1>"), body);
+        String statusLine = "<div>There was an unexpected error (type=Not Acceptable, status=406).</div>";
+        Assertions.assertTrue(body.endsWith(statusLine + "</body></html>"), body);
+        assertNoSessionCreated(response);
+    }
+
+
     @Test
     void failedLogin_shouldNotStoreSessionOrIssueSessionCookie() {
         EntityExchangeResult<String> response = login("missing-" + System.nanoTime() + "@example.com", "wrong-password");
