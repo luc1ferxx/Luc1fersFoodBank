@@ -62,14 +62,15 @@ class MoneyTests {
 
 
     /**
-     * The decimal places are checked before setScale, which needs over half a minute to scale 1e-100000000.
+     * The decimal places are checked before setScale, which needs seconds to scale 1e-20000000. Not preemptive: a
+     * preemptive timeout would leave a slow constructor running on JUnit's own thread in the fork's shared heap.
      */
     @Test
     void anAmountWithAHugeScale_shouldBeRefusedAtOnce() {
-        IllegalArgumentException refused = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () ->
+        IllegalArgumentException refused = Assertions.assertTimeout(Duration.ofSeconds(1), () ->
                 Assertions.assertThrows(IllegalArgumentException.class,
-                        () -> Money.of(new BigDecimal("1e-100000000"), "USD")));
-        Assertions.assertEquals("Amount 1E-100000000 USD has more than 2 decimal places", refused.getMessage());
+                        () -> Money.of(new BigDecimal("1e-20000000"), "USD")));
+        Assertions.assertEquals("Amount 1E-20000000 USD has more than 2 decimal places", refused.getMessage());
     }
 
 
