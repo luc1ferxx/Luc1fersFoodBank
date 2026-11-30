@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Currency;
 import java.util.List;
 import java.util.stream.Stream;
@@ -41,6 +42,34 @@ class MoneyTests {
         // A yen amount has no minor unit: 500.50 JPY is not an amount, 500.00 JPY is.
         Assertions.assertThrows(IllegalArgumentException.class, () -> Money.of("500.50", "JPY"));
         Assertions.assertEquals(new BigDecimal("500.00"), Money.of("500", "JPY").amount());
+    }
+
+
+    /**
+     * The message names a refused amount with toString(): the toPlainString() of 1e-2147483647 would be longer than a
+     * String can be.
+     */
+    @Test
+    void anAmountTooLongToWriteOut_shouldBeRefusedInScientificNotation() {
+        // Any Throwable: assertThrows rethrows an OutOfMemoryError, which would end the test run, not fail this test.
+        Throwable refused = Assertions.assertThrows(
+                Throwable.class,
+                () -> Money.of(new BigDecimal("1e-2147483647"), "USD")
+        );
+        Assertions.assertInstanceOf(IllegalArgumentException.class, refused);
+        Assertions.assertEquals("Amount 1E-2147483647 USD has more than 2 decimal places", refused.getMessage());
+    }
+
+
+    /**
+     * The decimal places are checked before setScale, which needs over half a minute to scale 1e-100000000.
+     */
+    @Test
+    void anAmountWithAHugeScale_shouldBeRefusedAtOnce() {
+        IllegalArgumentException refused = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () ->
+                Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> Money.of(new BigDecimal("1e-100000000"), "USD")));
+        Assertions.assertEquals("Amount 1E-100000000 USD has more than 2 decimal places", refused.getMessage());
     }
 
 
@@ -192,6 +221,8 @@ class MoneyTests {
         Assertions.assertThrows(MoneyOverflowException.class, () -> largest.plus(Money.of("0.01", "USD")));
         Assertions.assertThrows(MoneyOverflowException.class, () -> Money.of("10.00", "USD").times(2_000_000_000));
         Assertions.assertThrows(MoneyOverflowException.class, () -> Money.of("-10000000000", "USD"));
+        // The range is checked before the decimal places.
+        Assertions.assertThrows(MoneyOverflowException.class, () -> Money.of("10000000000.001", "USD"));
     }
 
 

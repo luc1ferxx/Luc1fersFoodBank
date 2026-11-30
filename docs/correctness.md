@@ -137,6 +137,10 @@ stock for one item (usage in its header).
   (`backend/src/main/java/.../money`): a `BigDecimal` amount at scale 2 plus an ISO 4217 `Currency`. Sums and
   multiples by a quantity are exact; where rounding is needed (a rate) it is `HALF_EVEN` to the currency's minor unit,
   so rounding many amounts has no upward bias. `Money.of` never rounds silently: 1.005 USD or 500.50 JPY is an error.
+  It checks the range (`MoneyOverflowException` beyond 9,999,999,999.99) and then the decimal places before it scales
+  an amount, and writes a refused one with `toString()`, so an amount it cannot hold fails at once: `setScale` needs
+  over half a minute for 1e-100000000, and `toPlainString()` of 1e-999999999 is a billion characters. The notification
+  consumers build `Money` from event amounts, which the event contract checks as doubles, where 1e-999999999 is 0.
   Adding amounts of two currencies throws `CurrencyMismatchException`. Nothing on the money path uses `double` or
   `float` (the cart total used to be summed through `CAST(... AS DOUBLE PRECISION)`; it is now the `Money` sum of the
   lines).
