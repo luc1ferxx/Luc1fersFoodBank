@@ -73,6 +73,9 @@ API errors use a consistent JSON shape and include the OpenTelemetry trace id, w
 }
 ```
 
-A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: no body, invalid
-JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id, which Jackson would
-otherwise cut to its whole part before validation (`spring.jackson.deserialization.accept-float-as-int: false`).
+A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
+that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,
+which Jackson would otherwise cut to its whole part before validation
+(`spring.jackson.deserialization.accept-float-as-int: false`). Two endpoints take an optional body:
+`POST /payments/checkout` answers a missing one with `400 BAD_REQUEST` and the message `Payment details are required`,
+and `POST /after-sales/cases/{caseId}/escalate` goes ahead without one, with no note.

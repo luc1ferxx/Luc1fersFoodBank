@@ -197,7 +197,7 @@ class ApiContractIntegrationTests {
      * An empty body, a fraction for a whole number, a parameter of the wrong type and a missing header get 400 with a
      * fixed message, not the framework's: that names the controller method's Java signature for the missing body and
      * the field's Java type for the fraction, quotes the value for the type mismatch and names the parameter's Java
-     * type for the missing header.
+     * type for the missing header. The payment checkout takes its body as optional and answers a missing one itself.
      */
     @Test
     void malformedRequests_shouldAnswer400WithAFixedMessage() throws Exception {
@@ -227,6 +227,11 @@ class ApiContractIntegrationTests {
                 .andExpect(jsonPath("$.message").value("Malformed or missing request body"))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.path").value("/signup"));
+
+        mockMvc.perform(post("/payments/checkout").session(session).header("Idempotency-Key", "no-body-" + email))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Payment details are required"));
 
         mockMvc.perform(put("/cart/items/{orderItemId}", 1)
                         .session(session)
