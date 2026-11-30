@@ -94,7 +94,10 @@ account (`last_login_at`, or the failed attempts) run in the security filter cha
 `ApiExceptionHandler` does not reach; it answers and logs the same ("... POST /login: ..."), and so it does when the
 lookup or the update gets no pooled connection within `connection-timeout` (2 s): the same `503` with `Retry-After`,
 and a WARN line that names the pool's exception (`CannotGetJdbcConnectionException` from the lookup,
-`CannotCreateTransactionException` from the update), where the API's 503 of a saturated pool has neither. A right
+`CannotCreateTransactionException` from the update; with read replicas on, as in staging and prod,
+`TransientDataAccessResourceException` from both, followed by the statement and Hikari's "Connection is not
+available" message, because the lazy proxy of section 11 defers the physical connection to the first statement), where
+the API's 503 of a saturated pool has neither. A right
 password records its login inside the authentication, before Spring Security saves the signed-in session, so a busy
 database fails that login as a whole: right and wrong passwords then get the same `503`, no session and no failed
 attempt, and the answer says nothing about the password (pods of the previous release still tell them apart, section
