@@ -336,9 +336,9 @@ app:
     months-ahead: ${PARTITIONS_MONTHS_AHEAD:3}
     fixed-delay-ms: ${PARTITIONS_FIXED_DELAY_MS:3600000}
     initial-delay-ms: ${PARTITIONS_INITIAL_DELAY_MS:60000}
-    # Creating or dropping a partition locks the parent table for a moment; give up after this instead of queueing
-    # inserts behind a long-running query.
-    lock-timeout: ${PARTITIONS_LOCK_TIMEOUT:5s}
+    # Creating or dropping a partition locks the parent table for a moment; each lock wait gives up after this. Keep it
+    # below the pool's lock_timeout (connection-init-sql): writes queued behind the waiting job give up after that.
+    lock-timeout: ${PARTITIONS_LOCK_TIMEOUT:1s}
   # 64-bit Snowflake ids (public order numbers, orders.order_no): each running instance needs its own worker id
   # (0-1022). static: APP_IDS_WORKER_ID (default 0, one local instance); lease: leased from snowflake_worker_leases
   # (Kubernetes Deployment, PostgreSQL only). docs/operations.md section 8.

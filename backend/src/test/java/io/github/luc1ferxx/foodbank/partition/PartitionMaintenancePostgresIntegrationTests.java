@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -20,6 +21,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -81,6 +83,9 @@ class PartitionMaintenancePostgresIntegrationTests {
 
     @Autowired
     private DataSource dataSource;
+
+    @Value("${app.partitions.lock-timeout}")
+    private Duration configuredLockTimeout;
 
 
     @Test
@@ -244,6 +249,44 @@ class PartitionMaintenancePostgresIntegrationTests {
         Assertions.assertTrue(catalog.relationExists(partition));
         Assertions.assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM order_status_history WHERE order_id = ?", Integer.class, orderId));
+    }
+
+
+    /**
+     * A lock request that waits queues later conflicting requests behind it, so with the configured
+     * app.partitions.lock-timeout the job must give up before a write queued behind it reaches the pool's lock_timeout.
+     */
+    @Test
+    void maintain_shouldStopWaitingForALockBeforeTheWritesQueuedBehindItGiveUp() throws Exception {
+        LocalDateTime inTwentyFourYears = LocalDateTime.now().plusYears(24);
+        MeterRegistry registry = new SimpleMeterRegistry();
+        // Without cleanup, so the run drops nothing.
+        PartitionMaintenanceService configured = new PartitionMaintenanceService(true, false, 3, configuredLockTimeout,
+                Duration.ofDays(14), Duration.ZERO, Duration.ZERO, 1000, catalog, jdbcTemplate, transactionManager,
+                registry);
+        ExecutorService job = Executors.newSingleThreadExecutor();
+        try (Connection longRead = dataSource.getConnection()) {
+            longRead.setAutoCommit(false);
+            // A long read of audit_log (a report; pg_dump takes this lock) holds it until its transaction ends.
+            try (Statement read = longRead.createStatement()) {
+                read.execute("LOCK TABLE audit_log IN ACCESS SHARE MODE");
+            }
+            Future<?> run = job.submit(() -> configured.maintainPartitions(inTwentyFourYears));
+            // The new month's partition needs ACCESS EXCLUSIVE on audit_log: the job waits for the read.
+            awaitDoneOrWaitingForALock(jdbcTemplate, run, "audit_log");
+            // An audited action queues behind the job's request, through the pool, and commits once the job gives up.
+            Assertions.assertEquals(1, jdbcTemplate.update("""
+                    INSERT INTO audit_log (actor_role, action, target_type, target_id, occurred_at)
+                    VALUES ('ROLE_ADMIN', 'lock.queue.test', 'order', 'queued', LOCALTIMESTAMP)
+                    """));
+            longRead.rollback();
+            run.get(30, TimeUnit.SECONDS);
+        } finally {
+            job.shutdownNow();
+        }
+
+        Assertions.assertEquals(1.0, registry.counter("onlineorder.partitions.maintenance.failures", "table",
+                "audit_log").count(), "the job gave up waiting for the lock");
     }
 
 

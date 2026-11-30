@@ -476,7 +476,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `JAVA_OPTS` | see the image | image |
 | `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 8) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
-| `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 5s, true | - |
+| `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
 | `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12 | - |
 | `PUSH_FANOUT`, `PUSH_CHANNEL`, `PUSH_STREAM_TIMEOUT`, `PUSH_KEEPALIVE_INTERVAL`, `PUSH_PROBE_INTERVAL`, `PUSH_MAX_STREAMS_PER_USER`, `PUSH_MAX_STREAMS` | `redis`, `onlineorder:push:v1`, 30m, 25s, 30s, 5, 2000 (section 13) | - |
 
@@ -943,8 +943,13 @@ takes them: for a new `order_status_history` partition first `orders` (SHARE ROW
 then the parent table alone and its default partition (ACCESS EXCLUSIVE). Reads and writes of the table wait for a
 moment; when rows move out of the default partition they wait until the move commits, then go to the new partition,
 so a row written meanwhile is neither lost nor left in the default partition, and the job cannot deadlock with a
-status change that holds its order. `PARTITIONS_LOCK_TIMEOUT` (5s) makes the step give up instead of queueing every
-insert behind a long-running query, and the next run retries.
+status change that holds its order. `PARTITIONS_LOCK_TIMEOUT` (1s) bounds each of these waits, so a step gives up
+instead of queueing every insert behind a long-running query, and the next run retries. Keep it below the pool's
+`lock_timeout` (3 s, `DATABASE_LOCK_TIMEOUT_MS`): while the job waits for a lock, later requests that conflict with it
+queue behind the job's (for ACCESS EXCLUSIVE reads and writes of the table, for `orders` writes), so with a setting at
+or above the pool's they can fail first, with `55P03` (a `503` for a request, section 1). The waits add up for a new
+`order_status_history` partition, which holds each lock it got while it waits for the next: a write of `orders` can
+wait through all three, up to about three times the setting.
 `MaintenanceCleanupService` skips the partitioned tables. Turning `PARTITIONS_MAINTENANCE_ENABLED` off also stops
 retention for them.
 
@@ -970,7 +975,7 @@ Alerts and what to do:
 
   ```sql
   BEGIN;
-  SET LOCAL lock_timeout = '5s';
+  SET LOCAL lock_timeout = '1s';                          -- below the pool's 3 s, like PARTITIONS_LOCK_TIMEOUT
   LOCK TABLE orders IN SHARE ROW EXCLUSIVE MODE;          -- order_status_history only
   LOCK TABLE ONLY audit_log IN ACCESS EXCLUSIVE MODE;
   LOCK TABLE audit_log_default IN ACCESS EXCLUSIVE MODE;
