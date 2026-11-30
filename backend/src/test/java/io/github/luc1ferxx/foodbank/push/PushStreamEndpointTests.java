@@ -52,8 +52,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * GET /events/stream through the security chain and Spring MVC async (MockMvc), and once over a real socket: who may
  * open a stream (401, 403 for a deactivated merchant or rider, 429 and 503 at the limits), what it sends (retry first,
  * a signal once the writer's transaction committed, nothing for a rollback, forbidden after a deactivation) and how it
- * ends (its own timeout, the instance shutting down). The keepalive tick is called directly; its thread only runs
- * hourly here.
+ * ends (its own timeout, the instance shutting down). The keepalive tick and the re-check of the staff streams are
+ * called directly; their threads only run hourly here.
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -168,12 +168,14 @@ class PushStreamEndpointTests {
         awaitContent(response, OPEN + "event: signal\ndata: {\"topic\":\"merchant.after_sales\"}\n\n");
 
         housekeeping.tick();
+        housekeeping.checkAccess();
         Assertions.assertEquals(OPEN + "event: signal\ndata: {\"topic\":\"merchant.after_sales\"}\n\n:keepalive\n\n",
                 contentOf(response), "an active merchant keeps the stream");
 
         staffProvisioningService.setMerchantActive(merchant.merchantId(), false, AuditActor.admin(admin.id()));
         CountDownLatch completed = dispatched(stream);
         housekeeping.tick();
+        housekeeping.checkAccess();
 
         Assertions.assertTrue(completed.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "the stream was completed");
         Assertions.assertTrue(contentOf(response).endsWith(":keepalive\n\nevent: forbidden\ndata: {}\n\n"),
@@ -202,7 +204,7 @@ class PushStreamEndpointTests {
 
         staffProvisioningService.updateRider(rider.riderId(), false, null, AuditActor.admin(admin.id()));
         CountDownLatch completed = dispatched(stream);
-        housekeeping.tick();
+        housekeeping.checkAccess();
 
         Assertions.assertTrue(completed.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "the stream was completed");
         Assertions.assertTrue(contentOf(stream.getResponse()).endsWith("event: forbidden\ndata: {}\n\n"));

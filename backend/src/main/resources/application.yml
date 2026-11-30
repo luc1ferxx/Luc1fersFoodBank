@@ -391,8 +391,9 @@ app:
     # A stream is completed after this long and the browser reconnects (EventSource, retry: 5000). The stream's own
     # async timeout, so spring.mvc.async.request-timeout and Tomcat's 30s default do not cut it.
     stream-timeout: ${PUSH_STREAM_TIMEOUT:30m}
-    # A ":keepalive" comment to every stream, from one thread of its own ("push-keepalive", not a TaskScheduler bean),
-    # which also re-checks the active flag of merchant and rider streams. Keep it well below every proxy's read
+    # A ":keepalive" comment to every stream, from one thread of its own ("push-keepalive", not a TaskScheduler bean).
+    # Another one ("push-access-check") re-checks the active flag of merchant and rider streams one interval after its
+    # previous re-check ended, so a slow database never delays a keepalive. Keep it well below every proxy's read
     # timeout (the ingress allows 120s on /events/stream).
     keepalive-interval: ${PUSH_KEEPALIVE_INTERVAL:25s}
     # With the redis fan-out, every instance publishes a probe to itself this often on the ":probe" sibling of the

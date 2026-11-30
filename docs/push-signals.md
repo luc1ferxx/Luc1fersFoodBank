@@ -58,12 +58,13 @@ Redis down (publishing fails open: logged, counted, the transaction stands), a m
 dropped connection lose signals, and the client re-reads every list on each (re)connect while the fallback poll
 covers the rest. `app.push.fanout=local` skips Redis and delivers in-process only (the `h2` profile and the tests).
 
-On each keepalive the server re-checks the active flag of every merchant and rider stream (on the primary) and closes
-a deactivated one with `event: forbidden`. A stream ends after `app.push.stream-timeout` (30 minutes) and the browser
-reconnects; on shutdown an instance completes its streams before Tomcat's graceful shutdown, so the browsers move to
-another pod instead of holding this one. The keepalive runs on its own `push-keepalive` thread, not on a
-`TaskScheduler` bean. On Kubernetes, `/events/stream` has its own Ingress with a 120-second read timeout and response
-buffering off ([docs/operations.md](operations.md) section 13).
+One keepalive interval after its previous round ended, the server re-checks the active flag of every merchant and
+rider stream (on the primary) and closes a deactivated one with `event: forbidden`. A stream ends after
+`app.push.stream-timeout` (30 minutes) and the browser reconnects; on shutdown an instance completes its streams before
+Tomcat's graceful shutdown, so the browsers move to another pod instead of holding this one. The keepalive runs on its
+own `push-keepalive` thread and the re-check on another, `push-access-check` (neither is a `TaskScheduler` bean), so a
+slow database delays only the re-check, never a keepalive. On Kubernetes, `/events/stream` has its own Ingress with a
+120-second read timeout and response buffering off ([docs/operations.md](operations.md) section 13).
 
 | Key | Default | Purpose |
 | --- | --- | --- |

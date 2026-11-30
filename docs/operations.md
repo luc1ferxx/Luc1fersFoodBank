@@ -1708,7 +1708,8 @@ polling, never to wrong data.
 
 | Thread | Does |
 | --- | --- |
-| `push-keepalive` | Every `PUSH_KEEPALIVE_INTERVAL` (25s): `:keepalive` to every stream (finds the clients that went away), then the active flag of every merchant and rider stream, read from the primary; a deactivated login gets `event: forbidden` and its stream ends |
+| `push-keepalive` | Every `PUSH_KEEPALIVE_INTERVAL` (25s): `:keepalive` to every stream (finds the clients that went away). It reads nothing from the database, so a slow or unreachable database never delays a keepalive |
+| `push-access-check` | One `PUSH_KEEPALIVE_INTERVAL` after its previous round ended: the active flag of every merchant and rider stream, read from the primary; a deactivated login gets `event: forbidden` and its stream ends, and a check that fails keeps the stream |
 | `push-publisher` | The Redis `PUBLISH` of each committed signal (`PUSH_FANOUT=redis`), so a writer never waits for Redis |
 | `push-delivery` | Writes each signal the subscription received to this pod's streams of its recipient |
 | `push-subscriber` | Starts the subscription in the background and retries it (1s, doubling to 30s) while Redis is unreachable at startup; afterwards Lettuce reconnects and subscribes again by itself. Once the subscription started, every `PUSH_PROBE_INTERVAL` (30s) it publishes a probe on the `:probe` channel and checks that the previous one came back, which feeds `onlineorder_push_subscribed` |
