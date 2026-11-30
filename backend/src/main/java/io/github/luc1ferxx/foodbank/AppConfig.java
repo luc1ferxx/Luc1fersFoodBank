@@ -39,6 +39,7 @@ import org.springframework.security.web.authentication.logout.HttpStatusReturnin
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
 
 import java.io.IOException;
@@ -122,10 +123,11 @@ public class AppConfig {
                 .authenticationManager(recordingLogin)
                 // No CSRF token (CodeQL java/spring-disabled-csrf-protection, accepted): the API is JSON over fetch
                 // from the same origin, and the session cookie is SameSite=Lax (application.yml), so a browser sends
-                // it on no cross-site POST, PUT, PATCH or DELETE, the login form included. What Lax leaves open is
-                // login CSRF (a cross-site form logging the victim into the attacker's account), a small risk for a
-                // demo whose accounts hold no payment data; a token would also need every fetch in the frontend to
-                // read and send it.
+                // it on no cross-site POST, PUT, PATCH or DELETE, the login form included. It does send it on a
+                // top-level cross-site GET, so logout answers POST only (below). What Lax leaves open is login CSRF
+                // (a cross-site form logging the victim into the attacker's account), a small risk for a demo whose
+                // accounts hold no payment data; a token would also need every fetch in the frontend to read and
+                // send it.
                 .csrf(AbstractHttpConfigurer::disable)
                 .addFilterBefore(rateLimitingFilter, UsernamePasswordAuthenticationFilter.class)
                 .headers(headers -> headers
@@ -240,6 +242,8 @@ public class AppConfig {
                         })
                 )
                 .logout(logout -> logout
+                        // POST only: with CSRF off, Spring Security also logs out on GET, PUT and DELETE /logout.
+                        .logoutRequestMatcher(PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/logout"))
                         .deleteCookies("SESSION", "JSESSIONID")
                         .logoutSuccessHandler(new HttpStatusReturningLogoutSuccessHandler(HttpStatus.OK))
                 );

@@ -48,6 +48,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -334,6 +335,25 @@ class ApiContractIntegrationTests {
                 .andExpect(jsonPath("$.trace_id").value("a3ce929d0e0e47364bf92f3577b34da6"))
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.path").value("/cart"));
+    }
+
+
+    /**
+     * Only a POST ends the session; a signed-in GET, PUT or DELETE is an unknown path (404). With CSRF off, Spring
+     * Security's default logout matcher also takes those three, and a browser sends the SameSite=Lax session cookie
+     * on a top-level GET from another site, so a link there signed the user out.
+     */
+    @Test
+    void logout_shouldEndTheSessionOnlyOnPost() throws Exception {
+        MockHttpSession session = signUpAndLogIn("logout-");
+
+        for (MockHttpServletRequestBuilder notPost : List.of(get("/logout"), put("/logout"), delete("/logout"))) {
+            mockMvc.perform(notPost.session(session)).andExpect(status().isNotFound());
+            mockMvc.perform(get("/me").session(session)).andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/logout").session(session)).andExpect(status().isOk());
+        mockMvc.perform(get("/me").session(session)).andExpect(status().isUnauthorized());
     }
 
 
