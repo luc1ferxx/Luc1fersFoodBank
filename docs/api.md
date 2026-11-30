@@ -4,7 +4,7 @@
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/signup` | Create a customer account, body `email`, `password`, `first_name`, `last_name`; a password over 72 bytes in UTF-8 (the most BCrypt takes; a character outside ASCII takes 2 to 4) is `400 BAD_REQUEST` "Password must be at most 72 bytes" |
+| `POST` | `/signup` | Create a customer account, body `email`, `password`, `first_name`, `last_name`; a password over 72 bytes in UTF-8 (the most BCrypt takes; a character outside ASCII takes 2 to 4) is `400 BAD_REQUEST` "Password must be at most 72 bytes", and a first or last name over 100 characters is `400 VALIDATION_FAILED` |
 | `POST` | `/login` | Start a server-side session |
 | `POST` | `/logout` | End the session |
 | `GET` | `/me` | Read current session user: `roles`, plus the bound `merchant` / `rider` (or `null`) for staff logins |
@@ -84,6 +84,8 @@ no type the API writes, such as `application/xml` or `text/plain`, gets no body.
 A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
 that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,
 which Jackson would otherwise cut to its whole part before validation
-(`spring.jackson.deserialization.accept-float-as-int: false`). Two endpoints take an optional body:
+(`spring.jackson.deserialization.accept-float-as-int: false`), or a body over 1 MiB, which Jackson refuses once it has
+read that much (`spring.jackson.factory.constraints.read.max-document-length`, the Ingress's `proxy-body-size`; see
+[Security and Abuse Controls](correctness.md#security-and-abuse-controls)). Two endpoints take an optional body:
 `POST /payments/checkout` answers a missing one with `400 BAD_REQUEST` and the message `Payment details are required`,
 and `POST /after-sales/cases/{caseId}/escalate` goes ahead without one, with no note.

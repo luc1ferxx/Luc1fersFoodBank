@@ -227,6 +227,41 @@ class ApiContractIntegrationTests {
 
 
     /**
+     * A first or last name takes at most 100 characters. A body over 1 MiB, the Ingress's limit, is refused while it
+     * is read (spring.jackson.factory.constraints.read.max-document-length), before validation could look at it:
+     * Jackson's own limits let a string of 100,000,000 characters through.
+     */
+    @Test
+    void signup_whenANameIsOver100CharactersOrTheBodyOver1MiB_shouldAnswer400AndCreateNoAccount() throws Exception {
+        String email = "long-name-" + System.nanoTime() + "@example.com";
+        String signup = """
+                {"email": "%s", "password": "demo123", "first_name": "%s", "last_name": "%s"}
+                """;
+
+        for (String tooLong : List.of(
+                signup.formatted(email, "n".repeat(101), "Name"),
+                signup.formatted(email, "Long", "n".repeat(101)))) {
+            mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(tooLong))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup.formatted(email, "Long", "n".repeat(2_000_000))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Malformed or missing request body"));
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, email));
+
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup.formatted(email, "n".repeat(100), "n".repeat(100))))
+                .andExpect(status().isCreated());
+    }
+
+
+    /**
      * An empty body, a fraction for a whole number, a parameter of the wrong type and a missing header get 400 with a
      * fixed message, not the framework's: that names the controller method's Java signature for the missing body and
      * the field's Java type for the fraction, quotes the value for the type mismatch and names the parameter's Java

@@ -78,11 +78,11 @@ function SignupForm({
       <div className="two-fields">
         <label>
           First name
-          <input name="first_name" required />
+          <input name="first_name" maxLength={100} required />
         </label>
         <label>
           Last name
-          <input name="last_name" required />
+          <input name="last_name" maxLength={100} required />
         </label>
       </div>
       <button className="primary-button" type="submit" disabled={pending}>

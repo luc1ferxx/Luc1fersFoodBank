@@ -37,7 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Staff provisioning and the riders' own actions in the operations audit log: every change writes one entry with
  * the login that made it (the admin, or the rider as ROLE_RIDER) in the change's transaction; a repeat that changes
- * nothing and a refused request (409, 404) write none; no password reaches the entry.
+ * nothing and a refused request (409, 404, 400) write none; no password reaches the entry.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +
@@ -116,6 +116,23 @@ class StaffAuditIntegrationTests {
                 .andExpect(jsonPath("$.message").value("Password must be at most 72 bytes"));
         Assertions.assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, longPasswordEmail));
+        // A merchant's or a rider's first or last name over 100 characters is refused before the service runs.
+        String longNameEmail = "audit-long-name-" + System.nanoTime() + "@example.com";
+        Map<String, String> staffBodies = Map.of(
+                "/admin/merchants", createBody(longNameEmail, "\"restaurant_id\": 1"),
+                "/admin/riders", createBody(longNameEmail, "\"phone\": \"(408) 555-0142\""));
+        for (Map.Entry<String, String> staff : staffBodies.entrySet()) {
+            for (String name : List.of("\"Audit\"", "\"Staff\"")) {
+                mockMvc.perform(post(staff.getKey())
+                                .session(admin)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(staff.getValue().replace(name, "\"" + "n".repeat(101) + "\"")))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+            }
+        }
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, longNameEmail));
 
         // Deactivating twice is one change; reactivating is another.
         for (boolean active : List.of(false, false, true)) {

@@ -7,8 +7,8 @@ import jakarta.validation.constraints.Size;
 
 
 /**
- * POST /admin/riders. Email and password are validated like POST /signup. The rider's display name is the first and
- * last name (the email when both are blank).
+ * POST /admin/riders. Email, password and names are validated like POST /signup. The rider's display name is the
+ * first and last name (the email when both are blank).
  */
 public record CreateRiderBody(
         @Email
@@ -16,7 +16,9 @@ public record CreateRiderBody(
         String email,
         @NotBlank
         String password,
+        @Size(max = 100)
         String firstName,
+        @Size(max = 100)
         String lastName,
         @Size(max = 40)
         String phone
