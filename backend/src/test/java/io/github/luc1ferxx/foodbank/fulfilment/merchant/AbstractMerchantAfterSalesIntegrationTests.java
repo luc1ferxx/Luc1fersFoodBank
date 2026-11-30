@@ -253,6 +253,10 @@ abstract class AbstractMerchantAfterSalesIntegrationTests {
         answer(burgerKing, caseId, "offer", "{\"amount\": " + order.total().amount().toPlainString() + "}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(outOfRange));
+        // Read exactly (1000 at scale -2147483647): stripping its zeros would overflow the scale.
+        answer(burgerKing, caseId, "offer", "{\"amount\": 1000e2147483647}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(outOfRange));
         answer(burgerKing, caseId, "offer", "{\"amount\": 1.005}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("BAD_REQUEST"))

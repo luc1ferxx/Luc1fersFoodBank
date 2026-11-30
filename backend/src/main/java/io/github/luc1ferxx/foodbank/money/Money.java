@@ -56,29 +56,28 @@ public record Money(BigDecimal amount, Currency currency) implements Comparable<
     public Money {
         Objects.requireNonNull(amount, "amount");
         requireSupported(Objects.requireNonNull(currency, "currency"));
-        BigDecimal normalized;
-        try {
-            normalized = amount.setScale(SCALE, RoundingMode.UNNECESSARY);
-        } catch (ArithmeticException ex) {
-            throw new IllegalArgumentException(
-                    "Amount " + amount.toPlainString() + " " + currency.getCurrencyCode() + " has more than " + SCALE
-                            + " decimal places",
-                    ex
+        // Range, then decimal places, then setScale: stripping 1000e2147483647 overflows the scale, and setScale needs
+        // over half a minute for 1e-100000000. The messages use toString(), since toPlainString() of 1e-999999999 is a
+        // billion characters.
+        if (amount.abs().compareTo(MAX_AMOUNT) > 0) {
+            throw new MoneyOverflowException(
+                    "Amount " + amount + " " + currency.getCurrencyCode() + " exceeds " + MAX_AMOUNT.toPlainString()
             );
         }
-        if (normalized.stripTrailingZeros().scale() > currency.getDefaultFractionDigits()) {
+        int decimalPlaces = amount.stripTrailingZeros().scale();
+        if (decimalPlaces > SCALE) {
             throw new IllegalArgumentException(
-                    "Amount " + amount.toPlainString() + " " + currency.getCurrencyCode() + " has more decimal places "
+                    "Amount " + amount + " " + currency.getCurrencyCode() + " has more than " + SCALE
+                            + " decimal places"
+            );
+        }
+        if (decimalPlaces > currency.getDefaultFractionDigits()) {
+            throw new IllegalArgumentException(
+                    "Amount " + amount + " " + currency.getCurrencyCode() + " has more decimal places "
                             + "than the currency's " + currency.getDefaultFractionDigits()
             );
         }
-        if (normalized.abs().compareTo(MAX_AMOUNT) > 0) {
-            throw new MoneyOverflowException(
-                    "Amount " + normalized.toPlainString() + " " + currency.getCurrencyCode() + " exceeds "
-                            + MAX_AMOUNT.toPlainString()
-            );
-        }
-        amount = normalized;
+        amount = amount.setScale(SCALE, RoundingMode.UNNECESSARY);
     }
 
 

@@ -349,21 +349,22 @@ groups:
           description: The automatic refund of these cancellations will be given up before the gateway is called, and an admin retry fails the same way. The WARN log "Order ... was cancelled with a refund of ..." names the order, the payment and the case; support refunds them by hand (docs/operations.md section 12).
 
       # Push signals (docs/operations.md section 13). A committed change is handed to the push-publisher thread, which
-      # PUBLISHes it on Redis; a signal it cannot hand on (Redis unreachable or slower than spring.data.redis.timeout,
-      # or the 10,000-signal queue full behind a stuck publish) counts once here and is lost: the consoles of its
+      # PUBLISHes it on Redis, and every instance's push-delivery thread writes the signals it receives to its streams.
+      # A signal one of them cannot hand on (a publish to Redis unreachable or slower than spring.data.redis.timeout,
+      # or a 10,000-signal queue full behind its stuck thread) counts once here and is lost: the consoles of its
       # recipient learn of the change on their next fallback poll (60 s). The counter is registered at zero on startup,
       # so increase() sees the first failure. Only writes publish, so sparse failing traffic (no write for 5 minutes)
       # lets the `for` restart; a Redis outage shows in the sessions, the catalog cache and
       # OnlineOrderRateLimiterFailingOpen as well, and failures here alone point at pub/sub (an ACL without PUBLISH)
-      # or at the publisher thread.
+      # or at a stuck push-publisher or push-delivery thread.
       - alert: OnlineOrderPushPublishFailures
         expr: sum(increase(onlineorder_push_publish_failures_total{application="OnlineOrder"}[5m])) > 0
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: Push signals are lost before Redis
-          description: '{{ $value | humanize }} push signal(s) could not be published in the last 5 minutes, and publishes have kept failing for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. The WARN log "Could not publish a push signal on Redis channel ..." (one per streak) has the cause; check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1 (docs/operations.md section 13).'
+          summary: Push signals are lost before they reach the streams
+          description: '{{ $value | humanize }} push signal(s) could not be handed on in the last 5 minutes, and signals have kept being lost for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. A failed publish logs the WARN "Could not publish a push signal on Redis channel ..." (one per streak) with its cause: check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1. Without that WARN, the push-publisher or push-delivery queue of an instance is full behind its stuck thread, which a thread dump shows (docs/operations.md section 13).'
 
       # Every instance subscribes to the channel on its push-subscriber thread and writes what it receives to its own
       # streams. To know that it still receives, each instance also subscribes to the sibling channel
@@ -371,8 +372,8 @@ groups:
       # {"probe":"<its id>","seq":N}; onlineorder_push_subscribed is 1 while its own probe comes back before the next
       # one (every other instance's probe is ignored) and 0 while it does not, or while the probe cannot be published.
       # 0 means its own probe did not come back: it is not subscribed (Redis restarted and Lettuce has not subscribed
-      # again) while publishing fine, or it cannot reach Redis at all; either way its streams get keepalives only, and
-      # its consoles fall back to the 60 s poll. A fresh instance reads 0 only until its first probe returns
+      # again) while publishing fine, it cannot reach Redis at all, or its push-delivery thread, which handles the
+      # probes too, is stuck; either way its streams get keepalives only, and its consoles fall back to the 60 s poll. A fresh instance reads 0 only until its first probe returns
       # (milliseconds), well within the `for`. Pods of two
       # releases with different PUSH_CHANNEL values each probe their own channel, so the gauge does not see that split
       # (those pods do not see each other's signals during the rollout, which costs the fallback polls). With
@@ -384,7 +385,7 @@ groups:
           severity: warning
         annotations:
           summary: Push subscription down on {{ $labels.instance }}
-          description: 'Instance {{ $labels.instance }} has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1 or cannot reach Redis, so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
+          description: 'Instance {{ $labels.instance }} has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1, cannot reach Redis, or its push-delivery thread is stuck (a thread dump shows it), so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
 
       # A stream connect is answered 503 when the instance already holds app.push.max-streams (2000), while it shuts
       # down, or when the login lookups at connect (merchant and rider bindings) cannot reach the database. The browser

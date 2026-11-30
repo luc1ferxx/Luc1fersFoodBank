@@ -62,17 +62,18 @@ public class CustomerService {
                 .build();
         try {
             userDetailsManager.createUser(user);
-            customerRepository.updateNameByEmail(email, firstName, lastName);
-
-            CustomerEntity savedCustomer = customerRepository.findByEmail(email);
-            if (savedCustomer == null) {
-                throw new ConflictException("Unable to create customer profile");
-            }
-            Money emptyTotal = Money.zero(Money.LEGACY_CURRENCY);
-            cartRepository.save(new CartEntity(null, savedCustomer.id(), emptyTotal.amount(), emptyTotal.currencyCode()));
         } catch (DataIntegrityViolationException ex) {
+            // Only the login's insert can find the email taken: a failure after it is not answered as one.
             throw new ConflictException("Email already exists");
         }
+        customerRepository.updateNameByEmail(email, firstName, lastName);
+
+        CustomerEntity savedCustomer = customerRepository.findByEmail(email);
+        if (savedCustomer == null) {
+            throw new ConflictException("Unable to create customer profile");
+        }
+        Money emptyTotal = Money.zero(Money.LEGACY_CURRENCY);
+        cartRepository.save(new CartEntity(null, savedCustomer.id(), emptyTotal.amount(), emptyTotal.currencyCode()));
     }
 
 
@@ -126,8 +127,13 @@ public class CustomerService {
         if (email == null || email.isBlank()) {
             return;
         }
+        String normalizedEmail = email.trim().toLowerCase();
+        // No login holds a NUL (PostgreSQL refuses one, 22021); checked after the trim, so a trailing one still counts.
+        if (normalizedEmail.indexOf('\0') >= 0) {
+            return;
+        }
         customerRepository.recordFailedLoginAttempt(
-                email.trim().toLowerCase(),
+                normalizedEmail,
                 LocalDateTime.now().plusMinutes(LOGIN_LOCK_MINUTES),
                 LOGIN_LOCK_THRESHOLD
         );

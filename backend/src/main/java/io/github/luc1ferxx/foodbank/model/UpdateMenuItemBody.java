@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.model;
 
 
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Pattern;
@@ -24,6 +25,8 @@ public record UpdateMenuItemBody(
         @Size(max = 2000)
         String description,
         @DecimalMin("0.00")
+        // Hibernate Validator's @Digits computes precision - scale in int, so 1e2147483647 passes it.
+        @DecimalMax("99999999.99")
         @Digits(integer = 8, fraction = 2)
         BigDecimal price,
         @Pattern(regexp = "[A-Z]{3}", message = "must be an ISO 4217 code of three upper-case letters")

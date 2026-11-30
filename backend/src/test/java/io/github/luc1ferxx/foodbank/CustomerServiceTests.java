@@ -95,6 +95,25 @@ class CustomerServiceTests {
     }
 
 
+    /**
+     * Only the login's insert can find the email taken. A name PostgreSQL refuses (a NUL: SQL state 22021, which
+     * Spring translates to DataIntegrityViolationException) was answered 409 "Email already exists".
+     */
+    @Test
+    void signUp_whenAStepAfterTheInsertFails_shouldNotAnswerThatTheEmailExists() {
+        DataIntegrityViolationException refused = new DataIntegrityViolationException("invalid byte sequence");
+        Mockito.doThrow(refused)
+                .when(customerRepository)
+                .updateNameByEmail(Mockito.anyString(), Mockito.any(), Mockito.any());
+
+        Assertions.assertSame(refused, Assertions.assertThrows(DataIntegrityViolationException.class, () ->
+                customerService.signUp("user@example.com", "password", "Ada", "Lovelace")
+        ));
+
+        Mockito.verifyNoInteractions(cartRepository);
+    }
+
+
     @Test
     void createStaffLogin_shouldCreateAnEncodedLoginWithOnlyTheStaffRoleAndNoCart() {
         CustomerEntity login = new CustomerEntity(
@@ -139,6 +158,29 @@ class CustomerServiceTests {
     @Test
     void recordFailedLoginAttempt_shouldIncrementFailureCountAndLockAccountAtThreshold() {
         customerService.recordFailedLoginAttempt("user@example.com");
+
+        Mockito.verify(customerRepository).recordFailedLoginAttempt(Mockito.eq("user@example.com"), Mockito.any(), Mockito.eq(5));
+    }
+
+
+    /**
+     * No login holds a NUL, which PostgreSQL refuses in text (the update failed with SQL state 22021).
+     */
+    @Test
+    void recordFailedLoginAttempt_whenTheEmailHoldsANul_shouldNotTouchTheRepository() {
+        customerService.recordFailedLoginAttempt("ann\u0000x@example.com");
+
+        Mockito.verifyNoInteractions(customerRepository);
+    }
+
+
+    /**
+     * The form login checks the trimmed username, and the trim removes a NUL at either end: that login checked the
+     * password of the account it names, so its failure counts towards that account's lockout.
+     */
+    @Test
+    void recordFailedLoginAttempt_whenANulEndsTheEmail_shouldCountItForTheTrimmedEmail() {
+        customerService.recordFailedLoginAttempt("User@Example.com\u0000");
 
         Mockito.verify(customerRepository).recordFailedLoginAttempt(Mockito.eq("user@example.com"), Mockito.any(), Mockito.eq(5));
     }

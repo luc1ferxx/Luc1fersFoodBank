@@ -33,6 +33,12 @@ spring:
     deserialization:
       # 5.5 for an Integer or Long is a 400: by default Jackson cuts it to 5 before Bean Validation sees it.
       accept-float-as-int: false
+    factory:
+      constraints:
+        read:
+          # 1 MiB, the Ingress's proxy-body-size: reading a longer JSON document fails (a request body gets 400). It
+          # counts bytes for byte input (request bodies, Redis messages) and characters for a String (Kafka records).
+          max-document-length: 1048576
     mapper:
       # Jackson 3 sorts properties alphabetically by default (record components keep their order either way, and
       # every DTO here is a record); declaration order keeps the JSON of any other type as Jackson 2 wrote it.

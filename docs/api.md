@@ -4,7 +4,7 @@
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/signup` | Create a customer account, body `email`, `password`, `first_name`, `last_name`; a password over 72 bytes in UTF-8 (the most BCrypt takes; a character outside ASCII takes 2 to 4) is `400 BAD_REQUEST` "Password must be at most 72 bytes" |
+| `POST` | `/signup` | Create a customer account, body `email`, `password`, `first_name`, `last_name`; a password over 72 bytes in UTF-8 (the most BCrypt takes; a character outside ASCII takes 2 to 4) is `400 BAD_REQUEST` "Password must be at most 72 bytes", and a first or last name over 100 characters or with a control character (U+0000 to U+001F, U+007F) is `400 VALIDATION_FAILED` |
 | `POST` | `/login` | Start a server-side session |
 | `POST` | `/logout` | End the session |
 | `GET` | `/me` | Read current session user: `roles`, plus the bound `merchant` / `rider` (or `null`) for staff logins |
@@ -32,7 +32,7 @@
 | `GET` | `/admin/outbox/events/failed?limit=50` | Inspect failed outbox events |
 | `POST` | `/admin/outbox/events/{eventId}/retry` | Reset failed outbox event to `PENDING` |
 | `POST` | `/admin/outbox/events/{eventId}/abandon` | Give up on a failed event that can never be published (`{"reason": ...}`, audited), releasing the later events of its aggregate |
-| `PATCH` | `/admin/menu-items/{menuItemId}` | Update a menu item's `name`, `description` or `price`; evicts that restaurant's cached menu after commit |
+| `PATCH` | `/admin/menu-items/{menuItemId}` | Update a menu item's `name`, `description` or `price` (0 to 99,999,999.99, at most two decimal places; `400 VALIDATION_FAILED` otherwise); evicts that restaurant's cached menu after commit |
 | `PATCH` | `/admin/restaurants/{restaurantId}` | Update a restaurant's `name`, `address`, `phone` or `image_url`; evicts the cached restaurant list after commit |
 | `GET` | `/admin/menu-items/{menuItemId}/stock` | A menu item's stock limit, `{"menu_item_id": 5, "remaining": 7}`, without `remaining` when the item is unlimited (see [Stock](correctness.md#stock)); `404` for an unknown item |
 | `PUT` | `/admin/menu-items/{menuItemId}/stock` | Set the limit, body `{"remaining": 10}` with a whole number from 0 to 1,000,000: a missing, `null`, non-numeric, fractional (`10.9`, `-0.5`, also `10.0`) or out-of-range `remaining` is `400`, while a numeric string is still read as its number; answers like `GET`; `404` for an unknown item; audited when the limit changed |
@@ -84,6 +84,8 @@ no type the API writes, such as `application/xml` or `text/plain`, gets no body.
 A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
 that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,
 which Jackson would otherwise cut to its whole part before validation
-(`spring.jackson.deserialization.accept-float-as-int: false`). Two endpoints take an optional body:
+(`spring.jackson.deserialization.accept-float-as-int: false`), or a body over 1 MiB, which Jackson refuses once it has
+read that much (`spring.jackson.factory.constraints.read.max-document-length`, the Ingress's `proxy-body-size`; see
+[Security and Abuse Controls](correctness.md#security-and-abuse-controls)). Two endpoints take an optional body:
 `POST /payments/checkout` answers a missing one with `400 BAD_REQUEST` and the message `Payment details are required`,
 and `POST /after-sales/cases/{caseId}/escalate` goes ahead without one, with no note.

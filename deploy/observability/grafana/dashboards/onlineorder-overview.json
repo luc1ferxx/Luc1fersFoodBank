@@ -2642,7 +2642,7 @@
           "exemplar": false
         }
       ],
-      "description": "In red the signals lost before Redis (Redis unreachable or slower than REDIS_TIMEOUT, or the 10,000-signal publisher queue full; OnlineOrderPushPublishFailures after 10 minutes of them): their recipients see the change on the next fallback poll (60 s) instead of at once. Streams refused with 429 (a login past PUSH_MAX_STREAMS_PER_USER on that instance) or 503 (the instance at PUSH_MAX_STREAMS, shutting down, or unable to reach the database for the login lookups; OnlineOrderPushStreamsRefused after 10 minutes): those browsers poll and try the stream again after 30 s, doubling to 5 minutes. The first refusal of a status registers its series and is not counted here."
+      "description": "In red the signals lost before they reach the streams (Redis unreachable or slower than REDIS_TIMEOUT, or the 10,000-signal queue of push-publisher or push-delivery full; OnlineOrderPushPublishFailures after 10 minutes of them): their recipients see the change on the next fallback poll (60 s) instead of at once. Streams refused with 429 (a login past PUSH_MAX_STREAMS_PER_USER on that instance) or 503 (the instance at PUSH_MAX_STREAMS, shutting down, or unable to reach the database for the login lookups; OnlineOrderPushStreamsRefused after 10 minutes): those browsers poll and try the stream again after 30 s, doubling to 5 minutes. The first refusal of a status registers its series and is not counted here."
     },
     {
       "type": "stat",

@@ -103,9 +103,11 @@ database fails that login as a whole: right and wrong passwords then get the sam
 attempt, and the answer says nothing about the password (pods of the previous release still tell them apart, section
 15). Every failed login whose lookup answered makes the update, a locked or disabled account's too, so those get the
 same `503` instead of standing out with a `401` at once; while a lock runs, the update changes neither its count nor
-its end. A lookup that times out or gets no connection also logs Spring Security's own ERROR line with its stack trace
-("An internal error occurred while trying to authenticate the user."); keep that logger as it is, since it reports
-real faults too. A Kafka listener whose transaction fails that way retries the record as a transient failure for up to
+its end. Only a missing or blank username and one that still holds U+0000 once trimmed, which no account can have
+(PostgreSQL refuses the NUL in text), make no update; the NUL one makes no lookup either. A lookup that times out or
+gets no connection also logs Spring Security's own ERROR line with its stack trace ("An internal error occurred while
+trying to authenticate the user."); keep that logger as it is, since it reports real faults too. A Kafka listener
+whose transaction fails that way retries the record as a transient failure for up to
 `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 ### Metrics and the management port
@@ -238,8 +240,8 @@ the onlineorder metrics above, no rule errors and no firing alerts; every dashbo
 | `OnlineOrderRefundGatewaySaturated` | every refund gateway thread was held by a hung call in every 5m window for 10m; no refund is claimed meanwhile (section 12, "A hung gateway") | warning |
 | `OnlineOrderAfterSalesDeadlinesFailing` | after-sales deadlines failed and backed off (`outcome="failed"`) in every 5m window for 15m; their cases stay past their deadline (section 12, "Deadlines") | warning |
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
-| `OnlineOrderPushPublishFailures` | push signals could not be published in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
-| `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel or unable to reach Redis, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
+| `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
+| `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
 | `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, or its database unreachable (section 13) | warning |
 
 On Kubernetes, load the same file into Prometheus (or wrap it in a `PrometheusRule` for the Prometheus Operator) and
@@ -633,8 +635,11 @@ Step 1 belongs in the release commit. Staging deploys on its own once the image 
 (step 2) before pushing the tag; scale production down before approving its deployment.
 
 1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '10s'"` to the overlay's `configMapGenerator` literals. It only
-   applies to Flyway's connections and can stay: when another client (a report, a backup, a `psql` session) holds a
-   lock, V7 fails and rolls back after 10 s instead of queueing all traffic behind it, and the pod retries on restart.
+   applies to Flyway's connections: when another client (a report, a backup, a `psql` session) holds a lock, V7 fails
+   and rolls back after 10 s instead of queueing all traffic behind it, and the pod retries on restart. 10 s can stay
+   for later releases rolled out the same way, with no old pod serving. A release whose migrations run while pods of
+   the previous release serve needs a value below the pool's `lock_timeout` (3 s) instead, since their requests queue
+   behind every lock a migration waits for (sections 14 and 15).
 2. Scale to zero and wait for the old pods to drain:
    `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
    `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`. The
@@ -689,7 +694,7 @@ runs the procedure for `orders` (a key other tables reference) and `idempotency_
      index: `orders_pkey_new ON orders (id_new)`, `idx_orders_customer_created_id_new ON orders (customer_id_new,
      created_at, id_new)`, `uq_idempotency_request_new ON idempotency_requests (customer_id_new, scope,
      idempotency_key)`, ...
-3. Swap in one short transaction: `SET LOCAL lock_timeout = '5s'`, `LOCK TABLE` the table and the tables whose
+3. Swap in one short transaction: `SET LOCAL lock_timeout = '500ms'`, `LOCK TABLE` the table and the tables whose
    foreign keys reference it `IN ACCESS EXCLUSIVE MODE`, then
    - drop the referencing foreign keys of the other tables, then the table's primary key, unique constraints, foreign
      keys and plain indexes on the old columns;
@@ -704,6 +709,17 @@ runs the procedure for `orders` (a key other tables reference) and `idempotency_
      unique constraint, `ALTER INDEX idx_orders_customer_created_id_new RENAME TO idx_orders_customer_created_id` for
      each plain index, and each foreign key (the table's own and the referencing ones) with the inventory's definition
      plus `NOT VALID`.
+
+   Every lock the swap waits for queues the requests on that table behind it, while the swap holds the tables it has
+   already locked. For `orders` those are four waits, then a fifth on `customers` when it drops `fk_order_customer`,
+   and a request can wait through all of them: 500 ms keeps the five below the pool's `lock_timeout` (3 s), so the
+   queued requests go through when the swap gives up. `customers` takes more: itself and the five tables whose foreign
+   keys reference it (`carts`, `orders`, `order_notifications`, `idempotency_requests`, `merchant_accounts`), six
+   waits, so use `400ms` for its swap. Keep the number of waits times the setting below 3 s. A swap that gives up rolls back and is simply run again. A wait
+   this short does not get a regular autovacuum of those tables cancelled: PostgreSQL cancels one that blocks a lock
+   request only once the request has waited `deadlock_timeout` (1 s by default). So if the swap keeps giving up, look
+   for one (`SELECT pid, query FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'`; the query names the
+   table) and end it with `SELECT pg_cancel_backend(<pid>)`.
 4. `ALTER TABLE ... VALIDATE CONSTRAINT` each of those foreign keys (no write lock). Run the inventory again into
    `after.txt`: `diff before.txt after.txt` must print nothing, which also proves that the `ON CONFLICT` targets are
    back. Then drop the old columns.
@@ -1749,8 +1765,8 @@ signals during the rollout, which only costs the fallback polls. `PUSH_FANOUT=lo
 | `onlineorder_push_streams` | Open streams on the pod, about one per open console tab; compare with `PUSH_MAX_STREAMS` |
 | `rate(onlineorder_push_signals_total[5m])` by `topic` | Committed changes that published a signal (counted on the writing pod) |
 | `rate(onlineorder_push_deliveries_total[5m])` by `topic` | Signals written to a stream (counted on the pod holding it); zero while signals rise means no stream listens or the subscription is down |
-| `rate(onlineorder_push_publish_failures_total[5m])` | Signals lost before Redis: Redis unreachable or slow (`spring.data.redis.timeout`), or a full queue. Clients poll meanwhile |
-| `onlineorder_push_subscribed` | 1 while the pod receives the channel's messages (its own probe, published every `PUSH_PROBE_INTERVAL` on the `:probe` channel, came back before the next one), 0 while it does not come back (not subscribed, while publishing fine) or cannot be published (Redis unreachable): either way the pod delivers nothing to its streams, and its consoles poll every 60 s. A constant 1 with `PUSH_FANOUT=local` |
+| `rate(onlineorder_push_publish_failures_total[5m])` | Signals that could not be handed on: Redis unreachable or slow (`spring.data.redis.timeout`), or a full `push-publisher` or `push-delivery` queue. Clients poll meanwhile |
+| `onlineorder_push_subscribed` | 1 while the pod receives the channel's messages (its own probe, published every `PUSH_PROBE_INTERVAL` on the `:probe` channel, came back before the next one), 0 while it does not come back (not subscribed while publishing fine, or a stuck `push-delivery` thread, which handles the probes too) or cannot be published (Redis unreachable): either way the pod delivers nothing to its streams, and its consoles poll every 60 s. A constant 1 with `PUSH_FANOUT=local` |
 | `http_server_requests_seconds_count{uri="/events/stream",status=~"429\|503"}` | Streams refused at a limit |
 
 The dashboard row "Push signals (SSE)" plots them: open streams per instance, signals published and delivered per
@@ -1761,8 +1777,8 @@ whose `onlineorder_push_subscribed` is 1).
 
 | Alert | Fires when | Do |
 | --- | --- | --- |
-| `OnlineOrderPushPublishFailures` | `onlineorder_push_publish_failures_total` rose in every 5-minute window for 10 minutes | The WARN log "Could not publish a push signal on Redis channel ...; clients fall back to polling" (one per streak) has the cause. Check Redis as for `OnlineOrderRateLimiterFailingOpen` (`PING`, latency, memory) and that the application's Redis user may `PUBLISH` on the channel (`ACL GETUSER <user>`). A Redis outage fires the rate-limit alert and breaks the sessions too; failures here alone are pub/sub or the `push-publisher` thread (its queue full behind a stuck publish shows in a thread dump). The INFO log "Push signals reach Redis channel ... again" ends the streak; the signals lost meanwhile are not replayed, the consoles' next poll shows the changes |
-| `OnlineOrderPushSubscriptionDown` | `onlineorder_push_subscribed` of an instance has been 0 for 5 minutes: its own probe has not come back (not subscribed while publishing fine, or Redis unreachable), so it delivers nothing to its streams | That pod is not subscribed to `onlineorder:push:v1` (Redis restarted and Lettuce has not subscribed again, a channel renamed on one side) or cannot reach Redis: `redis-cli PUBSUB NUMSUB onlineorder:push:v1` should show one subscriber per running pod, and the pod's log has the WARN "Push subscription lost on channel ..." where it started and the INFO "Push subscription restored on channel ..." once it is back. Its streams get keepalives only meanwhile and its consoles poll every 60 s; nothing needs replaying. A pod that does not get the subscription back is restarted (a restart renews it). Pods of two releases with different `PUSH_CHANNEL` values each probe their own channel, so this does not see that split. A whole Redis outage fires `OnlineOrderPushPublishFailures` and the rate-limit alert too; this one alone is that pod's subscription or its path to Redis |
+| `OnlineOrderPushPublishFailures` | `onlineorder_push_publish_failures_total` rose in every 5-minute window for 10 minutes | The WARN log "Could not publish a push signal on Redis channel ...; clients fall back to polling" (one per streak) has the cause of a failed publish. Check Redis as for `OnlineOrderRateLimiterFailingOpen` (`PING`, latency, memory) and that the application's Redis user may `PUBLISH` on the channel (`ACL GETUSER <user>`). A Redis outage fires the rate-limit alert and breaks the sessions too; failures here alone are pub/sub or a queue full behind a stuck thread (its drops log at DEBUG only; a thread dump, section 3, shows the thread): `push-publisher` behind a stuck publish, or `push-delivery` behind stuck writes to the pod's streams. A stuck `push-delivery` also holds back the pod's own probes, so `OnlineOrderPushSubscriptionDown` fires for that pod first. The INFO log "Push signals reach Redis channel ... again" ends a streak of failed publishes; the signals lost meanwhile are not replayed, the consoles' next poll shows the changes |
+| `OnlineOrderPushSubscriptionDown` | `onlineorder_push_subscribed` of an instance has been 0 for 5 minutes: its own probe has not come back (not subscribed while publishing fine, Redis unreachable, or its `push-delivery` thread stuck), so it delivers nothing to its streams | That pod is not subscribed to `onlineorder:push:v1` (Redis restarted and Lettuce has not subscribed again, a channel renamed on one side) or cannot reach Redis: `redis-cli PUBSUB NUMSUB onlineorder:push:v1` should show one subscriber per running pod, and the pod's log has the WARN "Push subscription lost on channel ..." where it started and the INFO "Push subscription restored on channel ..." once it is back. If the pod is subscribed and reaches Redis, its `push-delivery` thread may be stuck: the pod's probes are handled on that thread, behind the signals it has not yet written to its streams. A thread dump (section 3) shows where it waits, and once its queue is full the signals it drops count in `onlineorder_push_publish_failures_total`. Its streams get keepalives only meanwhile and its consoles poll every 60 s; nothing needs replaying. A pod that does not get the subscription back is restarted (a restart renews it). Pods of two releases with different `PUSH_CHANNEL` values each probe their own channel, so this does not see that split. A whole Redis outage fires `OnlineOrderPushPublishFailures` and the rate-limit alert too; this one alone is that pod's subscription, its path to Redis or its `push-delivery` thread |
 | `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5-minute window for 10 minutes | `onlineorder_push_streams` of that instance near `PUSH_MAX_STREAMS` (2000): add pods or raise the limit (below `SERVER_TOMCAT_MAX_CONNECTIONS`). Otherwise the instance's login lookups cannot reach the database (the 5xx rate and the Hikari alerts show it too), or it has been shutting down for longer than its grace period. The refused browsers poll and try again after 30 s, doubling to 5 minutes; nothing needs replaying |
 
 ### Limits and capacity
@@ -1830,10 +1846,19 @@ V15 from the moment it waits for that table's lock. So menu loads that miss the 
 from the start, and order reads and status changes (both read the order's lines) once V15 reaches
 `order_history_items`. The locks are brief only while no other transaction holds either table: Flyway's connections
 have no `lock_timeout`, so a long one (a report, a backup, a `psql` session) stalls all of that for as long as it
-runs. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '10s'"` for this release (step 1 of "Deploying the release with
-V7-V7_2", section 7): a lock held longer then fails V15 after 10 s, which rolls back and is retried when the pod
-restarts. Keep the statement order, `menu_items` first: a checkout of the previous release reads `menu_items` before
-it inserts into `order_history_items`, so altering `order_history_items` first could deadlock with it.
+runs. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '1s'"` for this release (step 1 of "Deploying the release with
+V7-V7_2", section 7): a lock held longer then fails V15 after 1 s, which rolls back and is retried when the pod
+restarts. Keep it below the pool's `lock_timeout` (3 s) with V15's two waits added up: V15 holds `menu_items` while it
+waits for `order_history_items`, so a menu read queued behind its first wait waits through the second too, and an old
+pod's request that waits 3 s fails with `55P03`. An upgrade from v0.1.x to a release with V16 runs both in one start
+under the same setting, and 1 s serves V16 too (section 15). At 1 s a regular autovacuum of `menu_items` or
+`order_history_items` no longer gives way: PostgreSQL cancels one that blocks a lock request only once the request
+has waited `deadlock_timeout` (1 s by default), and a `lock_timeout` of 1 s ends the wait first, so V15 fails on every
+start until the autovacuum ends. Just before the deploy, look for one
+(`SELECT pid, query FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'`; the query names the table), and
+let it finish or end it with `SELECT pg_cancel_backend(<pid>)`. Keep the statement order, `menu_items` first: a
+checkout of the previous release reads `menu_items` before it inserts into `order_history_items`, so altering
+`order_history_items` first could deadlock with it.
 
 Pods of the previous release may run next to it, with two effects:
 
@@ -1867,8 +1892,8 @@ after Flyway), and they answer these with their old errors, not section 1's `503
 `401` "Authentication required", staff provisioning `500`, and a right password `500` with the client signed in all
 the same; none carries `Retry-After`, and the log shows `UncategorizedSQLException` (SQL state `55P03`) instead of the
 "Database busy" WARN line. Those answers tell a right password from a wrong one and count no wrong one, the gap this
-release closes for itself (section 1), so keep the window shut: with step 1 below no write fails while V16 waits for
-its lock, and above about two million customers, where the builds alone outlast 3 s, take `POST /login` offline at
+release closes for itself (section 1), so keep the window shut: steps 1 and 2 below keep V16's waits for its locks
+short, and above about two million customers, where the builds alone outlast 3 s, take `POST /login` offline at
 the ingress until V16 has committed.
 
 The wait for the lock can outlast the builds. Flyway's connections have no `lock_timeout` (section 14), so V16 waits
@@ -1877,9 +1902,14 @@ idle in transaction), a manual `VACUUM` or `ANALYZE`, or an autovacuum that prev
 others does not give way. Writes fail for as long as that session holds on, past 3 minutes the startup probe restarts
 the container, and the next start queues again. So:
 
-1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '2s'"` for this release (step 1 of "Deploying the release with
-   V7-V7_2", section 7). It is below the pool's 3 s: a lock held longer fails V16 after 2 s, before any write queued
-   behind it gives up, and V16 rolls back and is retried when the pod restarts, while the queued writes go through.
+1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '1s'"` for this release (step 1 of "Deploying the release with
+   V7-V7_2", section 7). V16 holds `customers` while it waits for `authorities`, so its two waits add up (section
+   14): a write queued behind the first can wait through both, and through the build between them. 1 s each keeps
+   the two waits at 2 s, below the pool's 3 s; the builds come on top, so on a large table step 2 matters most, since
+   it leaves V16 nothing to wait for. A lock held longer fails V16, which rolls back and is retried when the pod
+   restarts, while the queued writes go through. The same 1 s serves V15 when an upgrade from v0.1.x runs both in one
+   start (section 14). At 1 s a regular autovacuum of `customers` or `authorities` no longer gives way (section 14),
+   and the query of step 2 lists it.
 2. Just before the deploy, look for sessions V16 would queue behind. Every row is one; let it finish or end it:
 
    ```sql

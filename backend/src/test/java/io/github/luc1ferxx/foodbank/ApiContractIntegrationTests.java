@@ -48,6 +48,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -226,6 +227,65 @@ class ApiContractIntegrationTests {
 
 
     /**
+     * A first or last name takes at most 100 characters. A body over 1 MiB, the Ingress's limit, is refused while it
+     * is read (spring.jackson.factory.constraints.read.max-document-length), before validation could look at it:
+     * Jackson's own limits let a string of 100,000,000 characters through.
+     */
+    @Test
+    void signup_whenANameIsOver100CharactersOrTheBodyOver1MiB_shouldAnswer400AndCreateNoAccount() throws Exception {
+        String email = "long-name-" + System.nanoTime() + "@example.com";
+        String signup = """
+                {"email": "%s", "password": "demo123", "first_name": "%s", "last_name": "%s"}
+                """;
+
+        for (String tooLong : List.of(
+                signup.formatted(email, "n".repeat(101), "Name"),
+                signup.formatted(email, "Long", "n".repeat(101)))) {
+            mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(tooLong))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup.formatted(email, "Long", "n".repeat(2_000_000))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Malformed or missing request body"));
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, email));
+
+        mockMvc.perform(post("/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(signup.formatted(email, "n".repeat(100), "n".repeat(100))))
+                .andExpect(status().isCreated());
+    }
+
+
+    /**
+     * A name takes no control character (U+0000 to U+001F, U+007F). PostgreSQL refuses U+0000 in text, which the
+     * signup answered 409 "Email already exists"; H2 stores it. The JSON escapes stay escapes here: a raw NUL in the
+     * body would be malformed JSON instead.
+     */
+    @Test
+    void signup_whenANameHoldsAControlCharacter_shouldAnswer400AndCreateNoAccount() throws Exception {
+        String email = "control-character-" + System.nanoTime() + "@example.com";
+        String signup = """
+                {"email": "%s", "password": "demo123", "first_name": "%s", "last_name": "%s"}
+                """;
+
+        for (String refused : List.of(
+                signup.formatted(email, "Ann\\u0000", "Lee"),
+                signup.formatted(email, "Ann", "Lee\\t"))) {
+            mockMvc.perform(post("/signup").contentType(MediaType.APPLICATION_JSON).content(refused))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, email));
+    }
+
+
+    /**
      * An empty body, a fraction for a whole number, a parameter of the wrong type and a missing header get 400 with a
      * fixed message, not the framework's: that names the controller method's Java signature for the missing body and
      * the field's Java type for the fraction, quotes the value for the type mismatch and names the parameter's Java
@@ -334,6 +394,25 @@ class ApiContractIntegrationTests {
                 .andExpect(jsonPath("$.trace_id").value("a3ce929d0e0e47364bf92f3577b34da6"))
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.path").value("/cart"));
+    }
+
+
+    /**
+     * Only a POST ends the session; a signed-in GET, PUT or DELETE is an unknown path (404). With CSRF off, Spring
+     * Security's default logout matcher also takes those three, and a browser sends the SameSite=Lax session cookie
+     * on a top-level GET from another site, so a link there signed the user out.
+     */
+    @Test
+    void logout_shouldEndTheSessionOnlyOnPost() throws Exception {
+        MockHttpSession session = signUpAndLogIn("logout-");
+
+        for (MockHttpServletRequestBuilder notPost : List.of(get("/logout"), put("/logout"), delete("/logout"))) {
+            mockMvc.perform(notPost.session(session)).andExpect(status().isNotFound());
+            mockMvc.perform(get("/me").session(session)).andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/logout").session(session)).andExpect(status().isOk());
+        mockMvc.perform(get("/me").session(session)).andExpect(status().isUnauthorized());
     }
 
 

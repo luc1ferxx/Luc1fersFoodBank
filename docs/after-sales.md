@@ -90,9 +90,13 @@ the steps taken after the change). The after-sales poller fires the timeout once
 
 - A request is accepted until `request-window` (24h) after the order completed (`orders.updated_at` of the
   `COMPLETED` order).
-- Deadlines are hard for the customer's and the merchant's answers: from `deadline_at` on they are refused with
-  `409 AFTER_SALES_DEADLINE_PASSED`, whether the poller has fired yet or not. Withdrawing and arbitrating have no
-  deadline: until the poller fires the timeout, whoever locks the case first wins.
+- Deadlines are hard for the customer's and the merchant's answers: from `deadline_at` on they are refused, whether
+  the poller has fired the timeout yet or not. While the case still waits for the answer, a late one gets
+  `409 AFTER_SALES_DEADLINE_PASSED`; once the timeout has moved the case on, it gets
+  `409 AFTER_SALES_STATUS_CONFLICT`, since the machine checks the status before the deadline. So when an answer and
+  the timeout race, whoever locks the case first decides which `409` the answer gets. The deadline never refuses a
+  repeat of an answer already given: the machine checks for a repeat (see above) before the status and the deadline.
+  Withdrawing and arbitrating have no deadline: until the poller fires the timeout, whoever locks the case first wins.
 - `deadline_at` and `request_deadline` are UTC, like every timestamp (see "Timestamps and time zone"): in any browser
   zone a countdown, and the answer buttons it disables, end when the backend's hard deadline does.
 - The merchant timeout applies to every restaurant, also one without an active merchant account (unlike the order

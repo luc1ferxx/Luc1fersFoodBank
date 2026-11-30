@@ -143,12 +143,13 @@ public class AfterSalesMerchantDecisions implements AfterSalesMerchantCommands {
     private static Money offerAmount(BigDecimal amount, AfterSalesCaseEntity locked) {
         Currency currency = Money.currency(locked.currency());
         int digits = currency.getDefaultFractionDigits();
-        if (amount.stripTrailingZeros().scale() > digits) {
-            throw new BadRequestException("Amount must have at most " + digits + " decimal places");
-        }
+        // The range goes first: stripping the zeros of 1000e2147483647 overflows the scale.
         if (amount.abs().compareTo(Money.MAX_AMOUNT) > 0) {
             throw new BadRequestException("The amount must be more than 0 and less than the requested "
                     + Money.of(locked.requestedAmount(), locked.currency()));
+        }
+        if (amount.stripTrailingZeros().scale() > digits) {
+            throw new BadRequestException("Amount must have at most " + digits + " decimal places");
         }
         return new Money(amount, currency);
     }
