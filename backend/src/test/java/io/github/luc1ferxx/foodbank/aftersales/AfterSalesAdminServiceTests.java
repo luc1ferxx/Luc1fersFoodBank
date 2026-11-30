@@ -195,7 +195,15 @@ class AfterSalesAdminServiceTests {
                 Arguments.of(body("FULL", "5.00", "x"), "A FULL decision takes no amount"),
                 Arguments.of(body("REJECT", "5.00", "x"), "A REJECT decision takes no amount"),
                 Arguments.of(body("FULL", null, "   "), "An arbitration needs a note"),
-                Arguments.of(body("FULL", null, null), "An arbitration needs a note")
+                Arguments.of(body("FULL", null, null), "An arbitration needs a note"),
+                Arguments.of(body("PARTIAL", "5.001", "x"), "Amount must have at most 2 decimal places"),
+                Arguments.of(body("PARTIAL", "1e-1000000", "x"), "Amount must have at most 2 decimal places"),
+                Arguments.of(body("PARTIAL", "100000000000", "x"),
+                        "The amount must be more than 0 and less than the requested amount"),
+                Arguments.of(body("PARTIAL", "1e1000000", "x"),
+                        "The amount must be more than 0 and less than the requested amount"),
+                Arguments.of(body("PARTIAL", "-1e1000000", "x"),
+                        "The amount must be more than 0 and less than the requested amount")
         );
     }
 
@@ -225,13 +233,12 @@ class AfterSalesAdminServiceTests {
 
     /**
      * The amount's decimal places are checked against the currency of the locked case (section 19.5), with the
-     * service's own message; an amount beyond any money column is no amount less than the requested one.
+     * service's own message. An amount with more than two, or beyond any money column, is refused before anything is
+     * read (invalidArbitrations).
      */
     @ParameterizedTest
     @CsvSource({
-            "USD, 5.001, Amount must have at most 2 decimal places",
-            "JPY, 500.5, Amount must have at most 0 decimal places",
-            "USD, 100000000000, The amount must be more than 0 and less than the requested 16.09 USD"
+            "JPY, 500.5, Amount must have at most 0 decimal places"
     })
     void arbitrate_withAnAmountTheCurrencyCannotHold_shouldBeABadRequestWithoutAStep(
             String currency,

@@ -222,7 +222,9 @@ and are checked for an active account on every request (`403`), like the merchan
   captured payment, the window closed, a request open or none left, or more than the capture allows),
   `409 AFTER_SALES_STATUS_CONFLICT`, `409 AFTER_SALES_DEADLINE_PASSED`, `409 REFUND_STATUS_CONFLICT`, and `400` for a
   malformed request (an unknown scope or reason, a line not on the order or above its quantity, an offer or a partial
-  arbitration not between 0 and the requested amount, more decimals than the currency has).
+  arbitration not between 0 and the requested amount, more decimals than the currency has). A partial arbitration
+  whose amount exceeds 9,999,999,999.99 in absolute value, or needs more than two decimal places, is refused before its
+  key is recorded or its case is read.
 - **The merchant's inbox is a projection.** Merchant commands lock their row in `merchant_after_sales_cases`, which the
   merchant consumer group fills from `after-sales-events`; until that group has consumed the case's first event the
   case is `404` for the merchant, and with Kafka off it never appears.
