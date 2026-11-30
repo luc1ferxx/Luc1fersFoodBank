@@ -123,7 +123,7 @@ class SchemaRolloutPostgresTests {
         try (Connection connection = connect(url)) {
             connection.setAutoCommit(false);
             try (Statement statement = connection.createStatement()) {
-                statement.execute("SET LOCAL lock_timeout = '5s'");
+                statement.execute("SET LOCAL lock_timeout = '500ms'");
                 statement.execute("LOCK TABLE orders, order_history_items, order_notifications, idempotency_requests"
                         + " IN ACCESS EXCLUSIVE MODE");
                 statement.execute("ALTER TABLE order_history_items DROP CONSTRAINT fk_history_order");
@@ -147,7 +147,7 @@ class SchemaRolloutPostgresTests {
             connection.commit();
 
             try (Statement statement = connection.createStatement()) {
-                statement.execute("SET LOCAL lock_timeout = '5s'");
+                statement.execute("SET LOCAL lock_timeout = '500ms'");
                 statement.execute("LOCK TABLE idempotency_requests IN ACCESS EXCLUSIVE MODE");
                 statement.execute("ALTER TABLE idempotency_requests DROP CONSTRAINT idempotency_requests_pkey,"
                         + " DROP CONSTRAINT uq_idempotency_request, DROP CONSTRAINT fk_idempotency_customer,"

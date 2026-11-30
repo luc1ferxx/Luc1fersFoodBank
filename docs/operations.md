@@ -635,8 +635,11 @@ Step 1 belongs in the release commit. Staging deploys on its own once the image 
 (step 2) before pushing the tag; scale production down before approving its deployment.
 
 1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '10s'"` to the overlay's `configMapGenerator` literals. It only
-   applies to Flyway's connections and can stay: when another client (a report, a backup, a `psql` session) holds a
-   lock, V7 fails and rolls back after 10 s instead of queueing all traffic behind it, and the pod retries on restart.
+   applies to Flyway's connections: when another client (a report, a backup, a `psql` session) holds a lock, V7 fails
+   and rolls back after 10 s instead of queueing all traffic behind it, and the pod retries on restart. 10 s can stay
+   for later releases rolled out the same way, with no old pod serving. A release whose migrations run while pods of
+   the previous release serve needs a value below the pool's `lock_timeout` (3 s) instead, since their requests queue
+   behind every lock a migration waits for (sections 14 and 15).
 2. Scale to zero and wait for the old pods to drain:
    `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
    `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`. The
@@ -691,7 +694,7 @@ runs the procedure for `orders` (a key other tables reference) and `idempotency_
      index: `orders_pkey_new ON orders (id_new)`, `idx_orders_customer_created_id_new ON orders (customer_id_new,
      created_at, id_new)`, `uq_idempotency_request_new ON idempotency_requests (customer_id_new, scope,
      idempotency_key)`, ...
-3. Swap in one short transaction: `SET LOCAL lock_timeout = '5s'`, `LOCK TABLE` the table and the tables whose
+3. Swap in one short transaction: `SET LOCAL lock_timeout = '500ms'`, `LOCK TABLE` the table and the tables whose
    foreign keys reference it `IN ACCESS EXCLUSIVE MODE`, then
    - drop the referencing foreign keys of the other tables, then the table's primary key, unique constraints, foreign
      keys and plain indexes on the old columns;
@@ -706,6 +709,15 @@ runs the procedure for `orders` (a key other tables reference) and `idempotency_
      unique constraint, `ALTER INDEX idx_orders_customer_created_id_new RENAME TO idx_orders_customer_created_id` for
      each plain index, and each foreign key (the table's own and the referencing ones) with the inventory's definition
      plus `NOT VALID`.
+
+   Every lock the swap waits for queues the requests on that table behind it, while the swap holds the tables it has
+   already locked. For `orders` those are four waits, then a fifth on `customers` when it drops `fk_order_customer`,
+   and a request can wait through all of them: 500 ms keeps the five below the pool's `lock_timeout` (3 s), so the
+   queued requests go through when the swap gives up. A swap that gives up rolls back and is simply run again. A wait
+   this short does not get a regular autovacuum of those tables cancelled: PostgreSQL cancels one that blocks a lock
+   request only once the request has waited `deadlock_timeout` (1 s by default). So if the swap keeps giving up, look
+   for one (`SELECT pid, query FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'`; the query names the
+   table) and end it with `SELECT pg_cancel_backend(<pid>)`.
 4. `ALTER TABLE ... VALIDATE CONSTRAINT` each of those foreign keys (no write lock). Run the inventory again into
    `after.txt`: `diff before.txt after.txt` must print nothing, which also proves that the `ON CONFLICT` targets are
    back. Then drop the old columns.
@@ -1832,10 +1844,19 @@ V15 from the moment it waits for that table's lock. So menu loads that miss the 
 from the start, and order reads and status changes (both read the order's lines) once V15 reaches
 `order_history_items`. The locks are brief only while no other transaction holds either table: Flyway's connections
 have no `lock_timeout`, so a long one (a report, a backup, a `psql` session) stalls all of that for as long as it
-runs. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '10s'"` for this release (step 1 of "Deploying the release with
-V7-V7_2", section 7): a lock held longer then fails V15 after 10 s, which rolls back and is retried when the pod
-restarts. Keep the statement order, `menu_items` first: a checkout of the previous release reads `menu_items` before
-it inserts into `order_history_items`, so altering `order_history_items` first could deadlock with it.
+runs. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '1s'"` for this release (step 1 of "Deploying the release with
+V7-V7_2", section 7): a lock held longer then fails V15 after 1 s, which rolls back and is retried when the pod
+restarts. Keep it below the pool's `lock_timeout` (3 s) with V15's two waits added up: V15 holds `menu_items` while it
+waits for `order_history_items`, so a menu read queued behind its first wait waits through the second too, and an old
+pod's request that waits 3 s fails with `55P03`. An upgrade from v0.1.x to a release with V16 runs both in one start
+under the same setting, and 1 s serves V16 too (section 15). At 1 s a regular autovacuum of `menu_items` or
+`order_history_items` no longer gives way: PostgreSQL cancels one that blocks a lock request only once the request
+has waited `deadlock_timeout` (1 s by default), and a `lock_timeout` of 1 s ends the wait first, so V15 fails on every
+start until the autovacuum ends. Just before the deploy, look for one
+(`SELECT pid, query FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'`; the query names the table), and
+let it finish or end it with `SELECT pg_cancel_backend(<pid>)`. Keep the statement order, `menu_items` first: a
+checkout of the previous release reads `menu_items` before it inserts into `order_history_items`, so altering
+`order_history_items` first could deadlock with it.
 
 Pods of the previous release may run next to it, with two effects:
 
@@ -1882,6 +1903,9 @@ the container, and the next start queues again. So:
 1. Add `"SPRING_FLYWAY_INITSQLS=SET lock_timeout = '2s'"` for this release (step 1 of "Deploying the release with
    V7-V7_2", section 7). It is below the pool's 3 s: a lock held longer fails V16 after 2 s, before any write queued
    behind it gives up, and V16 rolls back and is retried when the pod restarts, while the queued writes go through.
+   An upgrade from v0.1.x runs V15 (section 14) in the same start under the same setting: use section 14's 1 s then,
+   which serves V16 too. At 1 s a regular autovacuum of `customers` or `authorities` no longer gives way either
+   (section 14), and the query of step 2 lists it.
 2. Just before the deploy, look for sessions V16 would queue behind. Every row is one; let it finish or end it:
 
    ```sql
