@@ -877,6 +877,12 @@ FROM outbox_events WHERE status = 'ABANDONED' ORDER BY updated_at;
   (`POST /dead-letters/{id}/replay`) fails the same way until the consumers know its version: deploy them first, then
   replay.
 
+The DLT listener never skips a record, so these records get a row instead of stalling their DLT partition: a tombstone
+(no value), with an empty `payload`; one holding U+0000, which PostgreSQL text refuses (SQL state 22021), with U+FFFD in
+its place in the payload, key, error, source topic and event id; and an envelope whose `event_id` is longer than the
+schema's 200 characters (one of a few kB is too long for its index, SQL state 54000), without an `event_id`, so it is
+deduplicated by content like a tombstone or any other payload that is not an envelope.
+
 **Stale events.** `onlineorder_events_stale_skipped_total{consumer}` rising after a dead-letter replay is expected:
 the replayed event was older than what the merchant inbox, dispatch or timeout consumer already applied for the order.
 Their positions live in `consumer_aggregate_sequences` and are deleted with `processed_events`

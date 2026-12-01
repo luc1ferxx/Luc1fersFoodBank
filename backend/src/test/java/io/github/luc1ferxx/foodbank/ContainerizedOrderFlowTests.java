@@ -39,7 +39,10 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -210,6 +213,73 @@ class ContainerizedOrderFlowTests {
     private double consumerViolations() {
         return meterRegistry.find("onlineorder.events.schema_violations")
                 .tags("side", "consumer", "topic", "order-events", "event_type", "order.paid")
+                .counters()
+                .stream()
+                .mapToDouble(Counter::count)
+                .sum();
+    }
+
+
+    /**
+     * The DLT listener never skips a record, so a record it cannot store stalls its partition. Each of these did: a
+     * tombstone (no value); U+0000 in a value and a key, and through the JSON escape in an event id and the error that
+     * quotes it (PostgreSQL text refuses it with SQL state 22021); and an event id of 7,200 characters, too long for
+     * the btree index on event_id. Each gets a row and is counted, and the partition moves on.
+     */
+    @Test
+    void tombstoneNulAndOverlongEventId_shouldBeStoredWithoutStallingTheDeadLetterPartition() throws Exception {
+        String key = "poison-" + System.nanoTime();
+        String longEventId = Stream.generate(() -> UUID.randomUUID().toString())
+                .limit(200)
+                .collect(Collectors.joining());
+        double storedBefore = deadLettersStored();
+
+        // One partition, so each consumer group dead-letters them to one DLT partition in this order.
+        sendToPartitionZero(key, null);
+        sendToPartitionZero(key + "\u0000", "\u0000not json " + key);
+        sendToPartitionZero(key, cancellationWithoutData(key + "\\u0000nul"));
+        sendToPartitionZero(key, cancellationWithoutData(longEventId));
+        sendToPartitionZero(key, cancellationWithoutData(key + "-next"));
+
+        // Four consumer groups read the order topic, and each dead-letters every record. The copies of a raw record
+        // after the first are duplicates, while every copy of an envelope with a usable event id counts (the first
+        // stores its row, the others update it): 1 + 1 + 4 + 1 + 4. A group's copy of the last record is behind its
+        // copies of the others.
+        await(Duration.ofSeconds(60), () -> deadLettersStored() >= storedBefore + 11 && jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_events WHERE event_id = ?", Integer.class, key + "-next") == 1);
+        Assertions.assertNull(jdbcTemplate.queryForObject(
+                "SELECT event_id FROM dead_letter_events WHERE message_key = ? AND payload = ''", String.class, key));
+        Assertions.assertEquals("\uFFFDnot json " + key, jdbcTemplate.queryForObject(
+                "SELECT payload FROM dead_letter_events WHERE message_key = ?", String.class, key + "\uFFFD"));
+        String error = jdbcTemplate.queryForObject(
+                "SELECT error_message FROM dead_letter_events WHERE event_id = ?", String.class, key + "\uFFFDnul");
+        Assertions.assertTrue(error.contains("event " + key + "\uFFFDnul ("), error);
+        Assertions.assertNull(jdbcTemplate.queryForObject(
+                "SELECT event_id FROM dead_letter_events WHERE payload = ?", String.class,
+                cancellationWithoutData(longEventId)));
+        Assertions.assertEquals(5, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_events WHERE message_key IN (?, ?)",
+                Integer.class, key, key + "\uFFFD"));
+    }
+
+
+    private void sendToPartitionZero(String key, String value) throws Exception {
+        kafkaTemplate.send("order-events", 0, key, value).get(30, TimeUnit.SECONDS);
+    }
+
+
+    /** An order.cancelled event without its data, which every consumer group dead-letters on its first attempt. */
+    private static String cancellationWithoutData(String eventId) {
+        return """
+                {"event_id":"%s","event_version":1,"event_type":"order.cancelled","aggregate_type":"ORDER",
+                 "aggregate_id":424243,"occurred_at":"2026-04-25T12:00:00","data":{}}
+                """.formatted(eventId);
+    }
+
+
+    private double deadLettersStored() {
+        return meterRegistry.find("onlineorder.dead_letter.stored")
+                .tags("source_topic", "order-events")
                 .counters()
                 .stream()
                 .mapToDouble(Counter::count)

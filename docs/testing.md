@@ -44,7 +44,10 @@ The test suite covers:
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
 - Kafka consumer deduplication and notification idempotency
-- dead-letter replay behavior
+- dead-letter replay behavior, and dead letters that used to stall their DLT partition stored, counted and followed by
+  the next record of the partition: a tombstone, U+0000 in a value, a key, an event id and the error that quotes it,
+  and an event id over the schema's 200 characters, end to end on PostgreSQL and Kafka (`ContainerizedOrderFlowTests`),
+  with each replacement in `DeadLetterProcessingServiceTests`
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
 - authentication, login lockout (a locked account's login, with a right or a wrong password, answered `401` without
   extending or resetting the lock), session handling, a signup and both login outcomes waiting longer than
