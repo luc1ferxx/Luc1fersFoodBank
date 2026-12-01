@@ -26,6 +26,7 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -51,20 +52,18 @@ public class ApiExceptionHandler {
     }
 
 
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ApiErrorResponse> handleValidation(
-            MethodArgumentNotValidException ex,
-            HttpServletRequest request
-    ) {
-        return build("VALIDATION_FAILED", "Request validation failed", HttpStatus.BAD_REQUEST, request);
-    }
-
-
-    @ExceptionHandler(ConstraintViolationException.class)
-    public ResponseEntity<ApiErrorResponse> handleConstraintViolation(
-            ConstraintViolationException ex,
-            HttpServletRequest request
-    ) {
+    /**
+     * A {@code @Valid} body alone fails with MethodArgumentNotValidException. Once a controller parameter carries a
+     * constraint, Spring MVC validates the whole method and fails with HandlerMethodValidationException, also for a
+     * {@code @Valid} body next to it; no parameter has one today, and ApiExceptionHandlerMethodValidationTests pins the
+     * answer the first will get. ConstraintViolationException would come from a {@code @Validated} bean (none exists).
+     */
+    @ExceptionHandler({
+            MethodArgumentNotValidException.class,
+            HandlerMethodValidationException.class,
+            ConstraintViolationException.class
+    })
+    public ResponseEntity<ApiErrorResponse> handleValidation(Exception ex, HttpServletRequest request) {
         return build("VALIDATION_FAILED", "Request validation failed", HttpStatus.BAD_REQUEST, request);
     }
 
