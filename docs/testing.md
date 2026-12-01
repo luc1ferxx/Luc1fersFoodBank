@@ -124,7 +124,7 @@ The test suite covers:
   the state machines (`statemachine` and the `*StateMachine` declarations) depend on no repository, JDBC,
   transaction or Spring bean
 
-Some integration tests use Testcontainers and require Docker. Tests annotated with `@Testcontainers(disabledWithoutDocker = true)` may skip when Docker is unavailable.
+Some integration tests use Testcontainers and require Docker. Tests annotated with `@Testcontainers(disabledWithoutDocker = true)` may skip when Docker is unavailable. Gradle cannot see whether Docker runs, so a `test` run that skipped tests is never reused (`outputs.upToDateWhen` in `backend/build.gradle`) and the next one runs again; still check that no test is skipped.
 
 The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-boot-4-migration.md) lists what changed from Spring Boot 3 (packages, Jackson 3, Spring Security 7, test annotations, configuration properties, the versioned session namespace, the H2 pin) for porting older code.
 

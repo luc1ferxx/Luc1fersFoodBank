@@ -94,6 +94,12 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    // Whether Docker runs is no input here, so a run whose XML reports hold a skipped test is never reused.
+    outputs.upToDateWhen { Test t ->
+        !(t.reports.junitXml.outputLocation.get().asFile.listFiles()?.any {
+            it.name.endsWith('.xml') && it.text.contains('<skipped')
+        })
+    }
     // Spring caches one context per distinct test configuration (Testcontainers, Kafka and Redis clients included);
     // Gradle's 512 MB default ran out once the after-sales suites joined.
     maxHeapSize = '1g'
