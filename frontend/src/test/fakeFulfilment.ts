@@ -121,7 +121,8 @@ export function merchantRoutes({ state, requireRole, recordStatusChange }: FakeC
         const orders = status
           ? state.merchantOrders.filter((order) => order.status === status)
           : state.merchantOrders;
-        return json(orders.slice(0, limit));
+        // PAID is the backend's queue, oldest received first; the rest stay newest first.
+        return json((status === "PAID" ? orders.toReversed() : orders).slice(0, limit));
       }),
     ],
     [

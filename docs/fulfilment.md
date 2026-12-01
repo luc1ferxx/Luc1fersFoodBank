@@ -140,7 +140,7 @@ rules below, which still hold for every module when the order of two events flip
 
 | Method | Path | Role | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/merchant/orders?status=PAID&limit=50` | `MERCHANT` | The merchant's inbox (own restaurant only) |
+| `GET` | `/merchant/orders?status=PAID&limit=50` | `MERCHANT` | The merchant's inbox (own restaurant only): newest paid first, but `PAID` oldest received first (see below) |
 | `POST` | `/merchant/orders/{orderId}/accept` | `MERCHANT` | `PAID -> ACCEPTED` |
 | `POST` | `/merchant/orders/{orderId}/reject` | `MERCHANT` | `PAID -> CANCELLED`, body `{"reason": "..."}` (required) |
 | `POST` | `/merchant/orders/{orderId}/preparing` | `MERCHANT` | `ACCEPTED -> PREPARING` |
@@ -158,6 +158,15 @@ Merchant orders, rider deliveries and the admin delivery list carry `order_no`, 
 string, right after `order_id` (the key the paths take). The merchant inbox and dispatch copy it from the order events
 (v2, V14); it is absent for a row that only v1 events reached, rows from before V14 included, and the consoles then show
 the order id.
+
+The merchant inbox pages (`limit` 1-100, default 50) list newest paid first, except `status=PAID`: the orders waiting
+for an answer come as a queue, oldest received first (`merchant_orders.created_at`, when the inbox received the order,
+which the `ACCEPT` deadline runs from). A full page then leaves out the newest, not the next ones the accept timeout
+cancels, as long as every waiting order has a deadline: orders received while the restaurant had no active merchant
+(or while the accept timeout was off) have none but keep their place by arrival, so 50 of them fill the page ahead of
+orders that will time out ([docs/limitations.md](limitations.md)). The merchant console counts its "to accept" badge
+from that queue in every view, so a waiting order that a full "All orders" page leaves out still counts, and
+"New (paid)" lists it; past 50 waiting orders the badge shows 50.
 
 Merchant commands are scoped to the merchant's restaurant (another restaurant's order is a `404`) and are idempotent:
 repeating a command whose transition already happened returns the order unchanged. A reject of an order that was
@@ -182,8 +191,8 @@ names the new rider). Repeating it with the same `rider_id` returns the delivery
 Admins create merchant and rider logins through the API (`ROLE_ADMIN`; the POSTs and PATCHes are rate-limited per admin
 like other admin writes). The login gets a BCrypt password through the shared `PasswordEncoder` and the same email,
 password and name validation as `POST /signup` (a password over 72 bytes in UTF-8 is `400 BAD_REQUEST`, a first or
-last name over 100 characters or with a control character `400 VALIDATION_FAILED`); an email any login already uses
-(in any letter case) is `409 EMAIL_ALREADY_REGISTERED`.
+last name over 100 characters or with an ASCII control character, U+0000 to U+001F or U+007F, `400 VALIDATION_FAILED`);
+an email any login already uses (in any letter case) is `409 EMAIL_ALREADY_REGISTERED`.
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |

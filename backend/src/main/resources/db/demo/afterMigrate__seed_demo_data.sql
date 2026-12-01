@@ -18,10 +18,13 @@ WHERE LOWER(customers.email) = LOWER('demo@example.com')
 );
 
 
+-- ROLE_ADMIN goes only to the login this seed created, recognised by its seeded {noop} password: an account someone
+-- registered with this email through POST /signup (BCrypt password) is never made an admin.
 INSERT INTO authorities (email, authority)
 SELECT customers.email, 'ROLE_ADMIN'
 FROM customers
 WHERE LOWER(customers.email) = LOWER('demo@example.com')
+  AND customers.password = '{noop}demo123'
   AND NOT EXISTS (
     SELECT 1 FROM authorities WHERE authorities.email = customers.email AND authority = 'ROLE_ADMIN'
 );

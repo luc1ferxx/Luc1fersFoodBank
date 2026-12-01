@@ -86,7 +86,7 @@ public final class PushStreamHousekeeping implements SmartLifecycle {
     }
 
 
-    private static ScheduledExecutorService daemonExecutor(String name) {
+    static ScheduledExecutorService daemonExecutor(String name) {
         return Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, name);
             thread.setDaemon(true);

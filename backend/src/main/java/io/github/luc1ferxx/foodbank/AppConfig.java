@@ -4,6 +4,7 @@ package io.github.luc1ferxx.foodbank;
 import io.github.luc1ferxx.foodbank.datasource.ReadYourWritesTracker;
 import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.github.luc1ferxx.foodbank.error.ApiExceptionHandler;
+import io.github.luc1ferxx.foodbank.security.FetchMetadataFilter;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
@@ -38,6 +39,7 @@ import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
+import org.springframework.security.web.authentication.logout.LogoutFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
@@ -135,13 +137,19 @@ public class AppConfig {
         http
                 .authenticationManager(recordingLogin)
                 // No CSRF token (CodeQL java/spring-disabled-csrf-protection, accepted): the API is JSON over fetch
-                // from the same origin, and the session cookie is SameSite=Lax (application.yml), so a browser sends
-                // it on no cross-site POST, PUT, PATCH or DELETE, the login form included. It does send it on a
-                // top-level cross-site GET, so logout answers POST only (below). What Lax leaves open is login CSRF
-                // (a cross-site form logging the victim into the attacker's account), a small risk for a demo whose
-                // accounts hold no payment data; a token would also need every fetch in the frontend to read and
-                // send it.
+                // from the same origin, and a token would need every fetch in the frontend to read and send it. The
+                // session cookie is SameSite=Lax (application.yml), so a browser sends it on no cross-site POST, PUT,
+                // PATCH or DELETE. It does send it on a top-level cross-site GET, so logout answers POST only (below).
+                // Lax covers neither a page on another host of the same site (staging.onlineorder.example.com next to
+                // onlineorder.example.com), whose requests all carry the cookie, nor login CSRF (a cross-site form
+                // signing the victim in to the attacker's account), since a login needs no cookie. Fetch Metadata
+                // covers both for a browser that sends Sec-Fetch-Site: FetchMetadataFilter refuses a write it marks
+                // same-site or cross-site. Browsers send it only over HTTPS or to localhost, and older ones not at
+                // all: a request without it still relies on SameSite alone.
                 .csrf(AbstractHttpConfigurer::disable)
+                // Before the logout, the login and the rate limiter, which all run before authorizeHttpRequests: a
+                // refused request ends no session, signs no one in and takes no token.
+                .addFilterBefore(new FetchMetadataFilter(apiErrorResponseWriter), LogoutFilter.class)
                 .addFilterBefore(rateLimitingFilter, UsernamePasswordAuthenticationFilter.class)
                 .headers(headers -> headers
                         .frameOptions(HeadersConfigurer.FrameOptionsConfig::sameOrigin)

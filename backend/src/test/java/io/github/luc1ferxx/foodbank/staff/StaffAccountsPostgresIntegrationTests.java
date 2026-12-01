@@ -62,8 +62,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Merchant and rider logins on real PostgreSQL: admin provisioning, GET /me, the rider API, deactivation taking
  * effect on the next request of a session that still carries the role, the role matrix, that a rider only ever
- * reaches their own deliveries, and a login whose username holds a NUL. Kafka is off; dispatch is driven by feeding it
- * the order.accepted the outbox recorded.
+ * reaches their own deliveries, and a login username or a rider's phone holding a NUL. Kafka is off; dispatch is
+ * driven by feeding it the order.accepted the outbox recorded.
  */
 @SpringBootTest(properties = {
         // Sessions live in the MockMvc session instead of Redis (it still caches the authorities like a real one).
@@ -250,6 +250,36 @@ class StaffAccountsPostgresIntegrationTests {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
                 .andExpect(jsonPath("$.message").value("Invalid email or password"));
+    }
+
+
+    /**
+     * No rule refuses a control character in a rider's phone, so the NUL reaches PostgreSQL, which refuses it (22021)
+     * in the rider's insert, after the login's own insert. The admin gets 400, and the rollback leaves neither row.
+     */
+    @Test
+    void provisioning_whenTheRiderPhoneHoldsANul_shouldAnswer400AndStoreNothing() throws Exception {
+        MockHttpSession admin = login(ADMIN, DEMO_PASSWORD);
+        String email = "nul-phone-" + System.nanoTime() + "@example.com";
+        Integer riders = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM riders", Integer.class);
+
+        // The JSON escape of U+0000 stays an escape here (doubled backslash): a raw NUL would be malformed JSON.
+        mockMvc.perform(post("/admin/riders")
+                        .session(admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email": "%s", "password": "ride-on", "phone": "555\\u00000199"}
+                                """.formatted(email)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Text must not contain the NUL character"));
+
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE email = ?", Integer.class, email), "no login");
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM authorities WHERE email = ?", Integer.class, email), "no authority");
+        Assertions.assertEquals(riders, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM riders", Integer.class), "no rider");
     }
 
 

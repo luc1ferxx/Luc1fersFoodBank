@@ -30,8 +30,8 @@ const fetchMerchantOrders = (filter: MerchantStatusFilter, signal: AbortSignal) 
   getMerchantOrders({ status: filter === "ALL" ? undefined : filter, signal });
 
 /**
- * Where the count of orders waiting for acceptance comes from: the list itself when its
- * filter shows every PAID order, otherwise a read of the PAID orders of its own.
+ * Where the count of orders waiting for acceptance comes from: the list itself when it is
+ * the PAID queue, otherwise a read of the PAID queue of its own.
  */
 type WaitingSource = "list" | "PAID";
 
@@ -63,13 +63,16 @@ const sendCommand = (orderId: number, command: MerchantCommand, reason: string) 
  * into one read, and reads every 60 seconds then, in case a signal was lost), else
  * polled every 15 seconds, in both cases only while the tab is visible.
  * `waiting` counts the PAID orders, which the accept timeout cancels when nobody
- * answers: from the list while the filter shows them all (ALL or PAID), from a PAID
- * read made with the list otherwise.
+ * answers, from the PAID queue: the list under the PAID filter, a PAID read made with
+ * the list otherwise. The queue is oldest received first and the other lists newest
+ * paid first, so a full All page can leave out the orders the timeout cancels next, but
+ * the count keeps them. It counts one page, so it stops at 50.
  *
  * The commands are idempotent on the server (a repeat returns the order unchanged),
  * so a retry needs no Idempotency-Key. A command's result replaces the order on
- * screen at once and drops any list read that started before it; a 404 or 409 (the
- * order moved on meanwhile, e.g. the customer cancelled) re-reads the list.
+ * screen and in the count at once and drops any read of either that started before
+ * it; a 404 or 409 (the order moved on meanwhile, e.g. the customer cancelled)
+ * re-reads the list.
  *
  * The backend re-checks the merchant account on every /merchant/** request and
  * answers 403 when it is deactivated (or not bound to a restaurant). A list read
@@ -85,13 +88,13 @@ export function useMerchantOrders() {
   const orders = useLiveResource(filter, fetchMerchantOrders, "Unable to load the orders.");
   const { reload: reloadList, applyAndReload } = orders;
   const forbidden = orders.errorStatus === FORBIDDEN;
-  const waitingSource: WaitingSource = filter === "ALL" || filter === "PAID" ? "list" : "PAID";
+  const waitingSource: WaitingSource = filter === "PAID" ? "list" : "PAID";
   const waitingOrders = useLiveResource(
     waitingSource,
     fetchWaiting,
     "Unable to count the new orders.",
   );
-  const reloadWaiting = waitingOrders.reload;
+  const { reload: reloadWaiting, applyAndReload: applyAndReloadWaiting } = waitingOrders;
   const reload = useCallback(() => {
     reloadList();
     if (waitingSource === "PAID") {
@@ -119,9 +122,10 @@ export function useMerchantOrders() {
 
       return sendCommand(orderId, command, reason)
         .then((updated) => {
-          applyAndReload((list) =>
-            list.map((item) => (item.order_id === updated.order_id ? updated : item)),
-          );
+          const replace = (list: readonly MerchantOrder[]) =>
+            list.map((item) => (item.order_id === updated.order_id ? updated : item));
+          applyAndReload(replace);
+          applyAndReloadWaiting(replace);
           setNotice(`${label} ${COMMAND_COPY[command].done}.`);
           return true;
         })
@@ -147,7 +151,7 @@ export function useMerchantOrders() {
           setPending((current) => withoutEntry(current, orderId));
         });
     },
-    [applyAndReload, reload],
+    [applyAndReload, applyAndReloadWaiting, reload],
   );
 
   const accept = useCallback((order: MerchantOrder) => run(order, "accept"), [run]);

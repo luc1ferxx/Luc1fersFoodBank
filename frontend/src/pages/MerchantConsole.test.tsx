@@ -41,6 +41,10 @@ const merchantBackend = () => {
   return backend;
 };
 
+/**
+ * Every GET /merchant/orders. Outside the PAID filter each read of the list comes with a
+ * read of the PAID queue, which the Orders tab counts: two requests per refresh.
+ */
 const ordersRequests = (backend: ReturnType<typeof installFakeBackend>) =>
   backend.callsTo("GET", "/merchant/orders");
 
@@ -211,7 +215,7 @@ describe("merchant console", () => {
       "409: Invalid order status transition: CANCELLED -> ACCEPTED",
     );
     await waitFor(() => expect(within(paid).getByText("CANCELLED")).toBeInTheDocument());
-    expect(ordersRequests(backend).length).toBe(readsBefore + 1);
+    expect(ordersRequests(backend).length).toBe(readsBefore + 2);
     expect(within(paid).queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
@@ -278,13 +282,13 @@ describe("merchant console", () => {
     const user = renderApp();
 
     const paid = await card(7);
-    // A poll starts while the order is still PAID and answers late.
+    // A poll starts while the order is still PAID and its list read answers late.
     const stalePoll = deferred();
     backend.on("GET", "/merchant/orders", () => stalePoll.promise);
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(2));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(4));
 
     await user.click(within(paid).getByRole("button", { name: "Accept" }));
     expect(await screen.findByText(`${orderName(7)} accepted.`)).toBeInTheDocument();
@@ -297,7 +301,7 @@ describe("merchant console", () => {
 
     expect(within(paid).getByText("ACCEPTED")).toBeInTheDocument();
     expect(within(paid).queryByRole("button", { name: "Accept" })).toBeNull();
-    expect(ordersRequests(backend)[1]?.signal?.aborted).toBe(true);
+    expect(ordersRequests(backend)[2]?.signal?.aborted).toBe(true);
   });
 
   it("polls every 15 seconds only while the tab is visible", async () => {
@@ -306,27 +310,27 @@ describe("merchant console", () => {
     renderApp();
 
     await card(7);
-    expect(ordersRequests(backend)).toHaveLength(1);
+    expect(ordersRequests(backend)).toHaveLength(2);
 
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(2));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(4));
 
     setVisibility("hidden");
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS * 4);
     });
     await flushPromises();
-    expect(ordersRequests(backend)).toHaveLength(2);
+    expect(ordersRequests(backend)).toHaveLength(4);
 
     // Coming back catches up at once, then polling resumes.
     setVisibility("visible");
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(3));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(6));
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(4));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(8));
   });
 
   it("stops polling when auto-refresh is turned off", async () => {
@@ -340,7 +344,7 @@ describe("merchant console", () => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS * 3);
     });
     await flushPromises();
-    expect(ordersRequests(backend)).toHaveLength(1);
+    expect(ordersRequests(backend)).toHaveLength(2);
   });
 
   it("explains a deactivated merchant account instead of showing the 403", async () => {
@@ -348,7 +352,7 @@ describe("merchant console", () => {
     renderApp();
 
     expect(await screen.findByText(DEACTIVATED)).toBeInTheDocument();
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(1));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(2));
     await flushPromises();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText("Loading orders...")).toBeNull();
@@ -377,7 +381,7 @@ describe("merchant console", () => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS * 3);
     });
     await flushPromises();
-    expect(ordersRequests(backend)).toHaveLength(2);
+    expect(ordersRequests(backend)).toHaveLength(4);
     expect(screen.getByLabelText("Auto-refresh")).toBeDisabled();
 
     backend.state.user = withMerchantActive(true);
@@ -387,7 +391,7 @@ describe("merchant console", () => {
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(4));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(8));
   });
 
   it("re-reads the list when a command comes back 403", async () => {
@@ -471,7 +475,7 @@ describe("merchant after-sales", () => {
     expect(within(refunded).queryByRole("button", { name: "Approve refund" })).toBeNull();
     expect(caseRequests(backend)[0]?.url).toBe("/merchant/after-sales?limit=50");
     // The orders stay with the console: switching tabs does not read them again.
-    expect(backend.callsTo("GET", "/merchant/orders")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/merchant/orders")).toHaveLength(2);
 
     await selectStatus(user, "Refunded");
     await waitFor(() => expect(screen.queryByRole("article", { name: caseName(101) })).toBeNull());
@@ -785,22 +789,22 @@ describe("merchant orders behind the After-sales tab", () => {
     const user = renderApp();
 
     await card(7);
-    expect(ordersTab()).toHaveAccessibleName("Orders, 1 to accept");
+    await waitFor(() => expect(ordersTab()).toHaveAccessibleName("Orders, 1 to accept"));
     await openAfterSales(user);
-    expect(ordersRequests(backend)).toHaveLength(1);
+    expect(ordersRequests(backend)).toHaveLength(2);
 
     // A customer pays while the merchant reads the refund requests.
     backend.state.merchantOrders.unshift(merchantOrderFixture({ order_id: 9, status: "PAID" }));
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(2));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(4));
     await waitFor(() => expect(ordersTab()).toHaveAccessibleName("Orders, 2 to accept"));
     expect(screen.getByRole("heading", { name: "Burger Barn refund requests" })).toBeVisible();
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(3));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(6));
 
     // Back on the Orders tab the new order is on screen; accepting it lowers the count.
     await user.click(ordersTab());
@@ -813,7 +817,7 @@ describe("merchant orders behind the After-sales tab", () => {
     expect(ordersTab().querySelector(".tab-badge")).toBeNull();
   });
 
-  it("counts the new orders with a read of their own while the list shows another status", async () => {
+  it("counts the new orders with a read of the PAID queue unless the list is that queue", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = merchantBackend();
     const user = renderApp();
@@ -824,8 +828,8 @@ describe("merchant orders behind the After-sales tab", () => {
     await waitFor(() =>
       expect(ordersRequests(backend).map((call) => call.url)).toEqual([
         "/merchant/orders?limit=50",
-        "/merchant/orders?limit=50&status=ACCEPTED",
         "/merchant/orders?limit=50&status=PAID",
+        "/merchant/orders?limit=50&status=ACCEPTED",
       ]),
     );
     expect(ordersTab()).toHaveAccessibleName("Orders, 1 to accept");
@@ -845,9 +849,9 @@ describe("merchant orders behind the After-sales tab", () => {
       "/merchant/orders?limit=50&status=PAID",
     ]);
 
-    // The whole list shows the PAID orders again: the count needs no read of its own.
+    // Under the PAID filter the list is the queue: the count needs no read of its own.
     await user.click(ordersTab());
-    await selectStatus(user, "All orders");
+    await selectStatus(user, "New (paid)");
     expect(await card(9)).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
@@ -858,8 +862,34 @@ describe("merchant orders behind the After-sales tab", () => {
       ordersRequests(backend)
         .slice(5)
         .map((call) => call.url),
-    ).toEqual(["/merchant/orders?limit=50", "/merchant/orders?limit=50"]);
+    ).toEqual(["/merchant/orders?limit=50&status=PAID", "/merchant/orders?limit=50&status=PAID"]);
     expect(ordersTab()).toHaveAccessibleName("Orders, 2 to accept");
+  });
+
+  it("counts the waiting orders a full All page leaves out and lists them oldest first", async () => {
+    const backend = installFakeBackend({ user: merchantUser });
+    // Newest first: 50 orders the merchant accepted, then two still waiting, order 1 received first.
+    backend.state.merchantOrders = [
+      ...Array.from({ length: 50 }, (_, index) =>
+        merchantOrderFixture({ order_id: 100 + index, status: "ACCEPTED" }),
+      ),
+      merchantOrderFixture({ order_id: 2, status: "PAID" }),
+      merchantOrderFixture({ order_id: 1, status: "PAID" }),
+    ];
+    const user = renderApp();
+
+    expect(await card(100)).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: orderName(1) })).toBeNull();
+    await waitFor(() => expect(ordersTab()).toHaveAccessibleName("Orders, 2 to accept"));
+
+    await selectStatus(user, "New (paid)");
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("article", { name: /^Order #/ })
+          .map((article) => article.getAttribute("aria-label")),
+      ).toEqual([orderName(1), orderName(2)]),
+    );
   });
 
   it("stops polling the orders once the account is deactivated and recovers on Refresh", async () => {
@@ -881,16 +911,16 @@ describe("merchant orders behind the After-sales tab", () => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS * 3);
     });
     await flushPromises();
-    expect(ordersRequests(backend)).toHaveLength(2);
+    expect(ordersRequests(backend)).toHaveLength(4);
 
     // The After-sales tab's Refresh checks the orders again too.
     backend.state.user = withMerchantActive(true);
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(ordersTab()).toHaveAccessibleName("Orders, 1 to accept"));
-    expect(ordersRequests(backend)).toHaveLength(3);
+    expect(ordersRequests(backend)).toHaveLength(6);
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(4));
+    await waitFor(() => expect(ordersRequests(backend)).toHaveLength(8));
   });
 });

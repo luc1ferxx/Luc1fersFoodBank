@@ -44,7 +44,10 @@ The test suite covers:
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
 - Kafka consumer deduplication and notification idempotency
-- dead-letter replay behavior
+- dead-letter replay behavior, and dead letters that used to stall their DLT partition stored, counted and followed by
+  the next record of the partition: a tombstone, U+0000 in a value, a key, an event id and the error that quotes it,
+  and an event id over the schema's 200 characters, end to end on PostgreSQL and Kafka (`ContainerizedOrderFlowTests`),
+  with each replacement in `DeadLetterProcessingServiceTests`
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
 - authentication, login lockout (a locked account's login, with a right or a wrong password, answered `401` without
   extending or resetting the lock), session handling, a signup and both login outcomes waiting longer than
@@ -60,12 +63,17 @@ The test suite covers:
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)
+- CSRF without a token: a write the browser marks `same-site` or `cross-site` (`Sec-Fetch-Site`) answered `403`
+  before its handler, the login or the logout runs, and the same write `same-origin` or without the header reaching
+  the handler (`ApiContractIntegrationTests`)
 - API contract and operational metrics behavior
 - order fulfilment: merchant scoping and authz, accept-versus-timeout races, concurrent deadline pollers and rider
-  assignment, duplicate and out-of-order (replayed) event deliveries (`FulfilmentPostgresIntegrationTests`), and end
-  to end on PostgreSQL, Redis and Kafka: pay -> accept -> deliver -> complete with and without the merchant's
-  `PREPARING`, once through the rider API (`FulfilmentFlowContainerTests`), and the accept timeout at a staffed and an
-  unstaffed restaurant and the payment timeout (`FulfilmentTimeoutContainerTests`)
+  assignment, duplicate and out-of-order (replayed) event deliveries (`FulfilmentPostgresIntegrationTests`), the
+  merchant's PAID list keeping the orders received first when more wait than a page holds
+  (`MerchantOrderInboxH2IntegrationTests`), and end to end on PostgreSQL, Redis and Kafka: pay -> accept ->
+  deliver -> complete with and without the merchant's `PREPARING`, once through the rider API
+  (`FulfilmentFlowContainerTests`), and the accept timeout at a staffed and an unstaffed restaurant and the payment
+  timeout (`FulfilmentTimeoutContainerTests`)
 - event contracts and order: every published schema unchanged, valid and listed, every version accepting its samples
   and `BACKWARD` versions compatible both ways with the versions before (`EventSchemaContractTests`, with fixture sets
   that break each rule); producer and consumer validation, including dead-lettering on the first attempt end to end
@@ -119,7 +127,7 @@ The test suite covers:
   the state machines (`statemachine` and the `*StateMachine` declarations) depend on no repository, JDBC,
   transaction or Spring bean
 
-Some integration tests use Testcontainers and require Docker. Tests annotated with `@Testcontainers(disabledWithoutDocker = true)` may skip when Docker is unavailable.
+Some integration tests use Testcontainers and require Docker. Tests annotated with `@Testcontainers(disabledWithoutDocker = true)` may skip when Docker is unavailable. Gradle cannot see whether Docker runs, so a `test` run that skipped tests is never reused (`outputs.upToDateWhen` in `backend/build.gradle`) and the next one runs again; still check that no test is skipped.
 
 The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-boot-4-migration.md) lists what changed from Spring Boot 3 (packages, Jackson 3, Spring Security 7, test annotations, configuration properties, the versioned session namespace, the H2 pin) for porting older code.
 

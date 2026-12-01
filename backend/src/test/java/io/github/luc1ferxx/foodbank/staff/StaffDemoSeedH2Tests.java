@@ -29,8 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The demo seed on the h2 profile (the same migrations, V8 included, and afterMigrate callbacks as PostgreSQL): each
  * demo rider gets one rider login, the seed stays idempotent when Flyway runs it again on the next start, the demo
- * logins work against the rider and merchant endpoints, and the seed never grants a staff role to an account it did
- * not create.
+ * logins work against the rider and merchant endpoints, and the seed never grants a staff or admin role to an account
+ * it did not create.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +
@@ -163,6 +163,31 @@ class StaffDemoSeedH2Tests {
                 "SELECT authority FROM authorities WHERE email = ?", String.class, merchant));
         Assertions.assertEquals(burgerKingId, jdbcTemplate.queryForObject(
                 "SELECT restaurant_id FROM merchant_accounts WHERE customer_id = ?", Long.class, merchantLoginId));
+    }
+
+
+    @Test
+    void demoSeed_onAnExistingDatabase_shouldNotMakeASelfRegisteredAccountAnAdmin() {
+        // An existing database where someone signed up with the demo email before the seed created the demo login:
+        // the account has a BCrypt password and ROLE_USER only.
+        String demo = "demo@example.com";
+        try {
+            jdbcTemplate.update("DELETE FROM authorities WHERE email = ?", demo);
+            jdbcTemplate.update("INSERT INTO authorities (email, authority) VALUES (?, 'ROLE_USER')", demo);
+            jdbcTemplate.update("UPDATE customers SET password = ? WHERE email = ?",
+                    passwordEncoder.encode("chosen-by-the-registrant"), demo);
+
+            flyway.migrate();
+
+            Assertions.assertEquals(List.of("ROLE_USER"), jdbcTemplate.queryForList(
+                    "SELECT authority FROM authorities WHERE email = ?", String.class, demo));
+        } finally {
+            // Back to the seeded login: the seed grants it ROLE_ADMIN again on the next run.
+            jdbcTemplate.update("UPDATE customers SET password = '{noop}demo123' WHERE email = ?", demo);
+            flyway.migrate();
+        }
+        Assertions.assertEquals(List.of("ROLE_ADMIN", "ROLE_USER"), jdbcTemplate.queryForList(
+                "SELECT authority FROM authorities WHERE email = ? ORDER BY authority", String.class, demo));
     }
 
 

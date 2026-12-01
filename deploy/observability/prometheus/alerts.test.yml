@@ -293,7 +293,7 @@ tests:
               table: processed_events
             exp_annotations:
               summary: Few future partitions of processed_events
-              description: Only 1 monthly partition(s) of processed_events exist past the current month (the job keeps 3). Check the partition maintenance logs and onlineorder_partitions_maintenance_failures_total (docs/operations.md section 8).
+              description: Only 1 monthly partition(s) of processed_events exist past the current month (the job keeps 3). Check the partition maintenance logs and onlineorder_partitions_maintenance_failures_total (docs/operations.md section 9).
       - eval_time: 135m
         alertname: OnlineOrderPartitionsAheadMissing
         exp_alerts: []
@@ -305,7 +305,7 @@ tests:
               table: processed_events
             exp_annotations:
               summary: No partition of processed_events exists for next month
-              description: From the first of next month new processed_events rows land in processed_events_default. Fix the partition maintenance job or create the partitions by hand (docs/operations.md section 8).
+              description: From the first of next month new processed_events rows land in processed_events_default. Fix the partition maintenance job or create the partitions by hand (docs/operations.md section 9).
 
   - name: rows in a default partition
     interval: 1m
@@ -721,7 +721,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: Push signals are lost before they reach the streams
-              description: '15 push signal(s) could not be handed on in the last 5 minutes, and signals have kept being lost for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. A failed publish logs the WARN "Could not publish a push signal on Redis channel ..." (one per streak) with its cause: check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1. Without that WARN, the push-publisher or push-delivery queue of an instance is full behind its stuck thread, which a thread dump shows (docs/operations.md section 13).'
+              description: '15 push signal(s) could not be handed on in the last 5 minutes, and signals have kept being lost for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. A failed publish logs the WARN "Could not publish a push signal on Redis channel ..." (one per streak) with its cause: check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1. Without that WARN, a queue of an instance is full: push-publisher or push-delivery behind its stuck thread, which a thread dump shows, or, with read replicas, push-delay after 10,000 signals within max-lag (docs/operations.md section 13).'
       - eval_time: 45m
         alertname: OnlineOrderPushPublishFailures
         exp_alerts: []

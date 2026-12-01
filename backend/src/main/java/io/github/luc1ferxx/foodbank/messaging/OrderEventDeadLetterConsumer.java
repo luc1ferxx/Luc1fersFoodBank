@@ -8,6 +8,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.handler.annotation.Header;
+import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
 
 
@@ -31,7 +32,8 @@ public class OrderEventDeadLetterConsumer {
             containerFactory = "deadLetterKafkaListenerContainerFactory"
     )
     public void consume(
-            String payload,
+            // Not required: a tombstone (no value) would otherwise fail every attempt and stall the partition.
+            @Payload(required = false) String payload,
             @Header(KafkaHeaders.RECEIVED_TOPIC) String deadLetterTopic,
             @Header(name = KafkaHeaders.DLT_ORIGINAL_TOPIC, required = false) String sourceTopic,
             @Header(name = KafkaHeaders.RECEIVED_KEY, required = false) String messageKey,

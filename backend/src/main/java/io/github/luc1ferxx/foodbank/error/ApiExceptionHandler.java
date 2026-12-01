@@ -11,6 +11,7 @@ import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -34,6 +36,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.converter.HttpMessageNotWritableException;
 
 
+import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.util.List;
 
@@ -43,6 +46,9 @@ public class ApiExceptionHandler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
+    /** PostgreSQL's character_not_in_repertoire, its answer to U+0000 in a text value. */
+    private static final String NUL_IN_TEXT_SQL_STATE = "22021";
+
     private final ApiErrorResponseFactory errorResponseFactory;
 
 
@@ -51,20 +57,18 @@ public class ApiExceptionHandler {
     }
 
 
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ApiErrorResponse> handleValidation(
-            MethodArgumentNotValidException ex,
-            HttpServletRequest request
-    ) {
-        return build("VALIDATION_FAILED", "Request validation failed", HttpStatus.BAD_REQUEST, request);
-    }
-
-
-    @ExceptionHandler(ConstraintViolationException.class)
-    public ResponseEntity<ApiErrorResponse> handleConstraintViolation(
-            ConstraintViolationException ex,
-            HttpServletRequest request
-    ) {
+    /**
+     * A {@code @Valid} body alone fails with MethodArgumentNotValidException. Once a controller parameter carries a
+     * constraint, Spring MVC validates the whole method and fails with HandlerMethodValidationException, also for a
+     * {@code @Valid} body next to it; no parameter has one today, and ApiExceptionHandlerMethodValidationTests pins the
+     * answer the first will get. ConstraintViolationException would come from a {@code @Validated} bean (none exists).
+     */
+    @ExceptionHandler({
+            MethodArgumentNotValidException.class,
+            HandlerMethodValidationException.class,
+            ConstraintViolationException.class
+    })
+    public ResponseEntity<ApiErrorResponse> handleValidation(Exception ex, HttpServletRequest request) {
         return build("VALIDATION_FAILED", "Request validation failed", HttpStatus.BAD_REQUEST, request);
     }
 
@@ -142,6 +146,31 @@ public class ApiExceptionHandler {
                 HttpStatus.BAD_REQUEST,
                 request
         );
+    }
+
+
+    /**
+     * PostgreSQL refuses U+0000 in text with SQL state 22021 (H2 stores it), which Spring translates to
+     * DataIntegrityViolationException: a NUL in a free-text field, such as an after-sales description or a rider's
+     * phone, is the client's error, not a 500, and its write has rolled back by the time this runs. Any other integrity
+     * violation is rethrown as it is, as in handleNotWritable, so it keeps the answer it had.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex,
+            HttpServletRequest request
+    ) {
+        for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException && NUL_IN_TEXT_SQL_STATE.equals(sqlException.getSQLState())) {
+                return build(
+                        BadRequestException.DEFAULT_CODE,
+                        "Text must not contain the NUL character",
+                        HttpStatus.BAD_REQUEST,
+                        request
+                );
+            }
+        }
+        throw ex;
     }
 
 

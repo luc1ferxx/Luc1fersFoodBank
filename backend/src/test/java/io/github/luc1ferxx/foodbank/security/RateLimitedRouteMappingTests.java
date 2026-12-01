@@ -140,7 +140,9 @@ class RateLimitedRouteMappingTests {
             @Override
             protected boolean isCandidateComponent(MetadataReader metadataReader) throws IOException {
                 // The annotation only: the default also evaluates @Conditional and @Profile and skips what they exclude.
-                return controllers.match(metadataReader, getMetadataReaderFactory());
+                // A controller nested in a test class is a standalone MockMvc probe, not an application endpoint.
+                return controllers.match(metadataReader, getMetadataReaderFactory())
+                        && !metadataReader.getClassMetadata().getClassName().contains("Tests$");
             }
         };
         List<RequestMappingInfo> mappings = new ArrayList<>();

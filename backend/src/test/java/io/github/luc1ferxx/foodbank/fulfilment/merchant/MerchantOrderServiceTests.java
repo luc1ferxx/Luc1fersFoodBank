@@ -272,10 +272,14 @@ class MerchantOrderServiceTests {
     }
 
 
+    /**
+     * PAID reads the queue (oldest received first), so a full page leaves out the newest orders instead of the next
+     * ones the accept timeout cancels.
+     */
     @Test
-    void getOrders_shouldOnlyReadTheMerchantsRestaurant() {
+    void getOrders_whenPaid_shouldReadTheMerchantsRestaurantsQueue() {
         bindMerchant();
-        Mockito.when(merchantOrderRepository.findPageByRestaurantIdAndStatus(RESTAURANT_ID, "PAID", 50))
+        Mockito.when(merchantOrderRepository.findQueueByRestaurantId(RESTAURANT_ID, 50))
                 .thenReturn(List.of(inboxOrder("PAID")));
 
         List<MerchantOrderDto> orders = service.getOrders(MERCHANT_CUSTOMER_ID, "paid", 50);
@@ -284,6 +288,21 @@ class MerchantOrderServiceTests {
         Assertions.assertEquals(RESTAURANT_ID, orders.get(0).restaurantId());
         Assertions.assertEquals(ORDER_NO, orders.get(0).orderNo());
         Mockito.verify(merchantOrderRepository, Mockito.never()).findPageByRestaurantId(Mockito.anyLong(), Mockito.anyInt());
+        Mockito.verify(merchantOrderRepository, Mockito.never())
+                .findPageByRestaurantIdAndStatus(Mockito.anyLong(), Mockito.anyString(), Mockito.anyInt());
+    }
+
+
+    @Test
+    void getOrders_whenAnotherStatus_shouldReadTheNewestPageOfThatStatus() {
+        bindMerchant();
+        Mockito.when(merchantOrderRepository.findPageByRestaurantIdAndStatus(RESTAURANT_ID, "ACCEPTED", 100))
+                .thenReturn(List.of(inboxOrder("ACCEPTED")));
+
+        List<MerchantOrderDto> orders = service.getOrders(MERCHANT_CUSTOMER_ID, " Accepted ", 500);
+
+        Assertions.assertEquals("ACCEPTED", orders.get(0).status());
+        Mockito.verify(merchantOrderRepository, Mockito.never()).findQueueByRestaurantId(Mockito.anyLong(), Mockito.anyInt());
     }
 
 

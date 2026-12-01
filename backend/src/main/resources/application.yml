@@ -166,7 +166,8 @@ app:
       # max-lag, with a margin for clock differences between instances.
       sticky-window: ${DATABASE_REPLICA_STICKY_WINDOW:5s}
       # A replica gets reads only while its data is less than this old (a deadline checked at routing time, so it
-      # holds even when the monitor is slow): the most a replica read can lag behind the primary.
+      # holds even when the monitor is slow): the most a replica read can lag behind the primary. Push signals wait
+      # this long after their commit, so the read they trigger sees the change (docs/push-signals.md).
       max-lag: ${DATABASE_REPLICA_MAX_LAG:2s}
       # Each replica is checked this often on a thread of its own. Keep it below max-lag / 2: a replica under write
       # load stays routable while it replays less than max-lag - 2 x this behind.
@@ -347,7 +348,7 @@ app:
     lock-timeout: ${PARTITIONS_LOCK_TIMEOUT:1s}
   # 64-bit Snowflake ids (public order numbers, orders.order_no): each running instance needs its own worker id
   # (0-1022). static: APP_IDS_WORKER_ID (default 0, one local instance); lease: leased from snowflake_worker_leases
-  # (Kubernetes Deployment, PostgreSQL only). docs/operations.md section 8.
+  # (Kubernetes Deployment, PostgreSQL only). docs/operations.md section 9.
   ids:
     worker-id-source: ${APP_IDS_WORKER_ID_SOURCE:static}
     worker-id: ${APP_IDS_WORKER_ID:0}

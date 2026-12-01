@@ -223,4 +223,23 @@ public interface MerchantOrderRepository extends ListCrudRepository<MerchantOrde
             LIMIT :limit
             """)
     List<MerchantOrderEntity> findPageByRestaurantIdAndStatus(Long restaurantId, String status, int limit);
+
+
+    /**
+     * The orders waiting for the merchant's answer (PAID), oldest received first. Their ACCEPT deadline runs from
+     * created_at, when order.paid inserted the row (from paid_at only if clock skew between instances puts that later,
+     * see OrderDeadlineService.receivedAt), so the next ones the accept timeout cancels lead the page and a full page
+     * leaves out the newest. No index has created_at: idx_merchant_orders_restaurant_status_paid_id finds the
+     * restaurant's PAID rows, which are then sorted.
+     */
+    @Query("""
+            SELECT *
+            FROM merchant_orders
+            WHERE restaurant_id = :restaurantId
+              AND status = 'PAID'
+              AND paid_at IS NOT NULL
+            ORDER BY created_at, id
+            LIMIT :limit
+            """)
+    List<MerchantOrderEntity> findQueueByRestaurantId(Long restaurantId, int limit);
 }

@@ -240,7 +240,7 @@ the onlineorder metrics above, no rule errors and no firing alerts; every dashbo
 | `OnlineOrderRefundGatewaySaturated` | every refund gateway thread was held by a hung call in every 5m window for 10m; no refund is claimed meanwhile (section 12, "A hung gateway") | warning |
 | `OnlineOrderAfterSalesDeadlinesFailing` | after-sales deadlines failed and backed off (`outcome="failed"`) in every 5m window for 15m; their cases stay past their deadline (section 12, "Deadlines") | warning |
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
-| `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
+| `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-delay`, `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
 | `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
 | `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, or its database unreachable (section 13) | warning |
 
@@ -482,7 +482,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `SECURITY_RATE_LIMIT_ENABLED` | true (the `h2` profile turns it off) | - (`false` only for load tests: `load-tests/order-flow.js` signs up and logs in from one IP and pays faster than `payment-checkout` refills) |
 | `SECURITY_RATE_LIMIT_BUCKET_TTL` | 2m (legacy name `SECURITY_RATE_LIMIT_WINDOW`): expiry of a bucket's Redis key after its last request, never shorter than the bucket's full refill plus one interval | - |
 | `JAVA_OPTS` | see the image | image |
-| `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 8) |
+| `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 9) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
 | `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
 | `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12 | - |
@@ -612,7 +612,7 @@ merchant or rider, so the locks are short. The no-older-pods rule below covers i
 `riders.on_duty` and would assign riders who are off duty.
 
 Neither `order_status_history` nor `audit_log` is deleted by default: both are records to keep. Since V10 a
-retention can be set for each (section 8). They grow by one row per status change and per audited admin or staff action. Query them by order
+retention can be set for each (section 9). They grow by one row per status change and per audited admin or staff action. Query them by order
 (`idx_order_status_history_order_id_id`), by target or by actor (`idx_audit_log_target_id`, `idx_audit_log_actor_id`).
 Each row carries the OpenTelemetry trace id of the request or job that wrote it (`trace_id`, null when no span was
 in scope), the same id as the `X-Trace-Id` header and the logs.
@@ -877,6 +877,12 @@ FROM outbox_events WHERE status = 'ABANDONED' ORDER BY updated_at;
   (`POST /dead-letters/{id}/replay`) fails the same way until the consumers know its version: deploy them first, then
   replay.
 
+The DLT listener never skips a record, so these records get a row instead of stalling their DLT partition: a tombstone
+(no value), with an empty `payload`; one holding U+0000, which PostgreSQL text refuses (SQL state 22021), with U+FFFD in
+its place in the payload, key, error, source topic and event id; and an envelope whose `event_id` is longer than the
+schema's 200 characters (one of a few kB is too long for its index, SQL state 54000), without an `event_id`, so it is
+deduplicated by content like a tombstone or any other payload that is not an envelope.
+
 **Stale events.** `onlineorder_events_stale_skipped_total{consumer}` rising after a dead-letter replay is expected:
 the replayed event was older than what the merchant inbox, dispatch or timeout consumer already applied for the order.
 Their positions live in `consumer_aggregate_sequences` and are deleted with `processed_events`
@@ -980,13 +986,19 @@ Alerts and what to do:
 - `OnlineOrderPartitionsAheadLow` (fewer than 2 future partitions for 1h) / `OnlineOrderPartitionsAheadMissing` (none,
   10m; next month's rows would land in the default partition): find "Partition maintenance of ... failed" in the logs
   (`onlineorder_partitions_maintenance_failures_total`). A lock timeout passes with the next run; a permission error
-  means the database user does not own the table (creating and dropping partitions needs ownership). To bridge by hand:
+  means the database user does not own the table (creating and dropping partitions needs ownership). To bridge by hand,
+  do what the job does, in one transaction that bounds each lock wait and, for `order_status_history`, locks `orders`
+  first (a wait that times out fails the transaction and creates nothing; run it again):
 
   ```sql
-  CREATE TABLE audit_log_p2027_02 PARTITION OF audit_log
+  BEGIN;
+  SET LOCAL lock_timeout = '1s';                          -- below the pool's 3 s, like PARTITIONS_LOCK_TIMEOUT
+  LOCK TABLE orders IN SHARE ROW EXCLUSIVE MODE;          -- order_status_history only
+  CREATE TABLE processed_events_p2027_02 PARTITION OF processed_events
       FOR VALUES FROM ('2027-02-01 00:00:00') TO ('2027-03-01 00:00:00');
-  -- processed_events partitions also need their dedup index:
-  CREATE UNIQUE INDEX processed_events_p2027_02_dedup_key ON processed_events_p2027_02 (consumer_name, dedup_key);
+  CREATE UNIQUE INDEX processed_events_p2027_02_dedup_key
+      ON processed_events_p2027_02 (consumer_name, dedup_key);  -- processed_events only
+  COMMIT;
   ```
 
 - `OnlineOrderPartitionDefaultRows`: rows outside every partition, usually from a wrong clock (far past or future) or
@@ -1192,8 +1204,8 @@ read-only; the lazy proxy defers the physical connection to the first statement,
   Spring Data's implicit read-only transactions around CRUD finders called outside a transaction (`findById`,
   `existsById`, `findAll*`, `count`): the router recognises them by transaction name, so a stray finder in write-path
   code never reads a lagging replica. Flyway migrates the primary over its own unpooled connections. Spring Session
-  lives in Redis and never touches the database. The outbox and dead-letter admin lists stay on the primary too: they
-  are the tools to repair exactly that state.
+  lives in Redis and never touches the database. The failed-outbox list (`GET /admin/outbox/events/failed`) and the
+  dead-letter replay stay on the primary too: they are the tools to repair exactly that state.
 
 Why locks, idempotency and claims never go to a replica: a standby cannot take row locks or write at all, and a
 decision taken on data up to `max-lag` old (is this idempotency key used? is this order still `PAID`? is this outbox
@@ -1261,7 +1273,9 @@ and an `application_name` naming the pool (visible in `pg_stat_activity`). Budge
 pods x pool size below its `max_connections` (prod: 6 x 20 on the primary, 6 x 15 on each replica). Catalog caching:
 a reader can reload an old row from a replica after an admin write, but only by starting less than `max-lag` after the
 commit, so with replicas on the delayed second eviction waits `max-lag` plus `app.cache.delayed-double-delete` (3s with
-the defaults; 0 still disables it).
+the defaults; 0 still disables it). Push signals: with replicas on, each one leaves `max-lag` after its commit, so the
+console read it triggers sees the change on any replica still in rotation, even when a consumer wrote it (a consumer's
+write starts no sticky window; section 13).
 
 ### Failure modes
 
@@ -1312,8 +1326,9 @@ connections spread over all of them, so a lagging server behind it would keep se
 
 Tests: `ReadReplicaRoutingIntegrationTests` (a real primary and streaming replica on the official image, built by
 `PostgresReplicationContainers` from the same two files) proves which transactions read the replica, read-your-writes,
-the lagging, stopped and hung cases, and that a replica whose replay stops right after a write gets no read once the
-write is `max-lag` old, next to a hung second replica; `ReadReplicaSessionStoreOutageTests` keeps catalog reads on the
+the lagging, stopped and hung cases, that a replica whose replay stops right after a write gets no read once the
+write is `max-lag` old, next to a hung second replica, and that the merchant's read on a push signal sees a consumer's
+write that the paused replica lacks; `ReadReplicaSessionStoreOutageTests` keeps catalog reads on the
 replica with Redis hung; `FulfilmentReplicaRoutingContainerTests` runs the whole order flow with routing on;
 `ReplicaTargetTests` (the deadline on a virtual clock, with check rounds up to 5s), `ReplicaRouterTests`,
 `ReplicaLagMonitorTests`, `WalPositionHistoryTests`, `ReadYourWritesTrackerTests` and
@@ -1718,8 +1733,9 @@ rollout to staging, which has the real pod limits and a replica.
 
 `GET /events/stream` ([ADR 0003](adr/0003-push-signals.md), docs/push-signals.md "Push Signals (SSE)") keeps one text/event-stream
 response open per signed-in browser tab. After a commit that changes a merchant's orders or after-sales cases, a
-rider's deliveries or a customer's notifications, the writer publishes a signal without data, and the open streams of
-that restaurant, rider or customer tell their page to re-read its REST list. The consoles keep polling every 60
+rider's deliveries or a customer's notifications, the writer publishes a signal without data (with read replicas,
+`DATABASE_REPLICA_MAX_LAG` after the commit, so the read it triggers sees the change on a replica too; section 11),
+and the open streams of that restaurant, rider or customer tell their page to re-read its REST list. The consoles keep polling every 60
 seconds while their stream is open (15 s, or 10 s for refund cases, without it), so everything here degrades to
 polling, never to wrong data.
 
@@ -1729,6 +1745,7 @@ polling, never to wrong data.
 | --- | --- |
 | `push-keepalive` | Every `PUSH_KEEPALIVE_INTERVAL` (25s): `:keepalive` to every stream (finds the clients that went away). It reads nothing from the database, so a slow or unreachable database never delays a keepalive |
 | `push-access-check` | One `PUSH_KEEPALIVE_INTERVAL` after its previous round ended: the active flag of every merchant and rider stream, read from the primary; a deactivated login gets `event: forbidden` and its stream ends, and a check that fails keeps the stream |
+| `push-delay` | Only with read replicas (`DATABASE_REPLICA_URLS`): holds each committed signal for `DATABASE_REPLICA_MAX_LAG` (2s), the most a replica read can lag, then hands it to `push-publisher` (`push-delivery` with `PUSH_FANOUT=local`), so the read the signal triggers finds the change on any replica still in rotation. Handing on never waits, so its queue fills only with a burst: 10,000 signals committed on the pod within `max-lag`. Signals still waiting when the pod stops are lost |
 | `push-publisher` | The Redis `PUBLISH` of each committed signal (`PUSH_FANOUT=redis`), so a writer never waits for Redis |
 | `push-delivery` | Writes each signal the subscription received to this pod's streams of its recipient |
 | `push-subscriber` | Starts the subscription in the background and retries it (1s, doubling to 30s) while Redis is unreachable at startup; afterwards Lettuce reconnects and subscribes again by itself. Once the subscription started, every `PUSH_PROBE_INTERVAL` (30s) it publishes a probe on the `:probe` channel and checks that the previous one came back, which feeds `onlineorder_push_subscribed` |
@@ -1765,7 +1782,7 @@ signals during the rollout, which only costs the fallback polls. `PUSH_FANOUT=lo
 | `onlineorder_push_streams` | Open streams on the pod, about one per open console tab; compare with `PUSH_MAX_STREAMS` |
 | `rate(onlineorder_push_signals_total[5m])` by `topic` | Committed changes that published a signal (counted on the writing pod) |
 | `rate(onlineorder_push_deliveries_total[5m])` by `topic` | Signals written to a stream (counted on the pod holding it); zero while signals rise means no stream listens or the subscription is down |
-| `rate(onlineorder_push_publish_failures_total[5m])` | Signals that could not be handed on: Redis unreachable or slow (`spring.data.redis.timeout`), or a full `push-publisher` or `push-delivery` queue. Clients poll meanwhile |
+| `rate(onlineorder_push_publish_failures_total[5m])` | Signals that could not be handed on: Redis unreachable or slow (`spring.data.redis.timeout`), or a full `push-delay`, `push-publisher` or `push-delivery` queue. Clients poll meanwhile |
 | `onlineorder_push_subscribed` | 1 while the pod receives the channel's messages (its own probe, published every `PUSH_PROBE_INTERVAL` on the `:probe` channel, came back before the next one), 0 while it does not come back (not subscribed while publishing fine, or a stuck `push-delivery` thread, which handles the probes too) or cannot be published (Redis unreachable): either way the pod delivers nothing to its streams, and its consoles poll every 60 s. A constant 1 with `PUSH_FANOUT=local` |
 | `http_server_requests_seconds_count{uri="/events/stream",status=~"429\|503"}` | Streams refused at a limit |
 
@@ -1777,7 +1794,7 @@ whose `onlineorder_push_subscribed` is 1).
 
 | Alert | Fires when | Do |
 | --- | --- | --- |
-| `OnlineOrderPushPublishFailures` | `onlineorder_push_publish_failures_total` rose in every 5-minute window for 10 minutes | The WARN log "Could not publish a push signal on Redis channel ...; clients fall back to polling" (one per streak) has the cause of a failed publish. Check Redis as for `OnlineOrderRateLimiterFailingOpen` (`PING`, latency, memory) and that the application's Redis user may `PUBLISH` on the channel (`ACL GETUSER <user>`). A Redis outage fires the rate-limit alert and breaks the sessions too; failures here alone are pub/sub or a queue full behind a stuck thread (its drops log at DEBUG only; a thread dump, section 3, shows the thread): `push-publisher` behind a stuck publish, or `push-delivery` behind stuck writes to the pod's streams. A stuck `push-delivery` also holds back the pod's own probes, so `OnlineOrderPushSubscriptionDown` fires for that pod first. The INFO log "Push signals reach Redis channel ... again" ends a streak of failed publishes; the signals lost meanwhile are not replayed, the consoles' next poll shows the changes |
+| `OnlineOrderPushPublishFailures` | `onlineorder_push_publish_failures_total` rose in every 5-minute window for 10 minutes | The WARN log "Could not publish a push signal on Redis channel ...; clients fall back to polling" (one per streak) has the cause of a failed publish. Check Redis as for `OnlineOrderRateLimiterFailingOpen` (`PING`, latency, memory) and that the application's Redis user may `PUBLISH` on the channel (`ACL GETUSER <user>`). A Redis outage fires the rate-limit alert and breaks the sessions too; failures here alone are pub/sub or a queue full behind a stuck thread (its drops log at DEBUG only; a thread dump, section 3, shows the thread): `push-publisher` behind a stuck publish, or `push-delivery` behind stuck writes to the pod's streams. A stuck `push-delivery` also holds back the pod's own probes, so `OnlineOrderPushSubscriptionDown` fires for that pod first. With read replicas, a full `push-delay` queue drops signals too; that thread never waits, so its queue is full only while the pod commits 10,000 signals within `DATABASE_REPLICA_MAX_LAG` (its `onlineorder_push_signals_total`, summed over the topics, then rises by about 5,000 a second with the default 2s). The INFO log "Push signals reach Redis channel ... again" ends a streak of failed publishes; the signals lost meanwhile are not replayed, the consoles' next poll shows the changes |
 | `OnlineOrderPushSubscriptionDown` | `onlineorder_push_subscribed` of an instance has been 0 for 5 minutes: its own probe has not come back (not subscribed while publishing fine, Redis unreachable, or its `push-delivery` thread stuck), so it delivers nothing to its streams | That pod is not subscribed to `onlineorder:push:v1` (Redis restarted and Lettuce has not subscribed again, a channel renamed on one side) or cannot reach Redis: `redis-cli PUBSUB NUMSUB onlineorder:push:v1` should show one subscriber per running pod, and the pod's log has the WARN "Push subscription lost on channel ..." where it started and the INFO "Push subscription restored on channel ..." once it is back. If the pod is subscribed and reaches Redis, its `push-delivery` thread may be stuck: the pod's probes are handled on that thread, behind the signals it has not yet written to its streams. A thread dump (section 3) shows where it waits, and once its queue is full the signals it drops count in `onlineorder_push_publish_failures_total`. Its streams get keepalives only meanwhile and its consoles poll every 60 s; nothing needs replaying. A pod that does not get the subscription back is restarted (a restart renews it). Pods of two releases with different `PUSH_CHANNEL` values each probe their own channel, so this does not see that split. A whole Redis outage fires `OnlineOrderPushPublishFailures` and the rate-limit alert too; this one alone is that pod's subscription, its path to Redis or its `push-delivery` thread |
 | `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5-minute window for 10 minutes | `onlineorder_push_streams` of that instance near `PUSH_MAX_STREAMS` (2000): add pods or raise the limit (below `SERVER_TOMCAT_MAX_CONNECTIONS`). Otherwise the instance's login lookups cannot reach the database (the 5xx rate and the Hikari alerts show it too), or it has been shutting down for longer than its grace period. The refused browsers poll and try again after 30 s, doubling to 5 minutes; nothing needs replaying |
 

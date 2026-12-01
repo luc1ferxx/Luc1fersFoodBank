@@ -96,6 +96,80 @@ class DeadLetterProcessingServiceTests {
     }
 
 
+    /** Every tombstone has the empty payload's hash: later ones within the processed-event retention are duplicates. */
+    @Test
+    void handle_shouldStoreATombstoneWithAnEmptyPayload() {
+        DeadLetterProcessingService service = service();
+        Mockito.when(processedEventService.markIfUnseen(
+                "order-dlt-consumer",
+                "raw:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                null,
+                "dead-letter",
+                null,
+                null
+        )).thenReturn(true);
+
+        service.handle("order-events", "order-events.dlt", null, null, "boom");
+
+        Mockito.verify(deadLetterEventService).record("order-events", "order-events.dlt", null, null, "", "boom");
+    }
+
+
+    /** PostgreSQL refuses U+0000 in text (SQL state 22021; H2 stores it), wherever the record carries it. */
+    @Test
+    void handle_shouldStoreUPlus0000AsTheReplacementCharacter() {
+        DeadLetterProcessingService service = service();
+        Mockito.when(processedEventService.markIfUnseen(
+                Mockito.eq("order-dlt-consumer"), Mockito.startsWith("raw:"), Mockito.isNull(), Mockito.eq("dead-letter"),
+                Mockito.isNull(), Mockito.isNull()
+        )).thenReturn(true);
+
+        service.handle("order\u0000events", "order-events.dlt", "4\u00002", "\u0000{not-json}", "bo\u0000om");
+
+        Mockito.verify(deadLetterEventService)
+                .record("order\uFFFDevents", "order-events.dlt", "4\uFFFD2", null, "\uFFFD{not-json}", "bo\uFFFDom");
+    }
+
+
+    /** The JSON escape for U+0000 leaves the payload text without one, but the event id read from it has one. */
+    @Test
+    void handle_shouldStoreAnEscapedUPlus0000InTheEventIdAsTheReplacementCharacter() {
+        DeadLetterProcessingService service = service();
+        String payload = ENVELOPE.replace("evt-42", "evt\\u000042");
+
+        service.handle("order-events", "order-events.dlt", "42", payload, "boom");
+
+        Mockito.verify(deadLetterEventService).recordAgainIfKnown("order-events", "evt\uFFFD42", "boom");
+        Mockito.verify(deadLetterEventService)
+                .record("order-events", "order-events.dlt", "42", "evt\uFFFD42", payload, "boom");
+    }
+
+
+    /**
+     * The envelope schema allows 200 characters (code points) in an event id. A longer one counts as none, so its
+     * record is deduplicated by content hash: PostgreSQL cannot index one of a few kB.
+     */
+    @Test
+    void handle_shouldStoreAnEventIdOverTheSchemaLimitWithoutIt() {
+        DeadLetterProcessingService service = service();
+        String longest = "\uD83D\uDE00".repeat(200);
+        String allowed = ENVELOPE.replace("evt-42", longest);
+        String over = ENVELOPE.replace("evt-42", "e".repeat(201));
+        Mockito.when(processedEventService.markIfUnseen(
+                Mockito.eq("order-dlt-consumer"), Mockito.startsWith("raw:"), Mockito.isNull(), Mockito.eq("dead-letter"),
+                Mockito.isNull(), Mockito.isNull()
+        )).thenReturn(true);
+
+        service.handle("order-events", "order-events.dlt", "42", allowed, "boom");
+        service.handle("order-events", "order-events.dlt", "42", over, "boom");
+
+        Mockito.verify(deadLetterEventService).record("order-events", "order-events.dlt", "42", longest, allowed, "boom");
+        Mockito.verify(deadLetterEventService).record("order-events", "order-events.dlt", "42", null, over, "boom");
+        // Only the allowed id was looked up.
+        Mockito.verify(deadLetterEventService).recordAgainIfKnown(Mockito.any(), Mockito.any(), Mockito.any());
+    }
+
+
     private static String sample(String path) throws IOException {
         try (InputStream sample = DeadLetterProcessingServiceTests.class.getResourceAsStream(path)) {
             return new String(sample.readAllBytes(), StandardCharsets.UTF_8);
