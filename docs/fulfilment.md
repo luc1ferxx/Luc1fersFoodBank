@@ -188,8 +188,8 @@ names the new rider). Repeating it with the same `rider_id` returns the delivery
 Admins create merchant and rider logins through the API (`ROLE_ADMIN`; the POSTs and PATCHes are rate-limited per admin
 like other admin writes). The login gets a BCrypt password through the shared `PasswordEncoder` and the same email,
 password and name validation as `POST /signup` (a password over 72 bytes in UTF-8 is `400 BAD_REQUEST`, a first or
-last name over 100 characters or with a control character `400 VALIDATION_FAILED`); an email any login already uses
-(in any letter case) is `409 EMAIL_ALREADY_REGISTERED`.
+last name over 100 characters or with an ASCII control character, U+0000 to U+001F or U+007F, `400 VALIDATION_FAILED`);
+an email any login already uses (in any letter case) is `409 EMAIL_ALREADY_REGISTERED`.
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
