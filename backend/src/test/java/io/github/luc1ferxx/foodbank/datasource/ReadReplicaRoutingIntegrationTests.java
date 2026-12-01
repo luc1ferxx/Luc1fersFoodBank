@@ -1,6 +1,13 @@
 package io.github.luc1ferxx.foodbank.datasource;
 
 
+import io.github.luc1ferxx.foodbank.fulfilment.FulfilmentEvents;
+import io.github.luc1ferxx.foodbank.fulfilment.FulfilmentTestEvents;
+import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantInboxService;
+import io.github.luc1ferxx.foodbank.push.PushRecipient;
+import io.github.luc1ferxx.foodbank.push.PushStreamRegistry;
+import io.github.luc1ferxx.foodbank.push.PushTopic;
+import io.github.luc1ferxx.foodbank.push.RecordingChannel;
 import io.github.luc1ferxx.foodbank.repository.RestaurantRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -44,6 +51,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
@@ -57,12 +65,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Read/write splitting on a real PostgreSQL primary and a streaming replica of it (official image, pg_basebackup):
- * which transactions read the replica, read-your-writes after a session's own write, and that a lagging, stopped or
- * hung replica is taken out of rotation and rejoins when it recovers. The full order flow with routing on is in
- * {@code FulfilmentReplicaRoutingContainerTests}.
+ * which transactions read the replica, read-your-writes after a session's own write, that a lagging, stopped or hung
+ * replica is taken out of rotation and rejoins when it recovers, and that the read a push signal triggers sees the
+ * change it signals. The full order flow with routing on is in {@code FulfilmentReplicaRoutingContainerTests}.
  *
  * <p>Thresholds are short so the tests run quickly: a replica more than 1s behind gets no reads, the monitor checks
- * every 200ms, and a session reads the primary for 2s after its own write.
+ * every 200ms, a session reads the primary for 2s after its own write, and push signals wait 1s after their commit.
  */
 @SpringBootTest(properties = {
         // Sessions live in the MockMvc session; nothing here needs Redis.
@@ -125,6 +133,12 @@ class ReadReplicaRoutingIntegrationTests {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private MerchantInboxService merchantInboxService;
+
+    @Autowired
+    private PushStreamRegistry pushStreamRegistry;
 
 
     @BeforeEach
@@ -235,6 +249,49 @@ class ReadReplicaRoutingIntegrationTests {
         double replicaReads = reads("replica-1", ReplicaRouter.REASON_REPLICA);
         Assertions.assertTrue(ordersOf(customer).contains("\"id\":" + orderId));
         Assertions.assertEquals(replicaReads + 1, reads("replica-1", ReplicaRouter.REASON_REPLICA));
+    }
+
+
+    /**
+     * A change written outside any session (the merchant inbox consumer, called here as its listener calls it) signals
+     * the restaurant's streams max-lag after the commit. The merchant console's read on that signal then sees the new
+     * order although the replica that serves its inbox has not replayed it: by then the replica has left rotation.
+     * Signalled at the commit, the same read reaches the paused replica while that is still routable (until max-lag
+     * after the last moment it was known to be current) and misses the order.
+     */
+    @Test
+    void theReadAPushSignalTriggersSeesTheChange_evenWhenTheReplicaHasNotReplayedIt() throws Exception {
+        long restaurantId = jdbcTemplate.queryForObject("""
+                SELECT m.restaurant_id FROM merchant_accounts m JOIN customers c ON c.id = m.customer_id
+                WHERE c.email = ?
+                """, Long.class, MERCHANT);
+        long orderId = 990_001L;
+        MockHttpSession merchant = loginWithoutStickyWindow(MERCHANT, "merchant123");
+        assertServedByTheReplica(get("/merchant/orders").session(merchant));
+        RecordingChannel stream = RecordingChannel.open(pushStreamRegistry, 1L, PushRecipient.restaurant(restaurantId));
+
+        DATABASES.pauseReplayAndAwaitPaused();
+        try {
+            RequestAttributes testRequest = RequestContextHolder.getRequestAttributes();
+            RequestContextHolder.resetRequestAttributes();
+            try {
+                merchantInboxService.handle(FulfilmentTestEvents.orderEvent(
+                        FulfilmentEvents.ORDER_PAID, orderId, 3L, restaurantId, "PAID", null, LocalDateTime.now()));
+            } finally {
+                RequestContextHolder.setRequestAttributes(testRequest);
+            }
+            stream.awaitSignal(PushTopic.MERCHANT_ORDERS, WAIT);
+
+            String inbox = mockMvc.perform(get("/merchant/orders").param("status", "PAID").session(merchant))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            Assertions.assertTrue(inbox.contains("\"order_id\":" + orderId), inbox);
+            Assertions.assertEquals(0L, DATABASES.queryReplica(
+                    "SELECT COUNT(*) FROM merchant_orders WHERE order_id = " + orderId, Long.class),
+                    "the replica has not replayed it");
+        } finally {
+            DATABASES.resumeReplay();
+        }
     }
 
 

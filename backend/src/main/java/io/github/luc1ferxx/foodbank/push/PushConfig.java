@@ -1,10 +1,12 @@
 package io.github.luc1ferxx.foodbank.push;
 
 
+import io.github.luc1ferxx.foodbank.datasource.ReplicaRoutingProperties;
 import io.github.luc1ferxx.foodbank.fulfilment.dispatch.RiderService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAccountService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -67,9 +69,17 @@ public class PushConfig {
     }
 
 
+    /**
+     * With read replicas configured (only then do their settings exist), signals wait max-lag after their commit.
+     */
     @Bean
-    PushSignals pushSignals(PushFanout fanout, PushMetrics metrics) {
-        return new PushSignals(fanout, metrics);
+    PushSignals pushSignals(
+            PushFanout fanout,
+            PushMetrics metrics,
+            ObjectProvider<ReplicaRoutingProperties> replicaRouting
+    ) {
+        ReplicaRoutingProperties replicas = replicaRouting.getIfAvailable();
+        return new PushSignals(fanout, metrics, replicas == null ? Duration.ZERO : replicas.maxStaleness());
     }
 
 

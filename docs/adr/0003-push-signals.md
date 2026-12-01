@@ -63,7 +63,7 @@ The customer's order list and after-sales overview need no topic of their own. E
 
 ### Publishing and fan-out
 
-**Publishing.** Writers call `PushSignals.publish(recipient, topic)` inside their transaction. It registers an after-commit callback (`AfterCommit.run`), so a rolled-back change signals nothing. Outside a transaction it publishes at once.
+**Publishing.** Writers call `PushSignals.publish(recipient, topic)` inside their transaction. It registers an after-commit callback (`AfterCommit.run`), so a rolled-back change signals nothing. Outside a transaction it publishes at once. Amended 2026-12-01: with read replicas configured, a signal is published `max-lag` after the commit (outside a transaction, after the call), the router's staleness bound (`ReplicaRoutingProperties.maxStaleness()`). The read it triggers can go to a replica, which gets reads only while its data is less than `max-lag` old, so that read sees the change; at the commit it could reach a replica that has not replayed the change (a consumer's write starts no sticky window for the reader), and with its stream open the console might not read again for 60 s. The waiting signals sit on a thread of their own, `push-delay`, at most 10,000 at a time: one more is dropped and counted in `onlineorder.push.publish_failures`, and those still waiting at shutdown are lost.
 
 **Fan-out.** The writer (a Kafka consumer, say) and the open stream are usually on different instances.
 
@@ -119,6 +119,6 @@ Ingress (`deploy/k8s/base/ingress.yaml`) needs a read timeout above the keepaliv
 
 ## Consequences
 
-- New pages are visible within about a second instead of up to 15 s. Idle consoles read the database once a minute instead of four to six times.
+- New pages are visible within about a second instead of up to 15 s. Idle consoles read the database once a minute instead of four to six times. Amended 2026-12-01: with read replicas configured, a signal leaves `max-lag` (2 s by default) after its commit ("Publishing and fan-out"), so new pages are visible within about 3 s.
 - Each open console holds one HTTP connection, about 2 per merchant tab. Tomcat's NIO connector and the per-instance cap bound it.
 - A Redis outage, a proxy that buffers, or a browser without `EventSource` all degrade to slower polling, never to wrong data.

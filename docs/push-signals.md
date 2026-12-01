@@ -58,6 +58,16 @@ Redis down (publishing fails open: logged, counted, the transaction stands), a m
 dropped connection lose signals, and the client re-reads every list on each (re)connect while the fallback poll
 covers the rest. `app.push.fanout=local` skips Redis and delivers in-process only (the `h2` profile and the tests).
 
+With read replicas configured (`DATABASE_REPLICA_URLS`, [docs/operations.md](operations.md) section 11), a signal is
+published `max-lag` after its commit instead (2 s by default, `ReplicaRoutingProperties.maxStaleness()`). The read it
+triggers may go to a replica, and the router only reads a replica whose data is less than `max-lag` old, so a read
+that starts that long after the commit sees the change, whoever wrote it. Signalled at the commit, that read could
+reach a replica that has not replayed the change yet (a consumer's write starts no sticky window for the reader's
+session), and with its stream open the console might not read again for up to its 60 s fallback poll. The signals
+wait on a thread of their own, `push-delay` (not a `TaskScheduler` bean), at most 10,000 at a time: one more is
+dropped and counted as a publish failure, and those still waiting when the instance stops are lost. Without replicas
+a signal is published at the commit.
+
 One keepalive interval after its previous round ended, the server re-checks the active flag of every merchant and
 rider stream (on the primary) and closes a deactivated one with `event: forbidden`. A stream ends after
 `app.push.stream-timeout` (30 minutes) and the browser reconnects; on shutdown an instance completes its streams before
@@ -78,8 +88,8 @@ slow database delays only the re-check, never a keepalive. On Kubernetes, `/even
 
 Metrics: `onlineorder.push.streams` (gauge, open streams on this instance), `onlineorder.push.signals{topic}`
 (published after a commit), `onlineorder.push.deliveries{topic}` (written to a stream of this instance),
-`onlineorder.push.publish_failures` (signals that could not be handed on: Redis unavailable, a full `push-publisher`
-or `push-delivery` queue) and `onlineorder.push.subscribed` (gauge, 1 while this instance receives the channel's
+`onlineorder.push.publish_failures` (signals that could not be handed on: Redis unavailable, a full `push-delay`,
+`push-publisher` or `push-delivery` queue) and `onlineorder.push.subscribed` (gauge, 1 while this instance receives the channel's
 messages: every `app.push.probe-interval` it publishes `{"probe":"<its id>","seq":N}` on the sibling channel
 `onlineorder:push:v1:probe`, which it subscribes to as well, and expects it back before the next one; every other
 instance's probe is ignored, and with `fanout=local` the gauge is a constant 1). The Grafana row "Push signals (SSE)"

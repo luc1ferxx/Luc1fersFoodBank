@@ -348,15 +348,16 @@ groups:
           summary: Paid orders were cancelled with less captured than their refund
           description: The automatic refund of these cancellations will be given up before the gateway is called, and an admin retry fails the same way. The WARN log "Order ... was cancelled with a refund of ..." names the order, the payment and the case; support refunds them by hand (docs/operations.md section 12).
 
-      # Push signals (docs/operations.md section 13). A committed change is handed to the push-publisher thread, which
-      # PUBLISHes it on Redis, and every instance's push-delivery thread writes the signals it receives to its streams.
-      # A signal one of them cannot hand on (a publish to Redis unreachable or slower than spring.data.redis.timeout,
-      # or a 10,000-signal queue full behind its stuck thread) counts once here and is lost: the consoles of its
-      # recipient learn of the change on their next fallback poll (60 s). The counter is registered at zero on startup,
-      # so increase() sees the first failure. Only writes publish, so sparse failing traffic (no write for 5 minutes)
-      # lets the `for` restart; a Redis outage shows in the sessions, the catalog cache and
-      # OnlineOrderRateLimiterFailingOpen as well, and failures here alone point at pub/sub (an ACL without PUBLISH)
-      # or at a stuck push-publisher or push-delivery thread.
+      # Push signals (docs/operations.md section 13). A committed change is handed to the push-publisher thread (with
+      # read replicas, max-lag later from the push-delay thread), which PUBLISHes it on Redis, and every instance's
+      # push-delivery thread writes the signals it receives to its streams. A signal one of them cannot hand on (a
+      # publish to Redis unreachable or slower than spring.data.redis.timeout, a 10,000-signal queue full behind its
+      # stuck thread, or the push-delay queue full after 10,000 signals within max-lag) counts once here and is lost:
+      # the consoles of its recipient learn of the change on their next fallback poll (60 s). The counter is registered
+      # at zero on startup, so increase() sees the first failure. Only writes publish, so sparse failing traffic (no
+      # write for 5 minutes) lets the `for` restart; a Redis outage shows in the sessions, the catalog cache and
+      # OnlineOrderRateLimiterFailingOpen as well, and failures here alone point at pub/sub (an ACL without PUBLISH),
+      # at a stuck push-publisher or push-delivery thread, or at a burst that filled push-delay.
       - alert: OnlineOrderPushPublishFailures
         expr: sum(increase(onlineorder_push_publish_failures_total{application="OnlineOrder"}[5m])) > 0
         for: 10m
@@ -364,7 +365,7 @@ groups:
           severity: warning
         annotations:
           summary: Push signals are lost before they reach the streams
-          description: '{{ $value | humanize }} push signal(s) could not be handed on in the last 5 minutes, and signals have kept being lost for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. A failed publish logs the WARN "Could not publish a push signal on Redis channel ..." (one per streak) with its cause: check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1. Without that WARN, the push-publisher or push-delivery queue of an instance is full behind its stuck thread, which a thread dump shows (docs/operations.md section 13).'
+          description: '{{ $value | humanize }} push signal(s) could not be handed on in the last 5 minutes, and signals have kept being lost for 10 minutes; their recipients'' consoles see each change on their next fallback poll (60 s) instead of at once. A failed publish logs the WARN "Could not publish a push signal on Redis channel ..." (one per streak) with its cause: check that the instances reach Redis (redis-cli PING, --latency) and that their Redis user may PUBLISH on onlineorder:push:v1. Without that WARN, a queue of an instance is full: push-publisher or push-delivery behind its stuck thread, which a thread dump shows, or, with read replicas, push-delay after 10,000 signals within max-lag (docs/operations.md section 13).'
 
       # Every instance subscribes to the channel on its push-subscriber thread and writes what it receives to its own
       # streams. To know that it still receives, each instance also subscribes to the sibling channel
