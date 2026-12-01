@@ -162,8 +162,11 @@ the order id.
 The merchant inbox pages (`limit` 1-100, default 50) list newest paid first, except `status=PAID`: the orders waiting
 for an answer come as a queue, oldest received first (`merchant_orders.created_at`, when the inbox received the order,
 which the `ACCEPT` deadline runs from). A full page then leaves out the newest, not the next ones the accept timeout
-cancels. The merchant console counts its "to accept" badge from that queue in every view, so a waiting order that a
-full "All orders" page leaves out still counts, and "New (paid)" lists it; past 50 waiting orders the badge shows 50.
+cancels, as long as every waiting order has a deadline: orders received while the restaurant had no active merchant
+(or while the accept timeout was off) have none but keep their place by arrival, so 50 of them fill the page ahead of
+orders that will time out ([docs/limitations.md](limitations.md)). The merchant console counts its "to accept" badge
+from that queue in every view, so a waiting order that a full "All orders" page leaves out still counts, and
+"New (paid)" lists it; past 50 waiting orders the badge shows 50.
 
 Merchant commands are scoped to the merchant's restaurant (another restaurant's order is a `404`) and are idempotent:
 repeating a command whose transition already happened returns the order unchanged. A reject of an order that was
