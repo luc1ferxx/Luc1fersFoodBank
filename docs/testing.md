@@ -63,6 +63,9 @@ The test suite covers:
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)
+- CSRF without a token: a write the browser marks `same-site` or `cross-site` (`Sec-Fetch-Site`) answered `403`
+  before its handler, the login or the logout runs, and the same write `same-origin` or without the header reaching
+  the handler (`ApiContractIntegrationTests`)
 - API contract and operational metrics behavior
 - order fulfilment: merchant scoping and authz, accept-versus-timeout races, concurrent deadline pollers and rider
   assignment, duplicate and out-of-order (replayed) event deliveries (`FulfilmentPostgresIntegrationTests`), the

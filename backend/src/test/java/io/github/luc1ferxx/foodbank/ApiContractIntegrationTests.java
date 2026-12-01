@@ -19,6 +19,7 @@ import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.money.Money;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.OrderService;
+import jakarta.servlet.http.HttpSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -413,6 +414,61 @@ class ApiContractIntegrationTests {
 
         mockMvc.perform(post("/logout").session(session)).andExpect(status().isOk());
         mockMvc.perform(get("/me").session(session)).andExpect(status().isUnauthorized());
+    }
+
+
+    /**
+     * SameSite=Lax keeps the session cookie off a cross-site POST but not off one from another host of the same site,
+     * and a merchant's accept takes no body, so a plain form could send it. A write the browser marks same-site or
+     * cross-site (Sec-Fetch-Site) is refused before its handler runs; the SPA's same-origin fetch and a client without
+     * the header (curl, k6) reach it, here for an order no inbox holds (404). Reads stay open to every site.
+     */
+    @Test
+    void aWriteFromAnotherSiteOrHost_shouldBeRefusedBeforeItsHandlerRuns() throws Exception {
+        MockHttpSession merchant = logIn("merchant.burgerking@example.com", "merchant123");
+
+        for (String otherSite : List.of("same-site", "cross-site")) {
+            mockMvc.perform(post("/merchant/orders/{orderId}/accept", 999999)
+                            .session(merchant)
+                            .header("Sec-Fetch-Site", otherSite))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                    .andExpect(jsonPath("$.message").value("Access denied"))
+                    .andExpect(jsonPath("$.path").value("/merchant/orders/999999/accept"));
+        }
+        mockMvc.perform(post("/merchant/orders/{orderId}/accept", 999999)
+                        .session(merchant)
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/merchant/orders/{orderId}/accept", 999999).session(merchant))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/restaurants/menu").header("Sec-Fetch-Site", "cross-site"))
+                .andExpect(status().isOk());
+    }
+
+
+    /**
+     * The login and the logout answer before any authorizeHttpRequests rule, and a login needs no cookie: a form from
+     * another site signs no one in (login CSRF), and one from another host of the site signs no one out.
+     */
+    @Test
+    void theLoginAndTheLogout_shouldRefuseAFormFromAnotherSiteOrHost() throws Exception {
+        HttpSession signedIn = mockMvc.perform(post("/login")
+                        .header("Sec-Fetch-Site", "cross-site")
+                        .param("username", "merchant.burgerking@example.com")
+                        .param("password", "merchant123"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                .andReturn()
+                .getRequest()
+                .getSession(false);
+        Assertions.assertNull(signedIn, "a refused login creates no session");
+
+        MockHttpSession merchant = logIn("merchant.burgerking@example.com", "merchant123");
+        mockMvc.perform(post("/logout").session(merchant).header("Sec-Fetch-Site", "same-site"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        mockMvc.perform(get("/me").session(merchant)).andExpect(status().isOk());
     }
 
 
