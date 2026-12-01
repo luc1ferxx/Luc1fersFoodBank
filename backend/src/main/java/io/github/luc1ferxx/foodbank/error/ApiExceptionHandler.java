@@ -11,6 +11,7 @@ import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
@@ -35,6 +36,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.converter.HttpMessageNotWritableException;
 
 
+import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.util.List;
 
@@ -43,6 +45,9 @@ import java.util.List;
 public class ApiExceptionHandler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    /** PostgreSQL's character_not_in_repertoire, its answer to U+0000 in a text value. */
+    private static final String NUL_IN_TEXT_SQL_STATE = "22021";
 
     private final ApiErrorResponseFactory errorResponseFactory;
 
@@ -141,6 +146,31 @@ public class ApiExceptionHandler {
                 HttpStatus.BAD_REQUEST,
                 request
         );
+    }
+
+
+    /**
+     * PostgreSQL refuses U+0000 in text with SQL state 22021 (H2 stores it), which Spring translates to
+     * DataIntegrityViolationException: a NUL in a free-text field, such as an after-sales description or a rider's
+     * phone, is the client's error, not a 500, and its write has rolled back by the time this runs. Any other integrity
+     * violation is rethrown as it is, as in handleNotWritable, so it keeps the answer it had.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex,
+            HttpServletRequest request
+    ) {
+        for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException && NUL_IN_TEXT_SQL_STATE.equals(sqlException.getSQLState())) {
+                return build(
+                        BadRequestException.DEFAULT_CODE,
+                        "Text must not contain the NUL character",
+                        HttpStatus.BAD_REQUEST,
+                        request
+                );
+            }
+        }
+        throw ex;
     }
 
 

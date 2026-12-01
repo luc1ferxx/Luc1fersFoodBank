@@ -89,3 +89,10 @@ read that much (`spring.jackson.factory.constraints.read.max-document-length`, t
 [Security and Abuse Controls](correctness.md#security-and-abuse-controls)). Two endpoints take an optional body:
 `POST /payments/checkout` answers a missing one with `400 BAD_REQUEST` and the message `Payment details are required`,
 and `POST /after-sales/cases/{caseId}/escalate` goes ahead without one, with no note.
+
+On PostgreSQL, a U+0000 (NUL) in a free-text field, such as an after-sales description or note, a merchant's reject
+reason, an arbitration note or a rider's phone, is `400 BAD_REQUEST` with the message
+`Text must not contain the NUL character`, and the request stores nothing: PostgreSQL refuses the character in text
+(SQL state 22021) and the write's transaction rolls back. H2 stores it. A field the server trims (the notes, the reasons
+and the phone) drops a NUL at either end first, as it drops a space, so there only one inside the text gets this answer.
+Signup and staff names refuse every control character before that, with `400 VALIDATION_FAILED` on both databases.
