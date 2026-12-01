@@ -293,7 +293,7 @@ tests:
               table: processed_events
             exp_annotations:
               summary: Few future partitions of processed_events
-              description: Only 1 monthly partition(s) of processed_events exist past the current month (the job keeps 3). Check the partition maintenance logs and onlineorder_partitions_maintenance_failures_total (docs/operations.md section 8).
+              description: Only 1 monthly partition(s) of processed_events exist past the current month (the job keeps 3). Check the partition maintenance logs and onlineorder_partitions_maintenance_failures_total (docs/operations.md section 9).
       - eval_time: 135m
         alertname: OnlineOrderPartitionsAheadMissing
         exp_alerts: []
@@ -305,7 +305,7 @@ tests:
               table: processed_events
             exp_annotations:
               summary: No partition of processed_events exists for next month
-              description: From the first of next month new processed_events rows land in processed_events_default. Fix the partition maintenance job or create the partitions by hand (docs/operations.md section 8).
+              description: From the first of next month new processed_events rows land in processed_events_default. Fix the partition maintenance job or create the partitions by hand (docs/operations.md section 9).
 
   - name: rows in a default partition
     interval: 1m

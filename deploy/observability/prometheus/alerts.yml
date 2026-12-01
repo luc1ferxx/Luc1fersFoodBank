@@ -229,7 +229,7 @@ groups:
           severity: warning
         annotations:
           summary: Few future partitions of {{ $labels.table }}
-          description: Only {{ $value }} monthly partition(s) of {{ $labels.table }} exist past the current month (the job keeps 3). Check the partition maintenance logs and onlineorder_partitions_maintenance_failures_total (docs/operations.md section 8).
+          description: Only {{ $value }} monthly partition(s) of {{ $labels.table }} exist past the current month (the job keeps 3). Check the partition maintenance logs and onlineorder_partitions_maintenance_failures_total (docs/operations.md section 9).
 
       - alert: OnlineOrderPartitionsAheadMissing
         expr: min by (table) (onlineorder_partitions_future{application="OnlineOrder"}) < 1
@@ -238,7 +238,7 @@ groups:
           severity: critical
         annotations:
           summary: No partition of {{ $labels.table }} exists for next month
-          description: From the first of next month new {{ $labels.table }} rows land in {{ $labels.table }}_default. Fix the partition maintenance job or create the partitions by hand (docs/operations.md section 8).
+          description: From the first of next month new {{ $labels.table }} rows land in {{ $labels.table }}_default. Fix the partition maintenance job or create the partitions by hand (docs/operations.md section 9).
 
       - alert: OnlineOrderPartitionDefaultRows
         expr: max by (table) (onlineorder_partitions_default_rows{application="OnlineOrder"}) > 0

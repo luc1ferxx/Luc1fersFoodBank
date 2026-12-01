@@ -348,7 +348,7 @@ app:
     lock-timeout: ${PARTITIONS_LOCK_TIMEOUT:1s}
   # 64-bit Snowflake ids (public order numbers, orders.order_no): each running instance needs its own worker id
   # (0-1022). static: APP_IDS_WORKER_ID (default 0, one local instance); lease: leased from snowflake_worker_leases
-  # (Kubernetes Deployment, PostgreSQL only). docs/operations.md section 8.
+  # (Kubernetes Deployment, PostgreSQL only). docs/operations.md section 9.
   ids:
     worker-id-source: ${APP_IDS_WORKER_ID_SOURCE:static}
     worker-id: ${APP_IDS_WORKER_ID:0}

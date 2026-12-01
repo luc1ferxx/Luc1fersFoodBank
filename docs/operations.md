@@ -482,7 +482,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `SECURITY_RATE_LIMIT_ENABLED` | true (the `h2` profile turns it off) | - (`false` only for load tests: `load-tests/order-flow.js` signs up and logs in from one IP and pays faster than `payment-checkout` refills) |
 | `SECURITY_RATE_LIMIT_BUCKET_TTL` | 2m (legacy name `SECURITY_RATE_LIMIT_WINDOW`): expiry of a bucket's Redis key after its last request, never shorter than the bucket's full refill plus one interval | - |
 | `JAVA_OPTS` | see the image | image |
-| `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 8) |
+| `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 9) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
 | `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
 | `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12 | - |
@@ -612,7 +612,7 @@ merchant or rider, so the locks are short. The no-older-pods rule below covers i
 `riders.on_duty` and would assign riders who are off duty.
 
 Neither `order_status_history` nor `audit_log` is deleted by default: both are records to keep. Since V10 a
-retention can be set for each (section 8). They grow by one row per status change and per audited admin or staff action. Query them by order
+retention can be set for each (section 9). They grow by one row per status change and per audited admin or staff action. Query them by order
 (`idx_order_status_history_order_id_id`), by target or by actor (`idx_audit_log_target_id`, `idx_audit_log_actor_id`).
 Each row carries the OpenTelemetry trace id of the request or job that wrote it (`trace_id`, null when no span was
 in scope), the same id as the `X-Trace-Id` header and the logs.
@@ -986,13 +986,19 @@ Alerts and what to do:
 - `OnlineOrderPartitionsAheadLow` (fewer than 2 future partitions for 1h) / `OnlineOrderPartitionsAheadMissing` (none,
   10m; next month's rows would land in the default partition): find "Partition maintenance of ... failed" in the logs
   (`onlineorder_partitions_maintenance_failures_total`). A lock timeout passes with the next run; a permission error
-  means the database user does not own the table (creating and dropping partitions needs ownership). To bridge by hand:
+  means the database user does not own the table (creating and dropping partitions needs ownership). To bridge by hand,
+  do what the job does, in one transaction that bounds each lock wait and, for `order_status_history`, locks `orders`
+  first (a wait that times out fails the transaction and creates nothing; run it again):
 
   ```sql
-  CREATE TABLE audit_log_p2027_02 PARTITION OF audit_log
+  BEGIN;
+  SET LOCAL lock_timeout = '1s';                          -- below the pool's 3 s, like PARTITIONS_LOCK_TIMEOUT
+  LOCK TABLE orders IN SHARE ROW EXCLUSIVE MODE;          -- order_status_history only
+  CREATE TABLE processed_events_p2027_02 PARTITION OF processed_events
       FOR VALUES FROM ('2027-02-01 00:00:00') TO ('2027-03-01 00:00:00');
-  -- processed_events partitions also need their dedup index:
-  CREATE UNIQUE INDEX processed_events_p2027_02_dedup_key ON processed_events_p2027_02 (consumer_name, dedup_key);
+  CREATE UNIQUE INDEX processed_events_p2027_02_dedup_key
+      ON processed_events_p2027_02 (consumer_name, dedup_key);  -- processed_events only
+  COMMIT;
   ```
 
 - `OnlineOrderPartitionDefaultRows`: rows outside every partition, usually from a wrong clock (far past or future) or
@@ -1198,8 +1204,8 @@ read-only; the lazy proxy defers the physical connection to the first statement,
   Spring Data's implicit read-only transactions around CRUD finders called outside a transaction (`findById`,
   `existsById`, `findAll*`, `count`): the router recognises them by transaction name, so a stray finder in write-path
   code never reads a lagging replica. Flyway migrates the primary over its own unpooled connections. Spring Session
-  lives in Redis and never touches the database. The outbox and dead-letter admin lists stay on the primary too: they
-  are the tools to repair exactly that state.
+  lives in Redis and never touches the database. The failed-outbox list (`GET /admin/outbox/events/failed`) and the
+  dead-letter replay stay on the primary too: they are the tools to repair exactly that state.
 
 Why locks, idempotency and claims never go to a replica: a standby cannot take row locks or write at all, and a
 decision taken on data up to `max-lag` old (is this idempotency key used? is this order still `PAID`? is this outbox
