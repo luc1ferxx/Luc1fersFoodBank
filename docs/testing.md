@@ -62,10 +62,12 @@ The test suite covers:
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)
 - API contract and operational metrics behavior
 - order fulfilment: merchant scoping and authz, accept-versus-timeout races, concurrent deadline pollers and rider
-  assignment, duplicate and out-of-order (replayed) event deliveries (`FulfilmentPostgresIntegrationTests`), and end
-  to end on PostgreSQL, Redis and Kafka: pay -> accept -> deliver -> complete with and without the merchant's
-  `PREPARING`, once through the rider API (`FulfilmentFlowContainerTests`), and the accept timeout at a staffed and an
-  unstaffed restaurant and the payment timeout (`FulfilmentTimeoutContainerTests`)
+  assignment, duplicate and out-of-order (replayed) event deliveries (`FulfilmentPostgresIntegrationTests`), the
+  merchant's PAID list keeping the orders received first when more wait than a page holds
+  (`MerchantOrderInboxH2IntegrationTests`), and end to end on PostgreSQL, Redis and Kafka: pay -> accept ->
+  deliver -> complete with and without the merchant's `PREPARING`, once through the rider API
+  (`FulfilmentFlowContainerTests`), and the accept timeout at a staffed and an unstaffed restaurant and the payment
+  timeout (`FulfilmentTimeoutContainerTests`)
 - event contracts and order: every published schema unchanged, valid and listed, every version accepting its samples
   and `BACKWARD` versions compatible both ways with the versions before (`EventSchemaContractTests`, with fixture sets
   that break each rule); producer and consumer validation, including dead-lettering on the first attempt end to end

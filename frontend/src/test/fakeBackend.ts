@@ -121,7 +121,10 @@ export interface FakeState {
   /** Status changes per order id, oldest first. */
   orderHistory: Map<number, OrderStatusChange[]>;
   notifications: OrderNotification[];
-  /** The signed-in merchant's restaurant inbox. */
+  /**
+   * The signed-in merchant's restaurant inbox, newest first (`receiveMerchantOrder` adds
+   * in front); GET /merchant/orders?status=PAID lists it the other way round.
+   */
   merchantOrders: MerchantOrder[];
   /** The signed-in rider; null or `active: false` makes /rider/** answer 403. */
   riderProfile: RiderProfile | null;

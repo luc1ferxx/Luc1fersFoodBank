@@ -75,22 +75,28 @@ public class MerchantOrderService {
 
 
     /**
-     * The merchant's inbox page. The account check runs first, outside any transaction, so it reads the primary and a
-     * deactivation takes effect on the next request whatever the replica lag; the page itself is a read-only
-     * transaction (a replica read when replicas are configured).
+     * The merchant's inbox page, newest paid first, except PAID: the orders waiting for an answer come oldest received
+     * first, the next ones the accept timeout cancels at the top of the page. The account check runs first, outside
+     * any transaction, so it reads the primary and a deactivation takes effect on the next request whatever the
+     * replica lag; the page itself is a read-only transaction (a replica read when replicas are configured).
      */
     public List<MerchantOrderDto> getOrders(Long merchantCustomerId, String status, int limit) {
         Long restaurantId = requireRestaurantId(merchantCustomerId);
         int normalizedLimit = Math.max(1, Math.min(limit, 100));
         String normalizedStatus = status == null || status.isBlank() ? null : OrderStatus.normalize(status).name();
-        List<MerchantOrderEntity> orders = readOnlyTransactions.read("MerchantOrderService.getOrders", () ->
-                normalizedStatus == null
-                        ? merchantOrderRepository.findPageByRestaurantId(restaurantId, normalizedLimit)
-                        : merchantOrderRepository.findPageByRestaurantIdAndStatus(
-                                restaurantId,
-                                normalizedStatus,
-                                normalizedLimit
-                        ));
+        List<MerchantOrderEntity> orders = readOnlyTransactions.read("MerchantOrderService.getOrders", () -> {
+            if (normalizedStatus == null) {
+                return merchantOrderRepository.findPageByRestaurantId(restaurantId, normalizedLimit);
+            }
+            if (OrderStatus.PAID.name().equals(normalizedStatus)) {
+                return merchantOrderRepository.findQueueByRestaurantId(restaurantId, normalizedLimit);
+            }
+            return merchantOrderRepository.findPageByRestaurantIdAndStatus(
+                    restaurantId,
+                    normalizedStatus,
+                    normalizedLimit
+            );
+        });
         return orders.stream().map(this::toDto).toList();
     }
 
