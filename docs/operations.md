@@ -1789,6 +1789,56 @@ Redis call, or up to the 500 ms command timeout while Redis hangs. `changeSessio
 the mutex, but `RedisSessionRepository` then renames the key at commit with a plain `RENAME`, which fails the second
 of two logins sent with the same cookie.
 
+Measured on 2026-12-01, one run per row: the order flow (`load-tests/order-flow.js`) against (a) master on Java 17,
+(b) this branch on Java 21 with `WEB_VIRTUAL_THREADS_ENABLED=false` and (c) the same build with virtual threads. Each
+run had a fresh PostgreSQL (on tmpfs), Redis and Kafka in a compose project of its own, the demo seed, a 1 GB heap,
+`SECURITY_RATE_LIMIT_ENABLED=false`, `FULFILMENT_ACCEPT_TIMEOUT=30s`, `CLEANUP_INITIAL_DELAY_MS=900000`, Micrometer's
+long-task timer for requests (`management.metrics.observations.include-active-long-task-timer=true`, off by default)
+and a 60 s warm-up at 100 VUs, then a 20 s ramp and 90 s at the VUs below. The numbers cover the last 80 s, except
+"Failed" (ramp and plateau) and the inbox delay (every paid order of the run). k6, the JVM and Docker shared one
+15-core laptop whose CPU was fully busy in every run, so the JVM had 15 carriers, not a pod's 2. "In progress" is the
+average number of requests in progress (the request timer's total time per second); "Waiting" counts threads waiting
+for one of the 30 connections: requests, plus the Kafka consumers, pollers and scheduled jobs that share the pool.
+
+| VUs | Build | req/s | p50 / p95 / p99 (ms) | p99 login / menus (ms) | p99 cart / checkout / orders (ms) | In progress | Platform threads (max) | Waiting (avg / max) | Failed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 500 | (a) Java 17 | 1,170 | 28 / 486 / 688 | 834 / 133 | 174 / 204 / 189 | 94 | 366 | 11 / 76 | 0 |
+| 500 | (b) Java 21, switch off | 1,169 | 30 / 480 / 702 | 844 / 144 | 172 / 213 / 202 | 95 | 369 | 13 / 52 | 0 |
+| 500 | (c) virtual threads | 1,202 | 54 / 199 / 315 | 409 / 104 | 287 / 342 / 285 | 82 | 189 | 27 / 101 | 0 |
+| 700 | (a) Java 17 | 1,256 | 154 / 694 / 861 | 984 / 272 | 337 / 363 / 355 | 193 | 366 | 44 / 128 | 0 |
+| 700 | (b) Java 21, switch off | 1,249 | 155 / 705 / 878 | 1,021 / 260 | 344 / 360 / 368 | 197 | 369 | 42 / 152 | 0 |
+| 700 | (c) virtual threads | 1,245 | 154 / 663 / 1,015 | 1,289 / 110 | 965 / 1,021 / 963 | 266 | 189 | 223 / 288 | 5 |
+
+- (a) to (b), Java 21 with the branch's other changes (the `ReentrantLock`s, the cache loader, `micrometer-java21`)
+  but the switch off, changed nothing measurable.
+- Virtual threads did not raise throughput. They replaced Tomcat's 200 workers with 15 carriers: 189 platform
+  threads instead of 369.
+- At 500 VUs the p95 and p99 fell by more than half, all through the logins (p99 844 to 409 ms; every request above
+  the p95 of (a) and (b) was a login). Without the logins the p95 rose from 126 to 170 ms: the DB-bound requests'
+  p99 rose by 41-66%, and the median of all requests from 30 to 54 ms.
+- At 700 VUs, where (a) and (b) had all 200 threads busy in nearly every sample (193-197 requests in progress, about
+  74 more queued in Tomcat), requests on virtual threads no longer queue for a thread. The menus, served from the
+  cache, answered 2.4 times faster at p99, but the DB-bound requests queued on the pool instead: 223 threads waiting
+  on average instead of 42, Hikari's acquire p99 in its 626-716 ms bucket instead of 224-246 ms, the DB-bound p99
+  2.6-2.8 times as long, and 3 requests (two `POST /cart`, one checkout) answered `503` after their 2 s. Two
+  follow-ons came from them: an iteration whose only cart add had failed checked out an empty cart (`400`), and the
+  user whose checkout failed got a `409` on the next iteration's first cart add (the unpaid items were still in the
+  cart). The merchant inbox, whose consumers share the pool, fell further behind: p95 8.5 s instead of 6.7.
+- A second run of (c) at 700 VUs, with JFR (`jdk.VirtualThreadPinned` at a 0 ms threshold, `jdk.JavaMonitorEnter` at
+  1 ms, `jdk.JavaMonitorWait` at its default 20 ms) and `-Djdk.tracePinnedThreads=short`, came within 6% of the
+  DB-bound p99s and waiting counts above (979 / 1,076 / 1,016 ms; 209 / 285 waiting), with no failed request. In
+  237 s it recorded no pinned park and no `Object.wait` of 20 ms or more on a virtual thread. Virtual threads waited
+  1 ms or more to enter a monitor 79 times (median 2 ms, at most 17 ms, 232 ms in all), each keeping its carrier
+  meanwhile. Every such monitor was library or JDK code reached from a request: Netty's selector wakeup under
+  Lettuce, mostly for Spring Session (43); Tomcat (24, 19 of them registering a request processor in JMX, which
+  `server.tomcat.mbeanregistry.enabled` turns on); Micrometer's long-task timer (4, switched on for the
+  measurement); commons-logging (3); `SecureRandom` under `UUID.randomUUID` (3); Spring's annotation cache (1); and
+  the `ConcurrentHashMap` bin where `TwoLevelCache.get` installs its future (1).
+
+One run per row on a laptop: differences of a few percent are noise. A pod's 2 carriers were not measured; there a
+login's BCrypt check holds one of the two until it finishes. Virtual threads stay on;
+`WEB_VIRTUAL_THREADS_ENABLED=false` switches back where the DB-bound requests' tail matters more.
+
 How to see it:
 
 - `jvm_threads_virtual_pinned_seconds` (`micrometer-java21`, from JFR's `jdk.VirtualThreadPinned`): virtual threads
