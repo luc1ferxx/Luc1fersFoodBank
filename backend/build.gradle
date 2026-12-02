@@ -16,7 +16,7 @@ description = 'OnlineOrder'
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(17)
+        languageVersion = JavaLanguageVersion.of(21)
     }
 }
 
@@ -45,6 +45,13 @@ dependencyManagement {
 def frontendDir = file("${rootDir}/../frontend")
 def frontendBuildDir = file("${frontendDir}/build")
 def generatedFrontendResourcesDir = layout.buildDirectory.dir('generated/frontend-public')
+
+
+// Mockito's inline mock maker needs a Java agent. Without -javaagent it attaches one at run time, which Java 21 warns
+// about (JEP 451) and a future JDK will refuse, so the test task passes mockito-core as one (Mockito's javadoc, 0.3).
+configurations {
+    mockitoAgent
+}
 
 
 dependencies {
@@ -89,6 +96,9 @@ dependencies {
     // The module boundaries of AGENTS.md (ArchitectureTests); Spring Boot does not manage its version.
     testImplementation 'com.tngtech.archunit:archunit:1.5.1'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    mockitoAgent('org.mockito:mockito-core') {
+        transitive = false
+    }
 }
 
 
@@ -111,6 +121,8 @@ tasks.named('test') {
             ?: Math.max(1, Math.min(4, Runtime.runtime.availableProcessors().intdiv(2)))) as Integer
     // The server runs in UTC (OnlineOrderApplication.main sets it); tests do not run main, so their JVM starts in UTC.
     systemProperty 'user.timezone', 'UTC'
+    // Resolved when the tests start, not while the build is configured.
+    jvmArgumentProviders.add({ ['-javaagent:' + configurations.mockitoAgent.singleFile] } as CommandLineArgumentProvider)
     // CI runs the classes on several runners (.github/workflows/ci.yml): -PtestShard=i/N runs the i-th (from 1) of N
     // round-robin slices of the compiled top-level test classes, sorted by name, nested classes with their outer
     // class. Every class is in exactly one slice, whatever it is named; the slices' JaCoCo files are merged by the

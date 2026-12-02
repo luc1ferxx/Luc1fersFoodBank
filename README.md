@@ -7,7 +7,7 @@ English | [简体中文](README.zh-CN.md)
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Java-17-b07219?style=for-the-badge" alt="Java 17" />
+  <img src="https://img.shields.io/badge/Java-21-b07219?style=for-the-badge" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-4.2-6db33f?style=for-the-badge" alt="Spring Boot 4.2" />
   <img src="https://img.shields.io/badge/React-19-61dafb?style=for-the-badge" alt="React 19" />
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169e1?style=for-the-badge" alt="PostgreSQL 16" />
@@ -55,7 +55,7 @@ flowchart LR
 | Layer | Stack |
 | --- | --- |
 | Frontend | React 19, strict TypeScript, Vite, Vitest |
-| Backend | Java 17, Spring Boot 4.2, Spring Security 7, Spring Data JDBC, Flyway |
+| Backend | Java 21, Spring Boot 4.2, Spring Security 7, Spring Data JDBC, Flyway |
 | Data and messaging | PostgreSQL, Redis, Kafka |
 | Observability and delivery | OpenTelemetry, Prometheus, Grafana, Docker, Kubernetes (kustomize), GitHub Actions |
 
@@ -79,7 +79,7 @@ On one 15-core laptop that also ran k6 and the Docker services. Each row links t
 
 ## Quick Start
 
-You need Java 17, Node 24 and Docker.
+You need Java 21, Node 24 and Docker.
 
 ```sh
 # 1. PostgreSQL (5433), Redis (6379) and Kafka (9092)

@@ -6,7 +6,8 @@ import java.util.Objects;
 
 /**
  * What {@link StateMachine#decide} decided. Callers tell the cases apart with {@code instanceof} patterns (switch
- * pattern matching is still a preview feature in Java 17) and map a {@link Rejected} to their own error.
+ * patterns are final since Java 21, but the callers keep the one existing style) and map a {@link Rejected} to their
+ * own error.
  */
 public sealed interface Decision<S, T> permits Decision.Apply, Decision.AlreadyDone, Decision.Rejected {
 

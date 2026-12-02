@@ -29,7 +29,7 @@
 | 层 | 技术 |
 | --- | --- |
 | 前端 | React 19、严格模式 TypeScript、Vite、Vitest |
-| 后端 | Java 17、Spring Boot 4.2、Spring Security 7、Spring Data JDBC、Flyway |
+| 后端 | Java 21、Spring Boot 4.2、Spring Security 7、Spring Data JDBC、Flyway |
 | 数据与消息 | PostgreSQL、Redis、Kafka |
 | 可观测与交付 | OpenTelemetry、Prometheus、Grafana、Docker、Kubernetes（kustomize）、GitHub Actions |
 
@@ -37,7 +37,7 @@
 
 ## 快速开始
 
-需要 Java 17、Node 24 和 Docker。
+需要 Java 21、Node 24 和 Docker。
 
 ```sh
 # 1. 启动 PostgreSQL（5433）、Redis（6379）和 Kafka（9092）

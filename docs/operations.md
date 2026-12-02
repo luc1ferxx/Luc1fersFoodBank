@@ -304,15 +304,15 @@ Rate limiter failing open (`OnlineOrderRateLimiterFailingOpen`, docs/correctness
 ## 3. Container image
 
 The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
-`npm run build`), the jar in `gradle:9.9.1-jdk17-noble` (the npm-based `buildFrontend` task is skipped there and the
+`npm run build`), the jar in `gradle:9.9.3-jdk21-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
-`eclipse-temurin:17.0.21_9-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0
+`eclipse-temurin:21.0.13.1_2-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0
 -XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps
 -XX:HeapDumpGzipLevel=1 -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to change them). Ports: 8080
 application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
 
 `backend/Dockerfile` packages a jar built beforehand (`cd backend && ./gradlew bootJar`, then `docker build backend`)
-on the same pinned Java 17 runtime, layered and non-root. Use `docker build --platform linux/amd64 backend` to build
+on the same pinned Java 21 runtime, layered and non-root. Use `docker build --platform linux/amd64 backend` to build
 for another architecture.
 
 **Collector and memory.** Left alone, the JVM picks its collector by the size of the container: with less than
@@ -324,7 +324,8 @@ application's JSON log: `kubectl exec <pod> -- tail -f /tmp/gc.log`. An `OutOfMe
 
 Measured on 2026-11-26 in a container with the base pod's limits (1Gi, 2 CPUs, read-only root, a 256 MB `/tmp`)
 against fresh PostgreSQL, Redis and Kafka containers, with `load-tests/order-flow.js` for 90 s, rate limiting off
-and native memory tracking on, on `eclipse-temurin:17.0.20.1_1-jre-noble`:
+and native memory tracking on, on `eclipse-temurin:17.0.20.1_1-jre-noble`, the Java 17 image of the time (not
+repeated on Java 21):
 
 | Collector | Load | req/s | p95 / p99 | Failed | Pauses under load: count, average, longest | Longest pause during startup | Container memory, peak |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -386,12 +387,13 @@ What it shows:
   `jcmd` (`Thread.print`, `GC.class_histogram`, `GC.heap_dump -gz=1 /dumps/live.hprof.gz`) runs from a JDK image in an
   ephemeral container that targets the application container's processes. It runs as the pod's uid 10001, as
   attaching to the JVM requires, and `--profile=restricted` meets the namespaces' Pod Security level. JDK 17's `jcmd`
-  looks for the attach socket of a JVM that shares its PID namespace in its own `/tmp`, not in the JVM's, so the
-  command first starts the JVM's attach listener through the JVM's `/tmp` (`/proc/1/root/tmp`) and links the socket:
+  looks for the attach socket of a JVM that shares its PID namespace in its own `/tmp`, not in the JVM's (tested on
+  17; JDK 21's `jcmd` was not tried), so the command first starts the JVM's attach listener through the JVM's `/tmp`
+  (`/proc/1/root/tmp`) and links the socket:
 
   ```sh
   kubectl -n <ns> debug -it <pod> --profile=restricted --target=onlineorder \
-    --image=eclipse-temurin:17.0.21_9-jdk-noble -- sh -c 'touch /proc/1/root/tmp/.attach_pid1 && kill -3 1 &&
+    --image=eclipse-temurin:21.0.13.1_2-jdk-noble -- sh -c 'touch /proc/1/root/tmp/.attach_pid1 && kill -3 1 &&
       sleep 2 && ln -s /proc/1/root/tmp/.java_pid1 /tmp/.java_pid1 && jcmd 1 Thread.print'
   ```
 

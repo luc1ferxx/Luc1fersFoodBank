@@ -2,8 +2,8 @@
 
 # Full source build: React frontend, Spring Boot jar, layered non-root runtime image.
 # Base images are pinned to exact versions and updated by hand. A new tag must exist for linux/amd64 and linux/arm64
-# (CI's config-lint checks it): gradle:9.9.2-jdk17-noble and eclipse-temurin:17.0.21.1_2-jre-noble were published
-# without arm64, so both stay on the newest tag that has it.
+# (CI's config-lint checks it): gradle:9.9.2-jdk21-noble, the wrapper's version, was published without arm64, so the
+# build stage runs gradle:9.9.3-jdk21-noble.
 
 # --- 1. Frontend (official Node image) ---
 FROM node:24.22.3-bookworm-slim AS frontend
@@ -18,7 +18,7 @@ RUN npm run build
 
 
 # --- 2. Backend jar with the frontend embedded ---
-FROM gradle:9.9.1-jdk17-noble AS backend
+FROM gradle:9.9.3-jdk21-noble AS backend
 
 RUN install -d -o gradle -g gradle /workspace /workspace/backend /workspace/frontend
 WORKDIR /workspace/backend
@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/home/gradle/.gradle/caches,uid=1000,gid=1000 \
 
 
 # --- 3. Spring Boot layer extraction: dependencies change less often than the application ---
-FROM eclipse-temurin:17.0.21_9-jre-noble AS layers
+FROM eclipse-temurin:21.0.13.1_2-jre-noble AS layers
 
 WORKDIR /layers
 COPY --from=backend /workspace/application.jar application.jar
@@ -44,7 +44,7 @@ RUN java -Djarmode=tools -jar application.jar extract --layers --destination ext
 
 
 # --- 4. Runtime ---
-FROM eclipse-temurin:17.0.21_9-jre-noble
+FROM eclipse-temurin:21.0.13.1_2-jre-noble
 
 RUN groupadd --system --gid 10001 onlineorder \
     && useradd --system --uid 10001 --gid onlineorder --home-dir /app --shell /usr/sbin/nologin onlineorder \
