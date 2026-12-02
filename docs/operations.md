@@ -113,7 +113,8 @@ whose transaction fails that way retries the record as a transient failure for u
 A catalog read whose cache miss fails to load from the database (no pooled connection, a timeout) also logs that
 failure once at WARN, however many requests waited on the load: Caffeine's "Exception thrown during asynchronous load"
 (logger `com.github.benmanes.caffeine.cache.LocalAsyncCache`) with the stack trace (docs/correctness.md "Catalog
-Caching"). On a saturated pool it is the one `503` with a log line.
+Caching"). The API's other `503`s on a saturated pool leave no log line: `ApiExceptionHandler` answers them without
+one.
 
 ### Metrics and the management port
 
@@ -380,8 +381,9 @@ What it shows:
 - High CPU or a deadlock: take thread dumps. The image is a JRE without `jcmd` or `jstack`, but `kill -3` makes the
   JVM print one to its standard output, between the JSON log lines, with each thread's CPU time (`cpu=`) and, at the
   end, any Java-level deadlock it found ("Found one Java-level deadlock"). For CPU take two or three, ten seconds
-  apart: the busy threads are those whose `cpu=` grows. `top -H` shows them too, with the dump's `nid=` as their
-  thread id. Such a dump lists platform threads only. Requests run on virtual threads (section 12, "Request threads:
+  apart: the busy threads are those whose `cpu=` grows. `top -H` shows them too; its thread id is the number in
+  brackets after the thread's `#<id>` in the dump (`#21 [25347]`), which `nid=` repeats except on a carrier that is
+  running a virtual thread. Such a dump lists platform threads only. Requests run on virtual threads (section 12, "Request threads:
   virtual threads"), so a busy request shows as a busy carrier, `ForkJoinPool-1-worker-N` with "Carrying virtual
   thread #<id>", without the request's frames; the JSON dump of `jcmd` below has every thread's stack, the virtual
   ones included (look the id up as `tid`).
@@ -1781,7 +1783,11 @@ kafka-clients waits the same way for topic metadata it does not have yet (up to 
 when an admin replays a dead letter. JDK 21 lends the pod an extra carrier for each such wait, up to 256 carriers
 (`jdk.virtualThreadScheduler.maxPoolSize`); beyond that, requests wait for one of those waits to end. ingress-nginx
 buffers request bodies by default, so slow uploads mostly come from clients that reach a pod without the ingress
-(docs/limitations.md).
+(docs/limitations.md). One more pin gets no extra carrier: a login that arrives with a valid session cookie deletes
+the old session in Redis while Spring Security holds that session's mutex (`migrateSession()`, `AppConfig`), one
+Redis call, or up to the 500 ms command timeout while Redis hangs. `changeSessionId()` would move that call out of
+the mutex, but `RedisSessionRepository` then renames the key at commit with a plain `RENAME`, which fails the second
+of two logins sent with the same cookie.
 
 How to see it:
 

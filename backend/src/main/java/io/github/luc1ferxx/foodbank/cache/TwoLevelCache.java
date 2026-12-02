@@ -24,10 +24,10 @@ import java.util.concurrent.atomic.LongAdder;
  *     and instance: a burst of misses for the same key costs one L2 read and at most one database load. The
  *     first caller puts an empty future into L1 and fills it itself, outside Caffeine's map lock; the others
  *     wait on that future. No Redis or database call runs inside {@code ConcurrentHashMap.compute}, where a
- *     virtual thread would pin its carrier and stall every reader of the same bin. The waiters of a failed
- *     load get its exception instead of each retrying the load in turn; the next call loads again. A loaded
- *     value is written back to L2 after the future is completed, so the waiters are not held for the Redis
- *     write.</li>
+ *     virtual thread would pin its carrier and stall every miss or write of a key in the same bin. The waiters
+ *     of a failed load get its exception instead of each retrying the load in turn; the next call loads again.
+ *     A loaded value is written back to L2 after the future is completed, so the waiters are not held for the
+ *     Redis write.</li>
  *     <li>Nothing else waits for a load in flight: {@link #get(Object)} reads L2 instead, and {@link #put},
  *     {@link #evict}, {@link #clear}, {@link #invalidateLocal} and {@link #clearLocal} replace or drop the
  *     pending entry at once. A value whose entry was dropped or replaced during its load still goes to the

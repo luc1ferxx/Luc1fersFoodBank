@@ -1882,7 +1882,7 @@
           "exemplar": false
         }
       ],
-      "description": "Live platform threads per instance (virtual threads are not counted), and on the right axis how often a virtual thread stayed pinned to its carrier thread for 20 ms or more (jvm.threads.virtual.pinned, from JFR's jdk.VirtualThreadPinned). The virtual threads of a pod share as many carriers as it has CPUs, so each pinned one holds a carrier that the pod's other requests cannot use meanwhile. While app.web.virtual-threads.enabled (WEB_VIRTUAL_THREADS_ENABLED) is on, Tomcat's own tomcat_threads_* gauges read -1 and are not plotted; with it off, the request threads count among the platform threads here."
+      "description": "Live platform threads per instance (virtual threads are not counted), and on the right axis how often a virtual thread stayed pinned to its carrier thread for 20 ms or more (jvm.threads.virtual.pinned, from JFR's jdk.VirtualThreadPinned). The virtual threads of a pod share as many carriers as it has CPUs, so each pinned one holds a carrier that the pod's other requests cannot use meanwhile. On JDK 21 this counts only parks while pinned (a sleep or socket I/O inside synchronized), not Object.wait or a wait to enter a monitor, such as Tomcat's slow-client reads and writes (docs/operations.md, 'Request threads: virtual threads'). While app.web.virtual-threads.enabled (WEB_VIRTUAL_THREADS_ENABLED) is on, Tomcat's own tomcat_threads_* gauges read -1 for the application connector and are not plotted; with it off, the request threads count among the platform threads here."
     },
     {
       "type": "timeseries",
