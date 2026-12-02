@@ -71,6 +71,8 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'io.micrometer:micrometer-registry-prometheus'
+    // Spring Boot binds its VirtualThreadMetrics: jvm.threads.virtual.pinned, from JFR's jdk.VirtualThreadPinned event.
+    implementation 'io.micrometer:micrometer-java21'
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
     implementation 'com.github.ben-manes.caffeine:caffeine'
     // Event contracts (JSON Schema draft 2020-12, see docs/correctness.md "Event contracts"). 3.x is the line built on
