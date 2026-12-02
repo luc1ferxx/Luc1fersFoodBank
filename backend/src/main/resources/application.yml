@@ -8,8 +8,8 @@ server:
         secure: ${SESSION_COOKIE_SECURE:false}
   # The application port handles requests on virtual threads (app.web.virtual-threads.enabled), so no thread count
   # caps them there: anonymous menu and restaurant reads are served from the cache without a database connection, and
-  # DB-bound requests (cart, checkout, orders) all wait on the 30 Hikari connections, each for at most
-  # spring.datasource.hikari.connection-timeout, then fail fast with 503. threads.* size the request pool only with
+  # DB-bound requests (cart, checkout, orders) all wait on the 30 Hikari connections, and one that gets none within
+  # spring.datasource.hikari.connection-timeout fails fast with 503. threads.* size the request pool only with
   # that switch off, and the management port's (MANAGEMENT_SERVER_PORT) either way.
   tomcat:
     threads:

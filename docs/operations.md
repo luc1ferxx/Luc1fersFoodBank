@@ -19,6 +19,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | Push signals (SSE stream, Redis channel, ingress) | `backend/src/main/java/io/github/luc1ferxx/foodbank/push/`, section 13 |
 | Menu item stock (V15 rollout) | `backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java`, section 14 |
 | Login lookups (V16 rollout) | `backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`, section 15 |
+| Request and listener threads, the database pool, virtual threads | `VirtualThreadsConfig`, `application.yml` (`server.tomcat`, `spring.datasource.hikari`), section 16 |
 
 ## 1. Telemetry in the application
 
@@ -113,8 +114,8 @@ whose transaction fails that way retries the record as a transient failure for u
 A catalog read whose cache miss fails to load from the database (no pooled connection, a timeout) also logs that
 failure once at WARN, however many requests waited on the load: Caffeine's "Exception thrown during asynchronous load"
 (logger `com.github.benmanes.caffeine.cache.LocalAsyncCache`) with the stack trace (docs/correctness.md "Catalog
-Caching"). The API's other `503`s on a saturated pool leave no log line: `ApiExceptionHandler` answers them without
-one.
+Caching"). Apart from the login's (above) and a catalog miss's, the API's `503`s on a saturated pool leave no log line:
+`ApiExceptionHandler` answers them without one.
 
 ### Metrics and the management port
 
@@ -383,7 +384,7 @@ What it shows:
   end, any Java-level deadlock it found ("Found one Java-level deadlock"). For CPU take two or three, ten seconds
   apart: the busy threads are those whose `cpu=` grows. `top -H` shows them too; its thread id is the number in
   brackets after the thread's `#<id>` in the dump (`#21 [25347]`), which `nid=` repeats except on a carrier that is
-  running a virtual thread. Such a dump lists platform threads only. Requests run on virtual threads (section 12,
+  running a virtual thread. Such a dump lists platform threads only. Requests run on virtual threads (section 16,
   "Request threads: virtual threads"), so a busy request shows as a busy carrier, `ForkJoinPool-1-worker-N` with
   "Carrying virtual thread #<id>", without the request's frames; the JSON dump of `jcmd` below has every thread's
   stack, the virtual ones included (look the id up as `tid`).
@@ -463,7 +464,7 @@ kubectl apply -k deploy/k8s/overlays/staging
 kubectl -n onlineorder-staging rollout status deployment/onlineorder
 ```
 
-Keep `maxReplicas x DATABASE_POOL_MAX_SIZE` below PostgreSQL's `max_connections` (prod: 6 x 20); section 12 compares
+Keep `maxReplicas x DATABASE_POOL_MAX_SIZE` below PostgreSQL's `max_connections` (prod: 6 x 20); section 16 compares
 the pool with the pod's Kafka consumer threads. Flyway migrates on startup; concurrent pods wait on Flyway's lock. Demo
 seed data (`db/demo`) is not enabled in either overlay.
 
@@ -493,14 +494,14 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `SESSION_COOKIE_SECURE` | false | ConfigMap: true |
 | `SERVER_REQUEST_HEADER_FORWARDED_STRATEGY` | unset (Boot picks web-server on Kubernetes) | ConfigMap: web-server, stated explicitly (client IP for rate limits from `X-Forwarded-For`). Spring Boot 4.2 deprecated `server.forward-headers-strategy=native` for it |
 | `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE` | 30s | ConfigMap |
-| `WEB_VIRTUAL_THREADS_ENABLED` | true: requests on 8080 run on virtual threads; `false` puts them on Tomcat's pool (`SERVER_TOMCAT_THREADS_MAX`, 200) (section 12, "Request threads: virtual threads") | - |
+| `WEB_VIRTUAL_THREADS_ENABLED` | true: requests on 8080 run on virtual threads; `false` puts them on Tomcat's pool (`SERVER_TOMCAT_THREADS_MAX`, 200) (section 16, "Request threads: virtual threads") | - |
 | `SECURITY_RATE_LIMIT_ENABLED` | true (the `h2` profile turns it off) | - (`false` only for load tests: `load-tests/order-flow.js` signs up and logs in from one IP and pays faster than `payment-checkout` refills) |
 | `SECURITY_RATE_LIMIT_BUCKET_TTL` | 2m (legacy name `SECURITY_RATE_LIMIT_WINDOW`): expiry of a bucket's Redis key after its last request, never shorter than the bucket's full refill plus one interval | - |
 | `JAVA_OPTS` | see the image | image |
 | `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 9) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
 | `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
-| `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12 | - |
+| `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12; `FULFILMENT_LISTENER_CONCURRENCY`: section 16 | - |
 | `PUSH_FANOUT`, `PUSH_CHANNEL`, `PUSH_STREAM_TIMEOUT`, `PUSH_KEEPALIVE_INTERVAL`, `PUSH_PROBE_INTERVAL`, `PUSH_MAX_STREAMS_PER_USER`, `PUSH_MAX_STREAMS` | `redis`, `onlineorder:push:v1`, 30m, 25s, 30s, 5, 2000 (section 13) | - |
 
 ## 5. CI gates
@@ -1651,210 +1652,6 @@ continue once it is back. Giving the previous release its key back (`UNIQUE (ord
 no order has two notifications of the same event type, which an order's second after-sales request produces. Prefer
 rolling forward.
 
-### Connections: listener threads and the pool
-
-With Kafka on, a pod runs 10 listener containers: the order consumer and the dead-letter listener
-(`KAFKA_LISTENER_CONCURRENCY`, 3), and the six fulfilment and two after-sales listeners
-(`FULFILMENT_LISTENER_CONCURRENCY`, which defaults to the same 3). That is 30 consumer threads per pod, up from 24
-before this release. A consumer thread holds a connection of the primary pool (`onlineorder-db`) while it handles a
-record. The same pool serves the shared scheduler (`TASK_SCHEDULING_POOL_SIZE`, 4 threads: outbox publisher, cleanup,
-partition maintenance), the fulfilment deadline poller and the after-sales poller (one transaction at a time each; the
-refund gateway call holds no connection) and every HTTP request.
-
-| | `DATABASE_POOL_MAX_SIZE` per pod | Consumer threads per pod | Pods |
-| --- | --- | --- | --- |
-| local (`application.yml`) | 30 | 30 | 1 |
-| base | 30 | 30 | 2-3 (HPA) |
-| staging | 30 (from base) | 30 | 1-2 |
-| prod | 20 | 30 | 3-6 |
-
-Kafka limits how many of them have work: every topic has `KAFKA_ORDER_TOPIC_PARTITIONS` (3) partitions, and a group's
-partitions are spread over its consumers on all pods, so the whole cluster has at most 30 consumer threads with
-partitions (10 x 3), however many pods run: 5-10 per pod when prod's 3-6 pods share them evenly. The case to watch is
-a pod that holds most partitions (the only pod up, the others restarting, or an uneven assignment) while its topics
-have a backlog, for example after a Kafka outage or a consumer restart. If its consumers took the connections,
-requests would wait up to `DATABASE_POOL_CONNECTION_TIMEOUT_MS` (2000) and answer 503, and a consumer that timed out
-would retry the record as a transient failure for up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before
-dead-lettering it; `OnlineOrderHikariPendingSustained` and `OnlineOrderHikariConnectionTimeouts` would show it.
-
-Measured on 2026-10-21 with `load-tests/order-flow.js` (build of 69ab24f; the later after-sales commits add one
-statement per notified after-sales event). One backend with Kafka on, which is the pod holding every partition, on
-Java 17 with requests on Tomcat's 200 platform threads (before "Request threads: virtual threads" below): 1 GB heap
-on a 15-core machine shared with k6 and the Compose services, no read replica (the primary pool served every read),
-`SECURITY_RATE_LIMIT_ENABLED=false` and `FULFILMENT_ACCEPT_TIMEOUT=30s`, so the merchant timeout
-cancelled and refunded every paid order and the order, merchant and after-sales topics all carried records: 7 of the
-10 listeners had work (21 threads at concurrency 3, 9 at 1). The script never accepts an order, so the two delivery
-listeners and the DLT listener stayed idle. Each run: 90 s at a fixed number of VUs, fresh users, the actuator
-scraped every second; "inbox p95" is the time from the payment to the merchant inbox row (`merchant_orders`), which
-shows whether the consumers keep up. The 100-VU runs (about 285 req/s) left the pool idle in all three
-configurations and are not listed.
-
-| VUs | Pool / concurrency | req/s | p95 / p99 ms | Errors | Pending avg / max | Acquire p99 | Timeouts | Inbox p95 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 300 | 30 / 3 | 820 | 82 / 270 | 0 | 0.9 / 13 | 11 ms | 0 | 0.6 s |
-| 300 | 20 / 3 | 835 | 72 / 113 | 0 | 2.5 / 26 | 15 ms | 0 | 0.6 s |
-| 300 | 20 / 1 | 838 | 70 / 95 | 0 | 0.5 / 21 | 1 ms | 0 | 0.7 s |
-| 500 | 30 / 3 | 1123 | 544 / 900 | 0 | 27 / 90 | 179 ms | 0 | 1.9 s |
-| 500 | 20 / 3 | 1120 | 556 / 876 | 0 | 47 / 146 | 268 ms | 0 | 2.2 s |
-| 500 | 20 / 1 | 1156 | 505 / 833 | 0 | 32 / 115 | 224 ms | 0 | 44 s |
-| 700 | 30 / 3 | 1168 | 920 / 1368 | 0 | 60 / 166 | 358 ms | 0 | 24 s |
-| 700 | 20 / 3 | 1168 | 927 / 1416 | 0 | 82 / 185 | 447 ms | 0 | 28 s |
-| 700 | 20 / 1 | 1207 | 851 / 1389 | 0 | 59 / 127 | 358 ms | 0 | 61 s |
-
-With a backlog, 300 VUs, each run on a freshly started backend. "Real": the order events of 31,000 orders that no
-consumer had seen (about 125,000 records over the four order-topic groups, full processing; the merchant events,
-cancellations and refunds they caused followed during the run), drained in the first 60 s. "Replay": fresh consumer
-group ids (`auto-offset-reset: earliest`), so every listener re-read its topic's history, about 1.8 million records,
-each a `processed_events` dedup hit (one short transaction); it was still running when the run ended, since none of
-the orders placed meanwhile reached the merchant inbox.
-
-| Backlog | Pool / concurrency | req/s | p95 / p99 ms | Pending avg / max | Active avg | Acquire p99 | Timeouts |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| none | 20 / 3 | 816 | 87 / 235 | 2.2 / 49 | 8.6 | 34 ms | 0 |
-| real | 20 / 3 | 792 | 116 / 483 | 6.8 / 84 | 12.6 | 67 ms (90 ms while it drained) | 0 |
-| replay | 30 / 3 | 802 | 93 / 213 | 3.2 / 25 | 26.1 | 6 ms | 0 |
-| replay | 20 / 3 | 809 | 94 / 219 | 8.5 / 60 | 19.3 | 22 ms | 0 |
-| replay | 20 / 1 | 826 | 77 / 158 | 0.4 / 10 | 12.9 | 1 ms | 0 |
-
-What it shows:
-
-- No run had a Hikari timeout, a failed request, a transient listener retry or a dead letter, prod's 20 connections
-  included. The worst acquire p99, 447 ms in the CPU-bound 700-VU run, stays far below the 2000 ms timeout.
-- A pool of 20 instead of 30 changes where requests queue, not what they get: throughput, p95 and p99 stay within a
-  few percent at every load. From 500 VUs the machine's CPU (97% busy) is the limit, and the smaller pool only holds
-  more of the waiting requests.
-- Busy consumers do not lock requests out. A consumer thread borrows a connection for one record's transaction and
-  returns it before it takes the next record (a connection was held 2-10 ms on average across all borrowers here),
-  and HikariCP hands a returned connection to the threads already waiting. Under the replay, the 20 connections were
-  in use 97% of the time (19.3 active on average, a thread waiting in 91% of the samples), yet connections were
-  handed out within 22 ms at p99. The real backlog, heavier per record, cost more (p99 483 ms against 235 ms without a
-  backlog) and stayed far from the timeout as well.
-- `FULFILMENT_LISTENER_CONCURRENCY=1` relieves the pool, but on a pod that holds every partition, the one case where
-  the pool is at risk, one thread per listener does not keep up: at 500 VUs (165 checkouts/s) merchants saw paid
-  orders 44 s late at p95, against 2.2 s with 3 threads.
-
-Recommendation: keep prod at `DATABASE_POOL_MAX_SIZE=20` and `FULFILMENT_LISTENER_CONCURRENCY` at its default of 3,
-with no change under `deploy/`. Lowering the concurrency would trade a pool risk that did not show for consumer lag
-that did. Raising the pool does not help either, since requests got the same latency from 30 connections. If
-`OnlineOrderHikariConnectionTimeouts` fires, check the pod's CPU throttling first (it lengthens every transaction)
-and only then the pool, keeping `maxReplicas x DATABASE_POOL_MAX_SIZE` below `max_connections` (prod: 6 x 20 = 120
-today). The limits of this measurement: a prod pod has 2 CPUs (limit) and read replicas for the read-only endpoints,
-where this backend had 15 cores to share and served every read from the primary. A throttled pod holds each
-connection longer, so its acquire times can be higher than these at a far lower request rate. With 200 request
-threads, at most 200 requests were in progress and the others queued in Tomcat; on virtual threads every DB-bound
-request in progress waits on the pool (below), so a saturated pool has more of them pending. The delivery and DLT
-listeners (9 threads at concurrency 3) had no records. Watch acquire p99 and pending on the dashboard during the first
-rollout to staging, which has the real pod limits and a replica.
-
-### Request threads: virtual threads
-
-Tomcat handles the requests of the application port (8080) on virtual threads, `tomcat-handler-N`
-(`VirtualThreadsConfig`: a `TomcatProtocolHandlerCustomizer` that gives Tomcat a `VirtualThreadExecutor`, as Spring
-Boot's own customizer would). Everything else keeps its platform threads: the `@Scheduled` jobs on the shared
-`scheduling-` pool, the Kafka listener containers, the application's own executors (pollers, push and replica-lag
-threads, refund gateway) and the management server on its own port (`MANAGEMENT_SERVER_PORT`, 8081 on Kubernetes:
-probes and scrapes), whose child context does not apply the customizer. `spring.threads.virtual.enabled` stays unset
-because it would also replace the 4-thread scheduler with a `SimpleAsyncTaskScheduler`, which runs every fixed-delay
-job on its one scheduler thread, so the hourly cleanup would hold up the outbox publisher again.
-
-`WEB_VIRTUAL_THREADS_ENABLED=false` (`app.web.virtual-threads.enabled`, read at startup) is the kill switch: requests
-go back to Tomcat's own pool, and `SERVER_TOMCAT_THREADS_MAX` (200) and `SERVER_TOMCAT_THREADS_MIN_SPARE` (10), which
-otherwise size only the management port's pool, apply to 8080 again.
-
-Under overload, no thread count caps the requests in progress on 8080, only `SERVER_TOMCAT_MAX_CONNECTIONS` (8192)
-and the rate limits. Every DB-bound request in progress waits on the pool at once, each for at most
-`DATABASE_POOL_CONNECTION_TIMEOUT_MS` (2000), then answers `503`: `hikaricp_connections_pending` can grow past what
-200 threads allowed, and `OnlineOrderHikariPendingSustained` and `OnlineOrderHikariConnectionTimeouts` fire as before.
-
-The virtual threads run on carrier threads, as many as the JVM sees CPUs: 2 in the Kubernetes pods (CPU limit 2).
-JDK 21 does not time-slice them, so a CPU-heavy request, such as the BCrypt check of a login or a signup, keeps its
-carrier until it ends. A virtual thread that blocks while it holds a monitor stays on its carrier too (pinned). Three
-request paths did that and no longer do:
-
-- `SnowflakeIdGenerator` (a checkout's order number; it sleeps out a backward clock step of up to
-  `APP_IDS_MAX_CLOCK_BACKWARD`, 50ms) and `PartitionMetricsBinder` (the partition gauges' queries, when a scrape
-  reaches 8080) take a `ReentrantLock` instead of `synchronized`.
-- `TwoLevelCache.get` loads a catalog miss (the Redis read, then the database) outside Caffeine's map lock, into a
-  future the other callers of the key wait on (docs/correctness.md "Catalog Caching").
-
-What still pins: Tomcat 11.0.27 waits with `Object.wait` inside `synchronized` when a request body has not fully
-arrived as the application reads it, or when the socket's send buffer is full because the client reads slowly, and
-kafka-clients waits the same way for topic metadata it does not have yet (up to `KAFKA_PRODUCER_MAX_BLOCK_MS`, 5s)
-when an admin replays a dead letter. JDK 21 lends the pod an extra carrier for each such wait, up to 256 carriers
-(`jdk.virtualThreadScheduler.maxPoolSize`); beyond that, requests wait for one of those waits to end. ingress-nginx
-buffers request bodies by default, so slow uploads mostly come from clients that reach a pod without the ingress
-(docs/limitations.md). One more pin gets no extra carrier: a login that arrives with a valid session cookie makes
-two Redis calls while Spring Security holds that session's mutex (`migrateSession()`, `AppConfig`): the `DEL` of the
-old session, then a lookup of its id when the new session is created. Each can take up to the 500 ms command
-timeout; a hung Redis ends it at the first. `changeSessionId()` would keep Redis out of the mutex, but
-`RedisSessionRepository` then renames the key at commit with a plain `RENAME`, which fails the second of two logins
-sent with the same cookie.
-
-Measured on 2026-12-01, one run per row: the order flow (`load-tests/order-flow.js`) against (a) master on Java 17,
-(b) this branch on Java 21 with `WEB_VIRTUAL_THREADS_ENABLED=false` and (c) the same build with virtual threads. Each
-run had a fresh PostgreSQL (on tmpfs), Redis and Kafka in a compose project of its own, the demo seed, a 1 GB heap,
-`SECURITY_RATE_LIMIT_ENABLED=false`, `FULFILMENT_ACCEPT_TIMEOUT=30s`, `CLEANUP_INITIAL_DELAY_MS=900000`, Micrometer's
-long-task timer for requests (`management.metrics.observations.include-active-long-task-timer=true`, off by default)
-and a 60 s warm-up at 100 VUs, then a 20 s ramp and 90 s at the VUs below. The numbers cover the last 80 s, except
-"Failed" (ramp and plateau) and the inbox delay (every paid order of the run). k6, the JVM and Docker shared one
-15-core laptop whose CPU was fully busy in every run, so the JVM had 15 carriers, not a pod's 2. "In progress" is the
-average number of requests in progress (the request timer's total time per second); "Waiting" counts threads waiting
-for one of the 30 connections: requests, plus the Kafka consumers, pollers and scheduled jobs that share the pool.
-
-| VUs | Build | req/s | p50 / p95 / p99 (ms) | p99 login / menus (ms) | p99 cart / checkout / orders (ms) | In progress | Platform threads (max) | Waiting (avg / max) | Failed |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 500 | (a) Java 17 | 1,170 | 28 / 486 / 688 | 834 / 133 | 174 / 204 / 189 | 94 | 366 | 11 / 76 | 0 |
-| 500 | (b) Java 21, switch off | 1,169 | 30 / 480 / 702 | 844 / 144 | 172 / 213 / 202 | 95 | 369 | 13 / 52 | 0 |
-| 500 | (c) virtual threads | 1,202 | 54 / 199 / 315 | 409 / 104 | 287 / 342 / 285 | 82 | 189 | 27 / 101 | 0 |
-| 700 | (a) Java 17 | 1,256 | 154 / 694 / 861 | 984 / 272 | 337 / 363 / 355 | 193 | 366 | 44 / 128 | 0 |
-| 700 | (b) Java 21, switch off | 1,249 | 155 / 705 / 878 | 1,021 / 260 | 344 / 360 / 368 | 197 | 369 | 42 / 152 | 0 |
-| 700 | (c) virtual threads | 1,245 | 154 / 663 / 1,015 | 1,289 / 110 | 965 / 1,021 / 963 | 266 | 189 | 223 / 288 | 5 |
-
-- (a) to (b), Java 21 with the branch's other changes (the `ReentrantLock`s, the cache loader, `micrometer-java21`)
-  but the switch off, changed nothing measurable.
-- Virtual threads did not raise throughput. They replaced Tomcat's 200 workers with 15 carriers: 189 platform
-  threads instead of 369.
-- At 500 VUs the p95 and p99 fell by more than half, all through the logins (p99 844 to 409 ms; every request above
-  the p95 of (a) and (b) was a login). Without the logins the p95 rose from 126 to 170 ms: the DB-bound requests'
-  p99 rose by 41-66%, and the median of all requests from 30 to 54 ms.
-- At 700 VUs, where (a) and (b) had all 200 threads busy in nearly every sample (193-197 requests in progress, about
-  74 more queued in Tomcat), requests on virtual threads no longer queue for a thread. The menus, served from the
-  cache, answered 2.4 times faster at p99, but the DB-bound requests queued on the pool instead: 223 threads waiting
-  on average instead of 42, Hikari's acquire p99 in its 626-716 ms bucket instead of 224-246 ms, the DB-bound p99
-  2.6-2.8 times as long, and 3 requests (two `POST /cart`, one checkout) answered `503` after their 2 s. Two
-  follow-ons came from them: an iteration whose only cart add had failed checked out an empty cart (`400`), and the
-  user whose checkout failed got a `409` on the next iteration's first cart add (the unpaid items were still in the
-  cart). The merchant inbox, whose consumers share the pool, fell further behind: p95 8.5 s instead of 6.7.
-- A second run of (c) at 700 VUs, with JFR (`jdk.VirtualThreadPinned` at a 0 ms threshold, `jdk.JavaMonitorEnter` at
-  1 ms, `jdk.JavaMonitorWait` at its default 20 ms) and `-Djdk.tracePinnedThreads=short`, came close to the first:
-  DB-bound p99s of 979 / 1,076 / 1,016 ms and 209 / 285 threads waiting, with no failed request. In
-  237 s it recorded no pinned park and no `Object.wait` of 20 ms or more on a virtual thread. Virtual threads waited
-  1 ms or more to enter a monitor 79 times (median 2 ms, at most 17 ms, 232 ms in all), each keeping its carrier
-  meanwhile. Every such monitor was library or JDK code reached from a request: Netty's selector wakeup under
-  Lettuce, mostly for Spring Session (42); Tomcat (25, 19 of them registering or unregistering a request processor
-  in JMX, which `server.tomcat.mbeanregistry.enabled` turns on); Micrometer's long-task timer (4, switched on for the
-  measurement); commons-logging (3); `SecureRandom` under `UUID.randomUUID` (3); Spring's annotation cache (1); and
-  the `ConcurrentHashMap` bin where `TwoLevelCache.get` installs its future (1).
-
-One run per row on a laptop: differences of a few percent are noise. A pod's 2 carriers were not measured; there a
-login's BCrypt check holds one of the two until it finishes. Virtual threads stay on;
-`WEB_VIRTUAL_THREADS_ENABLED=false` switches back where the DB-bound requests' tail matters more.
-
-How to see it:
-
-- `jvm_threads_virtual_pinned_seconds` (`micrometer-java21`, from JFR's `jdk.VirtualThreadPinned`): virtual threads
-  that parked for 20 ms or more while pinned, such as a sleep or socket I/O inside `synchronized`. The dashboard plots
-  it in "Platform threads and virtual-thread pinning". JDK 21 reports neither an `Object.wait` nor a wait to enter a
-  monitor there; JFR's `jdk.JavaMonitorWait` and `jdk.JavaMonitorEnter` record those.
-- A thread dump with the virtual threads: `jcmd 1 Thread.dump_to_file -format=json -overwrite /dumps/threads.json`
-  (section 3). `Thread.print`,
-  `jstack` and `kill -3` list platform threads only.
-
-With the switch on, `tomcat_threads_config_max_threads`, `tomcat_threads_busy_threads` and
-`tomcat_threads_current_threads` read -1 for 8080, where Tomcat has no pool of its own, and `jvm_threads_*` count
-platform threads only. `tomcat_connections_*` and the request metrics are unchanged.
-
-
 ## 13. Push signals (SSE)
 
 `GET /events/stream` ([ADR 0003](adr/0003-push-signals.md), docs/push-signals.md "Push Signals (SSE)") keeps one text/event-stream
@@ -2065,3 +1862,213 @@ the container, and the next start queues again. So:
 
 Pods of the previous release may run next to it: the indexes change no result, and their statements use them as soon
 as V16 commits.
+
+## 16. Threads and the database pool
+
+How many request and listener threads a pod runs, how they share the database pool, and what changes with requests
+on virtual threads.
+
+### Connections: listener threads and the pool
+
+With Kafka on, a pod runs 10 listener containers: the order consumer and the dead-letter listener
+(`KAFKA_LISTENER_CONCURRENCY`, 3), and the six fulfilment and two after-sales listeners
+(`FULFILMENT_LISTENER_CONCURRENCY`, which defaults to the same 3). That is 30 consumer threads per pod, up from 24
+before the after-sales release (section 12) added its two listeners. A consumer thread holds a connection of the
+primary pool (`onlineorder-db`) while it handles a record. The same pool serves the shared scheduler
+(`TASK_SCHEDULING_POOL_SIZE`, 4 threads: outbox publisher, cleanup, partition maintenance), the fulfilment deadline
+poller and the after-sales poller (one transaction at a time each; the refund gateway call holds no connection) and
+every HTTP request.
+
+| | `DATABASE_POOL_MAX_SIZE` per pod | Consumer threads per pod | Pods |
+| --- | --- | --- | --- |
+| local (`application.yml`) | 30 | 30 | 1 |
+| base | 30 | 30 | 2-3 (HPA) |
+| staging | 30 (from base) | 30 | 1-2 |
+| prod | 20 | 30 | 3-6 |
+
+Kafka limits how many of them have work: every topic has `KAFKA_ORDER_TOPIC_PARTITIONS` (3) partitions, and a group's
+partitions are spread over its consumers on all pods, so the whole cluster has at most 30 consumer threads with
+partitions (10 x 3), however many pods run: 5-10 per pod when prod's 3-6 pods share them evenly. The case to watch is
+a pod that holds most partitions (the only pod up, the others restarting, or an uneven assignment) while its topics
+have a backlog, for example after a Kafka outage or a consumer restart. If its consumers took the connections,
+requests would wait up to `DATABASE_POOL_CONNECTION_TIMEOUT_MS` (2000) and answer 503, and a consumer that timed out
+would retry the record as a transient failure for up to `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before
+dead-lettering it; `OnlineOrderHikariPendingSustained` and `OnlineOrderHikariConnectionTimeouts` would show it.
+
+Measured on 2026-10-21 with `load-tests/order-flow.js` (build of 69ab24f; the later after-sales commits add one
+statement per notified after-sales event). One backend with Kafka on, which is the pod holding every partition, on
+Java 17 with requests on Tomcat's 200 platform threads (before "Request threads: virtual threads" below): 1 GB heap
+on a 15-core machine shared with k6 and the Compose services, no read replica (the primary pool served every read),
+`SECURITY_RATE_LIMIT_ENABLED=false` and `FULFILMENT_ACCEPT_TIMEOUT=30s`, so the merchant timeout
+cancelled and refunded every paid order and the order, merchant and after-sales topics all carried records: 7 of the
+10 listeners had work (21 threads at concurrency 3, 9 at 1). The script never accepts an order, so the two delivery
+listeners and the DLT listener stayed idle. Each run: 90 s at a fixed number of VUs, fresh users, the actuator
+scraped every second; "inbox p95" is the time from the payment to the merchant inbox row (`merchant_orders`), which
+shows whether the consumers keep up. The 100-VU runs (about 285 req/s) left the pool idle in all three
+configurations and are not listed.
+
+| VUs | Pool / concurrency | req/s | p95 / p99 ms | Errors | Pending avg / max | Acquire p99 | Timeouts | Inbox p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 300 | 30 / 3 | 820 | 82 / 270 | 0 | 0.9 / 13 | 11 ms | 0 | 0.6 s |
+| 300 | 20 / 3 | 835 | 72 / 113 | 0 | 2.5 / 26 | 15 ms | 0 | 0.6 s |
+| 300 | 20 / 1 | 838 | 70 / 95 | 0 | 0.5 / 21 | 1 ms | 0 | 0.7 s |
+| 500 | 30 / 3 | 1123 | 544 / 900 | 0 | 27 / 90 | 179 ms | 0 | 1.9 s |
+| 500 | 20 / 3 | 1120 | 556 / 876 | 0 | 47 / 146 | 268 ms | 0 | 2.2 s |
+| 500 | 20 / 1 | 1156 | 505 / 833 | 0 | 32 / 115 | 224 ms | 0 | 44 s |
+| 700 | 30 / 3 | 1168 | 920 / 1368 | 0 | 60 / 166 | 358 ms | 0 | 24 s |
+| 700 | 20 / 3 | 1168 | 927 / 1416 | 0 | 82 / 185 | 447 ms | 0 | 28 s |
+| 700 | 20 / 1 | 1207 | 851 / 1389 | 0 | 59 / 127 | 358 ms | 0 | 61 s |
+
+With a backlog, 300 VUs, each run on a freshly started backend. "Real": the order events of 31,000 orders that no
+consumer had seen (about 125,000 records over the four order-topic groups, full processing; the merchant events,
+cancellations and refunds they caused followed during the run), drained in the first 60 s. "Replay": fresh consumer
+group ids (`auto-offset-reset: earliest`), so every listener re-read its topic's history, about 1.8 million records,
+each a `processed_events` dedup hit (one short transaction); it was still running when the run ended, since none of
+the orders placed meanwhile reached the merchant inbox.
+
+| Backlog | Pool / concurrency | req/s | p95 / p99 ms | Pending avg / max | Active avg | Acquire p99 | Timeouts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| none | 20 / 3 | 816 | 87 / 235 | 2.2 / 49 | 8.6 | 34 ms | 0 |
+| real | 20 / 3 | 792 | 116 / 483 | 6.8 / 84 | 12.6 | 67 ms (90 ms while it drained) | 0 |
+| replay | 30 / 3 | 802 | 93 / 213 | 3.2 / 25 | 26.1 | 6 ms | 0 |
+| replay | 20 / 3 | 809 | 94 / 219 | 8.5 / 60 | 19.3 | 22 ms | 0 |
+| replay | 20 / 1 | 826 | 77 / 158 | 0.4 / 10 | 12.9 | 1 ms | 0 |
+
+What it shows:
+
+- No run had a Hikari timeout, a failed request, a transient listener retry or a dead letter, prod's 20 connections
+  included. The worst acquire p99, 447 ms in the CPU-bound 700-VU run, stays far below the 2000 ms timeout.
+- A pool of 20 instead of 30 changes where requests queue, not what they get: throughput, p95 and p99 stay within a
+  few percent at every load. From 500 VUs the machine's CPU (97% busy) is the limit, and the smaller pool only holds
+  more of the waiting requests.
+- Busy consumers do not lock requests out. A consumer thread borrows a connection for one record's transaction and
+  returns it before it takes the next record (a connection was held 2-10 ms on average across all borrowers here),
+  and HikariCP hands a returned connection to the threads already waiting. Under the replay, the 20 connections were
+  in use 97% of the time (19.3 active on average, a thread waiting in 91% of the samples), yet connections were
+  handed out within 22 ms at p99. The real backlog, heavier per record, cost more (p99 483 ms against 235 ms without a
+  backlog) and stayed far from the timeout as well.
+- `FULFILMENT_LISTENER_CONCURRENCY=1` relieves the pool, but on a pod that holds every partition, the one case where
+  the pool is at risk, one thread per listener does not keep up: at 500 VUs (165 checkouts/s) merchants saw paid
+  orders 44 s late at p95, against 2.2 s with 3 threads.
+
+Recommendation: keep prod at `DATABASE_POOL_MAX_SIZE=20` and `FULFILMENT_LISTENER_CONCURRENCY` at its default of 3,
+with no change under `deploy/`. Lowering the concurrency would trade a pool risk that did not show for consumer lag
+that did. Raising the pool does not help either, since requests got the same latency from 30 connections. If
+`OnlineOrderHikariConnectionTimeouts` fires, check the pod's CPU throttling first (it lengthens every transaction)
+and only then the pool, keeping `maxReplicas x DATABASE_POOL_MAX_SIZE` below `max_connections` (prod: 6 x 20 = 120
+today). The limits of this measurement: a prod pod has 2 CPUs (limit) and read replicas for the read-only endpoints,
+where this backend had 15 cores to share and served every read from the primary. A throttled pod holds each
+connection longer, so its acquire times can be higher than these at a far lower request rate. With 200 request
+threads, at most 200 requests were in progress and the others queued in Tomcat; on virtual threads every DB-bound
+request in progress waits on the pool (below), so a saturated pool has more of them pending. The delivery and DLT
+listeners (9 threads at concurrency 3) had no records. Watch acquire p99 and pending on the dashboard during the first
+rollout to staging, which has the real pod limits and a replica.
+
+### Request threads: virtual threads
+
+Tomcat handles the requests of the application port (8080) on virtual threads, `tomcat-handler-N`
+(`VirtualThreadsConfig`: a `TomcatProtocolHandlerCustomizer` that gives Tomcat a `VirtualThreadExecutor`, as Spring
+Boot's own customizer would). Everything else keeps its platform threads: the `@Scheduled` jobs on the shared
+`scheduling-` pool, the Kafka listener containers, the application's own executors (pollers, push and replica-lag
+threads, refund gateway) and the management server on its own port (`MANAGEMENT_SERVER_PORT`, 8081 on Kubernetes:
+probes and scrapes), whose child context does not apply the customizer. `spring.threads.virtual.enabled` stays unset
+because it would also replace the 4-thread scheduler with a `SimpleAsyncTaskScheduler`, which runs every fixed-delay
+job on its one scheduler thread, so the hourly cleanup would hold up the outbox publisher again.
+
+`WEB_VIRTUAL_THREADS_ENABLED=false` (`app.web.virtual-threads.enabled`, read at startup) is the kill switch: requests
+go back to Tomcat's own pool, and `SERVER_TOMCAT_THREADS_MAX` (200) and `SERVER_TOMCAT_THREADS_MIN_SPARE` (10), which
+otherwise size only the management port's pool, apply to 8080 again.
+
+Under overload, no thread count caps the requests in progress on 8080, only `SERVER_TOMCAT_MAX_CONNECTIONS` (8192,
+open push streams included); the rate limits are per-client buckets on logins, signups and writes and limit no read.
+Every DB-bound request in progress waits on the pool at once, and one that gets no connection within
+`DATABASE_POOL_CONNECTION_TIMEOUT_MS` (2000) answers `503`: `hikaricp_connections_pending` can grow past what 200
+threads allowed, and `OnlineOrderHikariPendingSustained` and `OnlineOrderHikariConnectionTimeouts` fire as before.
+
+The virtual threads run on carrier threads, as many as the JVM sees CPUs: the CPU limit rounded up (the CPU request
+does not count), so 2 in the Kubernetes pods. JDK 21 does not time-slice virtual threads, so a CPU-heavy request, such
+as the BCrypt check of a login or a signup, keeps its carrier until it ends. A virtual thread that blocks while it
+holds a monitor stays on its carrier too (pinned). Three request paths did that and no longer do:
+
+- `SnowflakeIdGenerator` (a checkout's order number; it sleeps out a backward clock step of up to
+  `APP_IDS_MAX_CLOCK_BACKWARD`, 50ms) and `PartitionMetricsBinder` (the partition gauges' queries, when a scrape
+  reaches 8080) take a `ReentrantLock` instead of `synchronized`.
+- `TwoLevelCache.get` loads a catalog miss (the Redis read, then the database) outside Caffeine's map lock, into a
+  future the other callers of the key wait on (docs/correctness.md "Catalog Caching").
+
+What still pins: Tomcat 11.0.27 waits with `Object.wait` inside `synchronized` when a request body has not fully
+arrived as the application reads it, or when the socket's send buffer is full because the client reads slowly, and
+kafka-clients waits the same way for topic metadata it does not have yet (up to `KAFKA_PRODUCER_MAX_BLOCK_MS`, 5s)
+when an admin replays a dead letter. JDK 21 lends the pod an extra carrier for each such wait, up to 256 carriers
+(`jdk.virtualThreadScheduler.maxPoolSize`); beyond that, requests wait for one of those waits to end. ingress-nginx
+buffers request bodies by default, so slow uploads mostly come from clients that reach a pod without the ingress
+(docs/limitations.md). One more pin gets no extra carrier: a login that arrives with a valid session cookie makes
+two Redis calls while Spring Security holds that session's mutex (`migrateSession()`, `AppConfig`): the `DEL` of the
+old session, then a lookup of its id when the new session is created. Each can take up to the 500 ms command
+timeout; a hung Redis ends it at the first. `changeSessionId()` would keep Redis out of the mutex, but
+`RedisSessionRepository` then renames the key at commit with a plain `RENAME`, which fails the second of two logins
+sent with the same cookie.
+
+Measured on 2026-12-01, one run per row: the order flow (`load-tests/order-flow.js`) against (a) master on Java 17,
+(b) this branch on Java 21 with `WEB_VIRTUAL_THREADS_ENABLED=false` and (c) the same build with virtual threads. Each
+run had a fresh PostgreSQL (on tmpfs), Redis and Kafka in a compose project of its own, the demo seed, a 1 GB heap,
+`SECURITY_RATE_LIMIT_ENABLED=false`, `FULFILMENT_ACCEPT_TIMEOUT=30s`, `CLEANUP_INITIAL_DELAY_MS=900000`, Micrometer's
+long-task timer for requests (`management.metrics.observations.include-active-long-task-timer=true`, off by default)
+and a 60 s warm-up at 100 VUs, then a 20 s ramp and 90 s at the VUs below. The numbers cover the last 80 s, except
+"Failed" (ramp and plateau) and the inbox delay (every paid order of the run). k6, the JVM and Docker shared one
+15-core laptop whose CPU was fully busy in every run, so the JVM had 15 carriers, not a pod's 2. "In progress" is the
+average number of requests in progress (the request timer's total time per second); "Waiting" counts threads waiting
+for one of the 30 connections: requests, plus the Kafka consumers, pollers and scheduled jobs that share the pool.
+
+| VUs | Build | req/s | p50 / p95 / p99 (ms) | p99 login / menus (ms) | p99 cart / checkout / orders (ms) | In progress | Platform threads (max) | Waiting (avg / max) | Failed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 500 | (a) Java 17 | 1,170 | 28 / 486 / 688 | 834 / 133 | 174 / 204 / 189 | 94 | 366 | 11 / 76 | 0 |
+| 500 | (b) Java 21, switch off | 1,169 | 30 / 480 / 702 | 844 / 144 | 172 / 213 / 202 | 95 | 369 | 13 / 52 | 0 |
+| 500 | (c) virtual threads | 1,202 | 54 / 199 / 315 | 409 / 104 | 287 / 342 / 285 | 82 | 189 | 27 / 101 | 0 |
+| 700 | (a) Java 17 | 1,256 | 154 / 694 / 861 | 984 / 272 | 337 / 363 / 355 | 193 | 366 | 44 / 128 | 0 |
+| 700 | (b) Java 21, switch off | 1,249 | 155 / 705 / 878 | 1,021 / 260 | 344 / 360 / 368 | 197 | 369 | 42 / 152 | 0 |
+| 700 | (c) virtual threads | 1,245 | 154 / 663 / 1,015 | 1,289 / 110 | 965 / 1,021 / 963 | 266 | 189 | 223 / 288 | 5 |
+
+- (a) to (b), Java 21 with the branch's other changes (the `ReentrantLock`s, the cache loader, `micrometer-java21`)
+  but the switch off, changed nothing measurable.
+- Virtual threads did not raise throughput. They replaced Tomcat's 200 workers with 15 carriers: 189 platform
+  threads instead of 369.
+- At 500 VUs the p95 and p99 fell by more than half, all through the logins (p99 844 to 409 ms; every request above
+  the p95 of (a) and (b) was a login). Without the logins the p95 rose from 126 to 170 ms: the DB-bound requests'
+  p99 rose by 41-66%, and the median of all requests from 30 to 54 ms.
+- At 700 VUs, where (a) and (b) had all 200 threads busy in nearly every sample (193-197 requests in progress, about
+  74 more queued in Tomcat), requests on virtual threads no longer queue for a thread. The menus, served from the
+  cache, answered 2.4 times faster at p99, but the DB-bound requests queued on the pool instead: 223 threads waiting
+  on average instead of 42, Hikari's acquire p99 in its 626-716 ms bucket instead of 224-246 ms, the DB-bound p99
+  2.6-2.8 times as long, and 3 requests (two `POST /cart`, one checkout) answered `503` after their 2 s. Two
+  follow-ons came from them: an iteration whose only cart add had failed checked out an empty cart (`400`), and the
+  user whose checkout failed got a `409` on the next iteration's first cart add (the unpaid items were still in the
+  cart). The merchant inbox, whose consumers share the pool, fell further behind: p95 8.5 s instead of 6.7.
+- A second run of (c) at 700 VUs, with JFR (`jdk.VirtualThreadPinned` at a 0 ms threshold, `jdk.JavaMonitorEnter` at
+  1 ms, `jdk.JavaMonitorWait` at its default 20 ms) and `-Djdk.tracePinnedThreads=short`, came close to the first:
+  DB-bound p99s of 979 / 1,076 / 1,016 ms and 209 / 285 threads waiting, with no failed request. In
+  237 s it recorded no pinned park and no `Object.wait` of 20 ms or more on a virtual thread. Virtual threads waited
+  1 ms or more to enter a monitor 79 times (median 2 ms, at most 17 ms, 232 ms in all), each keeping its carrier
+  meanwhile. Every such monitor was library or JDK code reached from a request: Netty's selector wakeup under
+  Lettuce, mostly for Spring Session (42); Tomcat (25, 19 of them registering or unregistering a request processor
+  in JMX, which `server.tomcat.mbeanregistry.enabled` turns on); Micrometer's long-task timer (4, switched on for the
+  measurement); commons-logging (3); `SecureRandom` under `UUID.randomUUID` (3); Spring's annotation cache (1); and
+  the `ConcurrentHashMap` bin where `TwoLevelCache.get` installs its future (1).
+
+One run per row on a laptop: differences of a few percent are noise. A pod's 2 carriers were not measured; there a
+login's BCrypt check holds one of the two until it finishes. Virtual threads stay on;
+`WEB_VIRTUAL_THREADS_ENABLED=false` switches back where the DB-bound requests' tail matters more.
+
+How to see it:
+
+- `jvm_threads_virtual_pinned_seconds` (`micrometer-java21`, from JFR's `jdk.VirtualThreadPinned`): virtual threads
+  that parked for 20 ms or more while pinned, such as a sleep or socket I/O inside `synchronized`. The dashboard plots
+  it in "Platform threads and virtual-thread pinning". JDK 21 reports neither an `Object.wait` nor a wait to enter a
+  monitor there; JFR's `jdk.JavaMonitorWait` and `jdk.JavaMonitorEnter` record those.
+- A thread dump with the virtual threads: `jcmd 1 Thread.dump_to_file -format=json -overwrite /dumps/threads.json`
+  (section 3). `Thread.print`,
+  `jstack` and `kill -3` list platform threads only.
+
+With the switch on, `tomcat_threads_config_max_threads`, `tomcat_threads_busy_threads` and
+`tomcat_threads_current_threads` read -1 for 8080, where Tomcat has no pool of its own, and `jvm_threads_*` count
+platform threads only. `tomcat_connections_*` and the request metrics are unchanged.
