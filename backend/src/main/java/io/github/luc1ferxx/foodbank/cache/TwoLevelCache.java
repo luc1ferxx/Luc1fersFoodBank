@@ -206,12 +206,13 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
      * {@code cacheKey} is null (a remote clear). Redis is not touched; the publisher already updated it.
      */
     public void invalidateLocal(String cacheKey) {
-        remoteInvalidationsReceived.increment();
         if (cacheKey == null) {
             localCache.invalidateAll();
         } else {
             localCache.invalidate(cacheKey);
         }
+        // Counted after the drop, so whoever sees the count (the tests wait on it) also sees the entry gone.
+        remoteInvalidationsReceived.increment();
     }
 
 
