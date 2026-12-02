@@ -65,8 +65,10 @@ class MetricsConfigurationTests {
         assertSample(scrape, "hikaricp_connections_max\\{[^}]*pool=\"onlineorder-db\"[^}]*} 30\\.0");
         assertSample(scrape, "hikaricp_connections_acquire_seconds_bucket\\{[^}]*pool=\"onlineorder-db\"");
         // Needs server.tomcat.mbeanregistry.enabled; without it only tomcat_sessions_* is published.
-        assertSample(scrape, "tomcat_threads_config_max_threads\\{[^}]*} 200\\.0");
+        // -1: on virtual threads (app.web.virtual-threads.enabled) Tomcat has no thread pool of its own to report.
+        assertSample(scrape, "tomcat_threads_config_max_threads\\{[^}]*} -1\\.0");
         assertSample(scrape, "tomcat_threads_busy_threads\\{");
+        assertSample(scrape, "jvm_threads_virtual_pinned_seconds_count\\{");
         assertSample(scrape, "http_server_requests_seconds_bucket\\{[^}]*le=\"0\\.25\"");
         assertSample(scrape, "http_server_requests_seconds_bucket\\{[^}]*le=\"2\\.0\"");
         // The login above, in Spring Security's authentication observation, tagged with the manager that checked the

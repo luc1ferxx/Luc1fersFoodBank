@@ -36,7 +36,7 @@ jobs:
         if: matrix.language == 'java-kotlin'
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
           cache: gradle
 
       - uses: github/codeql-action/init@v4

@@ -64,7 +64,7 @@ public final class TwoLevelCaches {
                                 .expireAfterWrite(settings.localTtl())
                                 .maximumSize(spec.localMaximumSize())
                                 .recordStats()
-                                .build(),
+                                .buildAsync(),
                         new RedisCacheStore(
                                 connectionFactory,
                                 RedisCacheStore.keyPrefix(settings.keyNamespace(), spec.version(), spec.name()),

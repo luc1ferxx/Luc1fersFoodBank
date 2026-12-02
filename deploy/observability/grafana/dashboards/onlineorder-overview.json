@@ -1798,7 +1798,7 @@
     {
       "type": "timeseries",
       "id": 29,
-      "title": "Threads",
+      "title": "Platform threads and virtual-thread pinning",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1828,7 +1828,20 @@
           },
           "min": 0
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -1853,7 +1866,7 @@
             "uid": "${datasource}"
           },
           "expr": "sum by (instance) (jvm_threads_live_threads{application=\"OnlineOrder\", instance=~\"$instance\"})",
-          "legendFormat": "live {{instance}}",
+          "legendFormat": "platform {{instance}}",
           "range": true,
           "exemplar": false
         },
@@ -1863,23 +1876,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance) (tomcat_threads_busy_threads{application=\"OnlineOrder\", instance=~\"$instance\"})",
-          "legendFormat": "tomcat busy {{instance}}",
-          "range": true,
-          "exemplar": false
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (instance) (tomcat_threads_config_max_threads{application=\"OnlineOrder\", instance=~\"$instance\"})",
-          "legendFormat": "tomcat max {{instance}}",
+          "expr": "sum by (instance) (increase(jvm_threads_virtual_pinned_seconds_count{application=\"OnlineOrder\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "pinned {{instance}}",
           "range": true,
           "exemplar": false
         }
-      ]
+      ],
+      "description": "Live platform threads per instance (virtual threads are not counted), and on the right axis how often a virtual thread stayed pinned to its carrier thread for 20 ms or more (jvm.threads.virtual.pinned, from JFR's jdk.VirtualThreadPinned). The virtual threads of a pod share as many carriers as it has CPUs, so each pinned one holds a carrier that the pod's other requests cannot use meanwhile. On JDK 21 this counts only parks while pinned (a sleep or socket I/O inside synchronized), not Object.wait or a wait to enter a monitor, such as Tomcat's slow-client reads and writes (docs/operations.md, 'Request threads: virtual threads'). While app.web.virtual-threads.enabled (WEB_VIRTUAL_THREADS_ENABLED) is on, Tomcat's own tomcat_threads_* gauges read -1 for the application connector and are not plotted; with it off, the request threads count among the platform threads here."
     },
     {
       "type": "timeseries",

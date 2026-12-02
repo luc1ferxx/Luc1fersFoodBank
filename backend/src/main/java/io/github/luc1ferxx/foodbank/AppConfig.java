@@ -226,6 +226,9 @@ public class AppConfig {
                 // JSON API: nothing redirects to a saved request after login, so do not create a session per anonymous 401.
                 .requestCache(RequestCacheConfigurer::disable)
                 .sessionManagement(session -> session
+                        // Not changeSessionId(): RedisSessionRepository renames the key at commit with a plain RENAME,
+                        // which fails the second of two logins sent with one cookie. The price on JDK 21 is two pinned
+                        // Redis calls under the session mutex (docs/operations.md, "Request threads: virtual threads").
                         .sessionFixation(sessionFixation -> sessionFixation.migrateSession())
                 )
                 .formLogin(form -> form

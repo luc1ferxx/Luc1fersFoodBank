@@ -6,10 +6,11 @@ server:
         http-only: true
         same-site: lax
         secure: ${SESSION_COOKIE_SECURE:false}
-  # Anonymous menu and restaurant reads are served from the Redis cache without a database connection
-  # (~15-20k req/s measured), so there are deliberately more request threads than the 30 Hikari
-  # connections. DB-bound requests (cart, checkout, orders) wait on Hikari for at most
-  # spring.datasource.hikari.connection-timeout and then fail fast with 503 instead of piling up.
+  # The application port handles requests on virtual threads (app.web.virtual-threads.enabled), so no thread count
+  # caps them there: anonymous menu and restaurant reads are served from the cache without a database connection, and
+  # DB-bound requests (cart, checkout, orders) all wait on the 30 Hikari connections, each for at most
+  # spring.datasource.hikari.connection-timeout, then fail fast with 503. threads.* size the request pool only with
+  # that switch off, and the management port's (MANAGEMENT_SERVER_PORT) either way.
   tomcat:
     threads:
       max: ${SERVER_TOMCAT_THREADS_MAX:200}
@@ -19,8 +20,9 @@ server:
     accept-count: ${SERVER_TOMCAT_ACCEPT_COUNT:100}
     # Time an accepted connection may take to send its request line; also the keep-alive idle timeout.
     connection-timeout: ${SERVER_TOMCAT_CONNECTION_TIMEOUT:10s}
-    # Spring Boot disables Tomcat's MBean registry by default; the tomcat.threads.* and tomcat.global.*
-    # metrics are read from it.
+    # Spring Boot disables Tomcat's MBean registry by default; the tomcat.global.*, tomcat.connections.* and
+    # tomcat.threads.* metrics are read from it. tomcat.threads.* read -1 for the application port while it runs on
+    # virtual threads: Tomcat then has no thread pool of its own there.
     mbeanregistry:
       enabled: true
 
@@ -145,6 +147,10 @@ spring:
       thread-name-prefix: scheduling-
 
 app:
+  # Tomcat handles the application port's requests on virtual threads (VirtualThreadsConfig); false is the kill switch.
+  web:
+    virtual-threads:
+      enabled: ${WEB_VIRTUAL_THREADS_ENABLED:true}
   # Read/write splitting (docs/operations.md "Read replicas"). Off unless replica URLs are given: then
   # @Transactional(readOnly = true) service methods read a PostgreSQL streaming replica and everything else, including
   # every statement outside a transaction, uses the primary pool above (spring.datasource.*).

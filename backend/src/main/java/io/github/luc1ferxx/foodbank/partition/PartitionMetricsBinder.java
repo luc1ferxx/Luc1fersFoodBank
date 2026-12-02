@@ -18,6 +18,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.function.ToDoubleFunction;
 
@@ -49,6 +50,9 @@ public class PartitionMetricsBinder implements MeterBinder {
     private final JdbcTemplate jdbcTemplate;
     private final Supplier<LocalDateTime> clock;
     private final Map<PartitionedTable, Snapshot> snapshots = new EnumMap<>(PartitionedTable.class);
+    // Guards snapshots. Not synchronized: a scrape on a virtual thread (the actuator on the application port) that runs
+    // the queries, or waits for another scrape's, would pin its carrier thread (JDK 21).
+    private final ReentrantLock lock = new ReentrantLock();
 
 
     @Autowired
@@ -100,7 +104,8 @@ public class PartitionMetricsBinder implements MeterBinder {
 
     Status status(PartitionedTable table) {
         LocalDateTime now = clock.get();
-        synchronized (snapshots) {
+        lock.lock();
+        try {
             Snapshot cached = snapshots.get(table);
             if (cached != null && cached.readAt().plus(REFRESH_INTERVAL).isAfter(now)) {
                 return cached.status();
@@ -108,6 +113,8 @@ public class PartitionMetricsBinder implements MeterBinder {
             Status status = read(table, now);
             snapshots.put(table, new Snapshot(now, status));
             return status;
+        } finally {
+            lock.unlock();
         }
     }
 

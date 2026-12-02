@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
           cache: gradle
       - run: chmod +x gradlew
       # Testcontainers needs the runner's Docker.
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
           cache: gradle
       - run: chmod +x gradlew
       - name: Download the shards' coverage data
@@ -133,7 +133,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
           cache: gradle
       - run: chmod +x gradlew
       - name: SpotBugs
@@ -235,7 +235,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
           cache: gradle
       - uses: actions/setup-node@v7
         with:

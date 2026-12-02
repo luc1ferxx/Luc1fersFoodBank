@@ -25,6 +25,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -48,7 +49,7 @@ class TwoLevelCacheTests {
         errorHandler = new RecordingErrorHandler();
         cache = new TwoLevelCache(
                 "menu",
-                Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(100).recordStats().build(),
+                Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(100).recordStats().buildAsync(),
                 remoteStore,
                 publisher,
                 errorHandler
@@ -100,23 +101,26 @@ class TwoLevelCacheTests {
 
     @Test
     void get_whenManyThreadsMissTheSameKeyAtOnce_shouldLoadOnce() throws Exception {
-        int threads = 32;
+        int waiters = 31;
         AtomicInteger loads = new AtomicInteger();
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(waiters + 1);
         try {
             List<Future<String>> results = new ArrayList<>();
-            for (int i = 0; i < threads; i++) {
-                results.add(executor.submit(() -> {
-                    start.await();
-                    return cache.get(7L, () -> {
-                        loads.incrementAndGet();
-                        Thread.sleep(200);
-                        return "menu-7";
-                    });
-                }));
+            results.add(executor.submit(() -> cache.get(7L, () -> {
+                loads.incrementAndGet();
+                loading.countDown();
+                Assertions.assertTrue(release.await(5, TimeUnit.SECONDS));
+                return "menu-7";
+            })));
+            Assertions.assertTrue(loading.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < waiters; i++) {
+                results.add(executor.submit(() -> cache.get(7L, () -> "menu-7-loaded-again-" + loads.incrementAndGet())));
             }
-            start.countDown();
+            awaitWaitingOnTheLoad(waiters);
+            release.countDown();
+
             for (Future<String> result : results) {
                 Assertions.assertEquals("menu-7", result.get(5, TimeUnit.SECONDS));
             }
@@ -127,6 +131,106 @@ class TwoLevelCacheTests {
         Assertions.assertEquals(1, loads.get(), "concurrent misses must share one database load");
         Assertions.assertEquals(1, remoteStore.gets.get(), "and one Redis read");
         Assertions.assertEquals(1, remoteStore.puts.get());
+    }
+
+
+    @Test
+    void get_whenTheSharedLoadFails_shouldFailEveryWaiterWithItsExceptionAndLoadAgainOnTheNextCall() throws Exception {
+        int waiters = 3;
+        AtomicInteger loads = new AtomicInteger();
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        IllegalStateException failure = new IllegalStateException("database down");
+        List<Throwable> thrown = new ArrayList<>();
+        ExecutorService executor = Executors.newFixedThreadPool(waiters + 1);
+        try {
+            List<Future<String>> results = new ArrayList<>();
+            results.add(executor.submit(() -> cache.get(5L, () -> {
+                loads.incrementAndGet();
+                loading.countDown();
+                Assertions.assertTrue(release.await(5, TimeUnit.SECONDS));
+                throw failure;
+            })));
+            Assertions.assertTrue(loading.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < waiters; i++) {
+                results.add(executor.submit(() -> cache.get(5L, () -> "menu-5-loaded-again-" + loads.incrementAndGet())));
+            }
+            awaitWaitingOnTheLoad(waiters);
+            release.countDown();
+
+            for (Future<String> result : results) {
+                thrown.add(Assertions.assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS)).getCause());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Cache.ValueRetrievalException loadFailure = Assertions.assertInstanceOf(Cache.ValueRetrievalException.class, thrown.get(0));
+        Assertions.assertSame(failure, loadFailure.getCause());
+        for (Throwable waiterFailure : thrown) {
+            Assertions.assertSame(loadFailure, waiterFailure, "every waiter gets the loader's own exception");
+        }
+        Assertions.assertEquals(1, loads.get(), "the waiters do not retry the failed load");
+        Assertions.assertFalse(cache.isCachedLocally(5L));
+
+        Assertions.assertEquals("menu-5-2", cache.get(5L, () -> "menu-5-" + loads.incrementAndGet()), "the next call loads again");
+    }
+
+
+    @Test
+    void evict_whileALoadIsInFlight_shouldNotWaitForItAndKeepTheLoadedValueOutOfBothLevels() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> loader = executor.submit(() -> cache.get(5L, () -> {
+                loading.countDown();
+                Assertions.assertTrue(release.await(5, TimeUnit.SECONDS));
+                return "menu-5-before-the-write";
+            }));
+            Assertions.assertTrue(loading.await(5, TimeUnit.SECONDS));
+
+            // The loader is held until after the evict returns, so an evict that waited for it would time out.
+            Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5), () -> cache.evict(5L));
+            release.countDown();
+
+            Assertions.assertEquals("menu-5-before-the-write", loader.get(5, TimeUnit.SECONDS), "the loading caller still gets its value");
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Assertions.assertFalse(cache.isCachedLocally(5L), "L1 does not keep it");
+        Assertions.assertEquals(0, remoteStore.puts.get(), "and it is not written back to Redis");
+        Assertions.assertFalse(remoteStore.values.containsKey("5"));
+        Assertions.assertEquals(List.of("evict:menu:5"), publisher.messages);
+    }
+
+
+    @Test
+    void lookup_whileALoadIsInFlight_shouldNotWaitForIt() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> loader = executor.submit(() -> cache.get(5L, () -> {
+                loading.countDown();
+                Assertions.assertTrue(release.await(5, TimeUnit.SECONDS));
+                return "menu-5";
+            }));
+            Assertions.assertTrue(loading.await(5, TimeUnit.SECONDS));
+
+            Assertions.assertNull(
+                    Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5), () -> cache.get(5L)),
+                    "a lookup reads L1 and L2, not the load in flight"
+            );
+            Assertions.assertFalse(cache.isCachedLocally(5L), "a load in flight is not cached yet");
+            release.countDown();
+
+            Assertions.assertEquals("menu-5", loader.get(5, TimeUnit.SECONDS));
+        } finally {
+            executor.shutdownNow();
+        }
+        Assertions.assertEquals("menu-5", cache.get(5L).get());
     }
 
 
@@ -389,12 +493,25 @@ class TwoLevelCacheTests {
     private TwoLevelCache cacheWithBreaker(RemoteCacheCircuitBreaker breaker) {
         return new TwoLevelCache(
                 "menu",
-                Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(100).recordStats().build(),
+                Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(100).recordStats().buildAsync(),
                 remoteStore,
                 publisher,
                 errorHandler,
                 breaker
         );
+    }
+
+
+    /**
+     * Waits until {@code waiters} callers found the load in flight, each one counted as an L1 hit. The load is held
+     * until the test releases it, so they all wait on it.
+     */
+    private void awaitWaitingOnTheLoad(int waiters) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (cache.getNativeCache().stats().hitCount() < waiters) {
+            Assertions.assertTrue(System.nanoTime() < deadline, "callers waiting on the load: " + cache.getNativeCache().stats().hitCount());
+            Thread.sleep(10);
+        }
     }
 
 

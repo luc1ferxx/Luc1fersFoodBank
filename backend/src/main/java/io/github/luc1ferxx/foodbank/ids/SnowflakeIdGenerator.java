@@ -3,6 +3,7 @@ package io.github.luc1ferxx.foodbank.ids;
 
 import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
@@ -67,8 +68,11 @@ public final class SnowflakeIdGenerator {
     private final Sleeper sleeper;
     private final IntSupplier sequenceStart;
     private final Listener listener;
+    // Not synchronized: a checkout on a virtual thread that sleeps out a clock step here, or waits for the lock, would
+    // pin its carrier thread (JDK 21).
+    private final ReentrantLock lock = new ReentrantLock();
 
-    // Guarded by this.
+    // Guarded by lock.
     private long lastTimestamp;
     private int sequence;
     private long ceilingMillis;
@@ -128,37 +132,45 @@ public final class SnowflakeIdGenerator {
      * @throws ClockMovedBackwardsException    when the clock is behind the last id by more than the tolerance
      * @throws IdGeneratorUnavailableException when the generator is closed or the clock is past the ceiling
      */
-    public synchronized long nextId() {
-        if (closed) {
-            throw new IdGeneratorUnavailableException("The Snowflake generator of worker " + workerId + " is closed");
-        }
-        long now = clock.getAsLong();
-        if (now < lastTimestamp) {
-            now = waitForClock(now);
-        }
-        int nextSequence;
-        if (now == lastTimestamp) {
-            if (sequence >= MAX_SEQUENCE) {
-                now = awaitMillisAfter(lastTimestamp);
-                nextSequence = sequenceStart.getAsInt();
-            } else {
-                nextSequence = sequence + 1;
+    public long nextId() {
+        lock.lock();
+        try {
+            if (closed) {
+                throw new IdGeneratorUnavailableException(
+                        "The Snowflake generator of worker " + workerId + " is closed"
+                );
             }
-        } else {
-            nextSequence = sequenceStart.getAsInt();
+            long now = clock.getAsLong();
+            if (now < lastTimestamp) {
+                now = waitForClock(now);
+            }
+            int nextSequence;
+            if (now == lastTimestamp) {
+                if (sequence >= MAX_SEQUENCE) {
+                    now = awaitMillisAfter(lastTimestamp);
+                    nextSequence = sequenceStart.getAsInt();
+                } else {
+                    nextSequence = sequence + 1;
+                }
+            } else {
+                nextSequence = sequenceStart.getAsInt();
+            }
+            if (now > ceilingMillis) {
+                throw new IdGeneratorUnavailableException(
+                        "The clock is past the issued-until bound of worker " + workerId
+                                + "'s lease; waiting for a renewal"
+                );
+            }
+            long elapsed = now - EPOCH_MILLIS;
+            if (elapsed < 0 || elapsed > MAX_ELAPSED_MILLIS) {
+                throw new IllegalStateException("The clock (" + now + ") is outside the Snowflake timestamp range");
+            }
+            lastTimestamp = now;
+            sequence = nextSequence;
+            return compose(elapsed, workerId, nextSequence);
+        } finally {
+            lock.unlock();
         }
-        if (now > ceilingMillis) {
-            throw new IdGeneratorUnavailableException(
-                    "The clock is past the issued-until bound of worker " + workerId + "'s lease; waiting for a renewal"
-            );
-        }
-        long elapsed = now - EPOCH_MILLIS;
-        if (elapsed < 0 || elapsed > MAX_ELAPSED_MILLIS) {
-            throw new IllegalStateException("The clock (" + now + ") is outside the Snowflake timestamp range");
-        }
-        lastTimestamp = now;
-        sequence = nextSequence;
-        return compose(elapsed, workerId, nextSequence);
     }
 
 
@@ -166,21 +178,36 @@ public final class SnowflakeIdGenerator {
      * Lets the generator issue ids up to {@code ceiling} (epoch milliseconds). A lower value than the current one is
      * ignored: ids up to the current ceiling may already exist.
      */
-    public synchronized void raiseCeiling(long ceiling) {
-        ceilingMillis = Math.max(ceilingMillis, ceiling);
+    public void raiseCeiling(long ceiling) {
+        lock.lock();
+        try {
+            ceilingMillis = Math.max(ceilingMillis, ceiling);
+        } finally {
+            lock.unlock();
+        }
     }
 
 
-    public synchronized long ceilingMillis() {
-        return ceilingMillis;
+    public long ceilingMillis() {
+        lock.lock();
+        try {
+            return ceilingMillis;
+        } finally {
+            lock.unlock();
+        }
     }
 
 
     /**
      * The timestamp (epoch milliseconds) of the last id issued, or the floor while none was.
      */
-    public synchronized long lastTimestamp() {
-        return lastTimestamp;
+    public long lastTimestamp() {
+        lock.lock();
+        try {
+            return lastTimestamp;
+        } finally {
+            lock.unlock();
+        }
     }
 
 
@@ -189,9 +216,14 @@ public final class SnowflakeIdGenerator {
      *
      * @return the timestamp of the last id issued, or the floor: no id issued by this generator is later
      */
-    public synchronized long close() {
-        closed = true;
-        return lastTimestamp;
+    public long close() {
+        lock.lock();
+        try {
+            closed = true;
+            return lastTimestamp;
+        } finally {
+            lock.unlock();
+        }
     }
 
 
