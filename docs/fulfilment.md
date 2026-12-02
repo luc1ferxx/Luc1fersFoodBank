@@ -291,4 +291,4 @@ poller runs on its own thread instead of the shared scheduler (4 threads), so a 
 the outbox publisher.
 
 Follow-up: real rider location and ETA. The k6 run with the fulfilment consumers on is in
-[docs/operations.md](operations.md) section 12, "Connections: listener threads and the pool".
+[docs/operations.md](operations.md) section 16, "Connections: listener threads and the pool".
