@@ -227,8 +227,8 @@ public class AppConfig {
                 .requestCache(RequestCacheConfigurer::disable)
                 .sessionManagement(session -> session
                         // Not changeSessionId(): RedisSessionRepository renames the key at commit with a plain RENAME,
-                        // which fails the second of two logins sent with one cookie. The price on JDK 21 is one pinned
-                        // Redis call under the session mutex (docs/operations.md, "Request threads: virtual threads").
+                        // which fails the second of two logins sent with one cookie. The price on JDK 21 is two pinned
+                        // Redis calls under the session mutex (docs/operations.md, "Request threads: virtual threads").
                         .sessionFixation(sessionFixation -> sessionFixation.migrateSession())
                 )
                 .formLogin(form -> form
