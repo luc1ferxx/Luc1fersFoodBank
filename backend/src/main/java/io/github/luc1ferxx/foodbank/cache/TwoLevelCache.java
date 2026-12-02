@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.cache;
 
 
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Cache;
 import org.springframework.cache.interceptor.CacheErrorHandler;
 import org.springframework.cache.support.AbstractValueAdaptingCache;
@@ -9,6 +10,8 @@ import org.springframework.util.Assert;
 
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.LongAdder;
 
 
@@ -18,8 +21,17 @@ import java.util.concurrent.atomic.LongAdder;
  * <ul>
  *     <li>Reads check L1, then L2, then run the loader; an L2 hit or a loaded value is copied into L1.</li>
  *     <li>{@link #get(Object, Callable)} (used by {@code @Cacheable(sync = true)}) is single-flight per key
- *     and instance: concurrent misses for the same key wait for one L2 read / database load. A loaded value
- *     is written back to L2 after that section, so the waiters are not held for the Redis write.</li>
+ *     and instance: a burst of misses for the same key costs one L2 read and at most one database load. The
+ *     first caller puts an empty future into L1 and fills it itself, outside Caffeine's map lock; the others
+ *     wait on that future. No Redis or database call runs inside {@code ConcurrentHashMap.compute}, where a
+ *     virtual thread would pin its carrier and stall every reader of the same bin. The waiters of a failed
+ *     load get its exception instead of each retrying the load in turn; the next call loads again. A loaded
+ *     value is written back to L2 after the future is completed, so the waiters are not held for the Redis
+ *     write.</li>
+ *     <li>Nothing else waits for a load in flight: {@link #get(Object)} reads L2 instead, and {@link #put},
+ *     {@link #evict}, {@link #clear}, {@link #invalidateLocal} and {@link #clearLocal} replace or drop the
+ *     pending entry at once. A value whose entry was dropped or replaced during its load still goes to the
+ *     callers already waiting, but is neither kept in L1 nor written back to L2.</li>
  *     <li>Writes and evictions go to L2 first, then L1, then are broadcast so other instances drop their
  *     L1 copy.</li>
  *     <li>L2 or broadcast failures never fail the caller: they are reported to the {@link CacheErrorHandler}
@@ -33,6 +45,8 @@ import java.util.concurrent.atomic.LongAdder;
 public class TwoLevelCache extends AbstractValueAdaptingCache {
 
     private final String name;
+    private final AsyncCache<String, Object> asyncLocalCache;
+    /** The synchronous view of {@link #asyncLocalCache}: it never waits for a load in flight. */
     private final Cache<String, Object> localCache;
     private final RemoteCacheStore remoteStore;
     private final CacheInvalidationPublisher invalidationPublisher;
@@ -52,7 +66,7 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
 
     public TwoLevelCache(
             String name,
-            Cache<String, Object> localCache,
+            AsyncCache<String, Object> localCache,
             RemoteCacheStore remoteStore,
             CacheInvalidationPublisher invalidationPublisher,
             CacheErrorHandler errorHandler
@@ -63,7 +77,7 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
 
     public TwoLevelCache(
             String name,
-            Cache<String, Object> localCache,
+            AsyncCache<String, Object> localCache,
             RemoteCacheStore remoteStore,
             CacheInvalidationPublisher invalidationPublisher,
             CacheErrorHandler errorHandler,
@@ -72,7 +86,8 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
         super(false);
         Assert.hasText(name, "Cache name must not be empty");
         this.name = name;
-        this.localCache = localCache;
+        this.asyncLocalCache = localCache;
+        this.localCache = localCache.synchronous();
         this.remoteStore = remoteStore;
         this.invalidationPublisher = invalidationPublisher;
         this.errorHandler = errorHandler;
@@ -111,26 +126,33 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
     @SuppressWarnings("unchecked")
     public <T> T get(Object key, Callable<T> valueLoader) {
         String cacheKey = cacheKey(key);
-        Object[] loadedHere = new Object[1];
-        // Caffeine runs the mapping function at most once per key at a time; other callers for the same key
-        // block until it returns, so a burst of misses costs one Redis read and at most one database load.
-        Object value = localCache.get(cacheKey, ignored -> {
-            Object remoteValue = getRemote(key, cacheKey);
-            if (remoteValue != null) {
-                return remoteValue;
+        CompletableFuture<Object> mine = new CompletableFuture<>();
+        // Caffeine runs this mapping function inside ConcurrentHashMap.compute, so it only hands over the empty
+        // future. The Redis read and the database load below run outside the map lock, on the calling thread rather
+        // than Caffeine's executor, so they keep the request's transaction, replica routing and trace context.
+        CompletableFuture<Object> future = asyncLocalCache.get(cacheKey, (ignored, executor) -> mine);
+        if (future == mine) {
+            Object loaded = null;
+            try {
+                Object value = getRemote(key, cacheKey);
+                if (value == null) {
+                    loaded = load(key, valueLoader);
+                    value = loaded;
+                }
+                mine.complete(value);
+            } catch (RuntimeException | Error ex) {
+                mine.completeExceptionally(ex);
+                throw ex;
             }
-            loadedHere[0] = load(key, valueLoader);
-            return loadedHere[0];
-        });
-        Object loaded = loadedHere[0];
-        // The write-back happens after the single-flight section, so callers waiting for this key are not held
-        // for it. It is skipped when the entry was invalidated in the meantime (an eviction after a commit, or
-        // one from another instance): writing the value back would then put data the writer just deleted back
-        // into Redis.
-        if (loaded != null && localCache.asMap().get(cacheKey) == loaded) {
-            writeBack(key, cacheKey, loaded);
+            // The write-back happens after the future is completed, so callers waiting for this key are not held
+            // for it. It is skipped when the entry was evicted or replaced in the meantime (an eviction after a
+            // commit, or one from another instance): writing the value back would then put data the writer just
+            // deleted back into Redis.
+            if (loaded != null && asyncLocalCache.asMap().get(cacheKey) == mine) {
+                writeBack(key, cacheKey, loaded);
+            }
         }
-        return (T) fromStoreValue(value);
+        return (T) fromStoreValue(join(future));
     }
 
 
@@ -203,7 +225,8 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
 
 
     /**
-     * Whether this instance's L1 currently holds the key. Does not count as a cache access in the stats.
+     * Whether this instance's L1 currently holds a value for the key; a load still in flight does not count.
+     * Does not count as a cache access in the stats.
      */
     public boolean isCachedLocally(Object key) {
         return localCache.asMap().containsKey(cacheKey(key));
@@ -278,6 +301,25 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
         throw new IllegalArgumentException(
                 "Two-level cache keys must be strings, numbers, enums or UUIDs, got " + key.getClass().getName()
         );
+    }
+
+
+    /**
+     * Waits for the load and rethrows the loading caller's own exception (a {@link ValueRetrievalException} from
+     * the loader), not the {@link CompletionException} around it, as if this caller had loaded.
+     */
+    private static Object join(CompletableFuture<Object> future) {
+        try {
+            return future.join();
+        } catch (CompletionException ex) {
+            if (ex.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            if (ex.getCause() instanceof Error cause) {
+                throw cause;
+            }
+            throw ex;
+        }
     }
 
 

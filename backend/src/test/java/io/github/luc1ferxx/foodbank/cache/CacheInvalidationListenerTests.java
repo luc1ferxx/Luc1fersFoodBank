@@ -29,7 +29,7 @@ class CacheInvalidationListenerTests {
         List<Long> countsSeenWhileClearing = new CopyOnWriteArrayList<>();
         TwoLevelCache menu = new TwoLevelCache(
                 CatalogCaches.MENU,
-                Caffeine.newBuilder().build(),
+                Caffeine.newBuilder().buildAsync(),
                 new TwoLevelCacheTests.FakeRemoteStore(),
                 new TwoLevelCacheTests.RecordingPublisher(),
                 new TwoLevelCacheTests.RecordingErrorHandler()
@@ -62,7 +62,7 @@ class CacheInvalidationListenerTests {
     void onMessage_shouldApplyOtherInstancesInvalidationsAndIgnoreItsOwnAndMalformedOnes() {
         TwoLevelCache menu = new TwoLevelCache(
                 CatalogCaches.MENU,
-                Caffeine.newBuilder().build(),
+                Caffeine.newBuilder().buildAsync(),
                 new TwoLevelCacheTests.FakeRemoteStore(),
                 new TwoLevelCacheTests.RecordingPublisher(),
                 new TwoLevelCacheTests.RecordingErrorHandler()
