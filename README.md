@@ -55,7 +55,7 @@ flowchart LR
 | Layer | Stack |
 | --- | --- |
 | Frontend | React 19, strict TypeScript, Vite, Vitest |
-| Backend | Java 21, Spring Boot 4.2, Spring Security 7, Spring Data JDBC, Flyway |
+| Backend | Java 21 (requests on virtual threads), Spring Boot 4.2, Spring Security 7, Spring Data JDBC, Flyway |
 | Data and messaging | PostgreSQL, Redis, Kafka |
 | Observability and delivery | OpenTelemetry, Prometheus, Grafana, Docker, Kubernetes (kustomize), GitHub Actions |
 

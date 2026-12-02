@@ -29,7 +29,7 @@
 | 层 | 技术 |
 | --- | --- |
 | 前端 | React 19、严格模式 TypeScript、Vite、Vitest |
-| 后端 | Java 21、Spring Boot 4.2、Spring Security 7、Spring Data JDBC、Flyway |
+| 后端 | Java 21（请求跑在虚拟线程上）、Spring Boot 4.2、Spring Security 7、Spring Data JDBC、Flyway |
 | 数据与消息 | PostgreSQL、Redis、Kafka |
 | 可观测与交付 | OpenTelemetry、Prometheus、Grafana、Docker、Kubernetes（kustomize）、GitHub Actions |
 
