@@ -6,6 +6,7 @@ import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.ids.IdGeneratorUnavailableException;
 import io.github.luc1ferxx.foodbank.model.ApiErrorResponse;
+import io.github.luc1ferxx.foodbank.security.PasswordHashingBusyException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
@@ -251,9 +252,32 @@ public class ApiExceptionHandler {
      */
     @ExceptionHandler({PessimisticLockingFailureException.class, QueryTimeoutException.class})
     public ResponseEntity<ApiErrorResponse> handleDatabaseBusy(DataAccessException ex, HttpServletRequest request) {
+        return busy("Database busy", ex, request);
+    }
+
+
+    /**
+     * A signup, or an admin's new staff login, found every password-hash thread busy and their queue full
+     * (OffCarrierPasswordEncoder). The password was not hashed and nothing was written, so the client can retry: the
+     * answer of a busy database, under a WARN line of its own. A login gets the same from AppConfig's failure handler.
+     */
+    @ExceptionHandler(PasswordHashingBusyException.class)
+    public ResponseEntity<ApiErrorResponse> handlePasswordHashingBusy(
+            PasswordHashingBusyException ex,
+            HttpServletRequest request
+    ) {
+        return busy("Password hashing busy", ex, request);
+    }
+
+
+    /**
+     * @param what the start of the WARN line, which names what was busy
+     */
+    private ResponseEntity<ApiErrorResponse> busy(String what, RuntimeException ex, HttpServletRequest request) {
         Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
         LOGGER.warn(
-                "Database busy, answered 503: {} {}: {}",
+                "{}, answered 503: {} {}: {}",
+                what,
                 request.getMethod(),
                 route != null ? route : "?",
                 ex.toString()

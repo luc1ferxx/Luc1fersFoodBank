@@ -6,6 +6,8 @@ import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.github.luc1ferxx.foodbank.error.ApiExceptionHandler;
 import io.github.luc1ferxx.foodbank.security.FetchMetadataFilter;
 import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
+import io.github.luc1ferxx.foodbank.security.OffCarrierPasswordEncoder;
+import io.github.luc1ferxx.foodbank.security.PasswordHashingBusyException;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import jakarta.servlet.DispatcherType;
@@ -96,9 +98,14 @@ public class AppConfig {
     }
 
 
+    /**
+     * Hashes and checks on the encoder's own platform threads, never on a request's virtual thread, whose carrier a
+     * BCrypt check would keep until it ended (OffCarrierPasswordEncoder). Spring closes the bean, and with it those
+     * threads, with the context.
+     */
     @Bean
     PasswordEncoder passwordEncoder() {
-        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+        return new OffCarrierPasswordEncoder(PasswordEncoderFactories.createDelegatingPasswordEncoder());
     }
 
 
@@ -122,8 +129,17 @@ public class AppConfig {
         // Security saves the signed-in session. When the database is too busy for that update, the login fails as a
         // whole: the failure handler answers 503 and no session exists, as for a wrong password it cannot count, so
         // the answer never tells a right password from a wrong one.
+        // A password check that found no password-hash thread fails the login the same way, before it judged the
+        // password. Spring Security lets that exception through as it is, for a known and an unknown email alike (the
+        // provider runs a dummy check for the unknown one), and the login filter catches only an
+        // AuthenticationException.
         AuthenticationManager recordingLogin = authentication -> {
-            Authentication result = passwordCheck.authenticate(authentication);
+            Authentication result;
+            try {
+                result = passwordCheck.authenticate(authentication);
+            } catch (PasswordHashingBusyException ex) {
+                throw new AuthenticationServiceException("The password could not be checked", ex);
+            }
             try {
                 customerService.recordSuccessfulLogin(result.getName());
             } catch (RuntimeException ex) {
@@ -239,10 +255,14 @@ public class AppConfig {
                             res.setStatus(HttpStatus.OK.value());
                         })
                         .failureHandler((req, res, ex) -> {
-                            // The account lookup or the login's own update (recordingLogin) found the database busy:
-                            // the attempt has no outcome to count.
+                            // The password check found no password-hash thread, or the account lookup or the login's
+                            // own update (recordingLogin) found the database busy: the attempt has no outcome to count.
+                            if (passwordHashingBusy(ex.getCause())) {
+                                writeBusy(apiErrorResponseWriter, req, res, "Password hashing busy", ex.getCause());
+                                return;
+                            }
                             if (databaseBusy(ex.getCause())) {
-                                writeDatabaseBusy(apiErrorResponseWriter, req, res, ex.getCause());
+                                writeBusy(apiErrorResponseWriter, req, res, "Database busy", ex.getCause());
                                 return;
                             }
                             // Every other failed login makes this update, a locked or disabled account's too (it keeps a
@@ -253,7 +273,7 @@ public class AppConfig {
                                 if (!databaseBusy(updateFailed)) {
                                     throw updateFailed;
                                 }
-                                writeDatabaseBusy(apiErrorResponseWriter, req, res, updateFailed);
+                                writeBusy(apiErrorResponseWriter, req, res, "Database busy", updateFailed);
                                 return;
                             }
                             apiErrorResponseWriter.write(
@@ -295,17 +315,36 @@ public class AppConfig {
 
 
     /**
-     * The login's account lookup or update got no connection from the pool, hit lock_timeout, a deadlock or
-     * statement_timeout: the 503, Retry-After and WARN line that ApiExceptionHandler gives the last three (its 503 for
-     * the pool has neither), since it does not reach the form login's handlers in the security filter chain.
+     * The password check found every password-hash thread busy and their queue full, anywhere in the cause chain:
+     * recordingLogin wraps the exception as it leaves Spring Security, and a provider that met it inside the account
+     * lookup would wrap it in InternalAuthenticationServiceException.
      */
-    private static void writeDatabaseBusy(
+    private static boolean passwordHashingBusy(Throwable ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof PasswordHashingBusyException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+
+    /**
+     * The login's password check found no password-hash thread, or its account lookup or update got no connection
+     * from the pool, hit lock_timeout, a deadlock or statement_timeout: the 503, Retry-After and WARN line that
+     * ApiExceptionHandler gives all of these but the pool (its 503 for the pool has neither), since it does not reach
+     * the form login's handlers in the security filter chain.
+     *
+     * @param what the start of the WARN line: "Password hashing busy" or "Database busy"
+     */
+    private static void writeBusy(
             ApiErrorResponseWriter apiErrorResponseWriter,
             HttpServletRequest request,
             HttpServletResponse response,
+            String what,
             Throwable ex
     ) throws IOException {
-        LOGGER.warn("Database busy, answered 503: POST /login: {}", ex.toString());
+        LOGGER.warn("{}, answered 503: POST /login: {}", what, ex.toString());
         // Before the body: a header set once the writer has committed the response is dropped.
         response.setHeader(HttpHeaders.RETRY_AFTER, "1");
         apiErrorResponseWriter.write(
