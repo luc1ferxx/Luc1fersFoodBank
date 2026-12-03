@@ -4,7 +4,9 @@ One tab-separated row per run of run.sh, from its run.txt, k6.json.gz, prom.txt 
 
 The rates, the latencies (ms), pending_max, acquire_p99_ms (the upper bound of the Hikari histogram bucket the p99
 falls in) and the CPU columns cover the plateau without its first 10 s (or without its first half, when it is shorter
-than 20 s). WIN_FROM and WIN_TO move that window: seconds after the run's first request that is not setup's.
+than 20 s); the plateau starts after the ramp, or after the lead-in of a RATE run. WIN_FROM and WIN_TO move that
+window: seconds after the run's first request that is not setup's. A directory without k6.json.gz (a run that never
+started) is named on stderr and left out.
 errors (answers that are not 2xx or 3xx, by status) and dropped (iterations k6 could not start: RATE with every VU
 busy) cover the whole k6 run after its setup, timeouts (Hikari's connection timeouts) the setup too, and inbox_p95_s
 every paid order of the run. cpu_cores is the JVM's CPU time per second and cpus what it had; containers_cpu is
@@ -125,10 +127,10 @@ def docker_stats(path, lo, hi):
             if len(f) >= 3 and f[2].endswith('%') and lo <= int(f[0]) < hi:
                 # onlineorder-order-bench-db-1 -> db
                 per_container[f[1].rsplit('-', 2)[-2]].append(float(f[2][:-1]) / 100)
-    return {'containers_cpu': ' '.join(f'{k}:{statistics.fmean(v):.2f}' for k, v in sorted(per_container.items()))}
+    return {'containers_cpu': ' '.join(f'{k}:{statistics.fmean(v):.2f}' for k, v in sorted(per_container.items())) or '-'}
 
 
-COLUMNS = ['run', 'mode', 'vus', 'rate', 'login', 'req_s', 'checkout_s', 'login_s', 'p50', 'p95', 'p99', 'p99_login',
+COLUMNS = ['run', 'mode', 'vthreads', 'vus', 'rate', 'login', 'req_s', 'checkout_s', 'login_s', 'p50', 'p95', 'p99', 'p99_login',
            'p99_menus', 'p99_cart', 'p99_checkout', 'p99_orders', 'errors', 'dropped', 'pending_max', 'acquire_p99_ms',
            'timeouts', 'cpus', 'cpu_cores', 'containers_cpu', 'inbox_p95_s']
 
@@ -142,6 +144,9 @@ def cell(value):
 print('\t'.join(COLUMNS))
 for d in sys.argv[1:]:
     d = d.rstrip('/')
+    if not os.path.exists(f'{d}/k6.json.gz'):
+        print(f'{d}: no k6.json.gz, left out', file=sys.stderr)
+        continue
     with open(f'{d}/run.txt') as fh:
         run = dict(line.rstrip('\n').split('=', 1) for line in fh if '=' in line)
     lo, hi, row = k6_stats(f'{d}/k6.json.gz', run)
@@ -152,5 +157,6 @@ for d in sys.argv[1:]:
     inbox = run.get('inbox', '').split()
     if len(inbox) == 4:
         row['inbox_p95_s'] = inbox[2] if inbox[0] == inbox[1] else f'{inbox[2]} ({inbox[1]} of {inbox[0]} arrived)'
-    row.update(run=run['label'], mode=run['mode'], vus=run['vus'], rate=run['rate'] or '-', login=run['login'])
+    row.update(run=run['label'], mode=run['mode'], vthreads=run.get('virtual_threads', '-'), vus=run['vus'],
+               rate=run['rate'] or '-', login=run['login'])
     print('\t'.join(cell(row.get(c, '-')) for c in COLUMNS))

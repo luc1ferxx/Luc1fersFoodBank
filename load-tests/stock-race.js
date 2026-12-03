@@ -114,12 +114,25 @@ function parseJson(response) {
   }
 }
 
-function signIn(email, password) {
+function signIn(email, password, responseCallback) {
   const payload = `username=${encodeURIComponent(email)}&password=${encodeURIComponent(password)}`;
   return http.post(`${BASE_URL}/login`, payload, {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     tags: { name: 'POST /login' },
+    ...(responseCallback ? { responseCallback } : {}),
   });
+}
+
+// The buyers all sign in at the same moment, and the backend refuses a password check it has no queue place for
+// (503 with Retry-After: 33 checks per CPU at a time): such a buyer tries again until the start time.
+function signInBuyer(user, startAt) {
+  for (;;) {
+    const response = signIn(user.email, user.password, http.expectedStatuses(200, 503));
+    if (response.status !== 503 || Date.now() >= startAt) {
+      return response;
+    }
+    sleep(1);
+  }
 }
 
 function require200(response, what) {
@@ -166,7 +179,7 @@ export function setup() {
 
 export default function (data) {
   const user = data.users[__VU - 1];
-  signIn(user.email, user.password);
+  signInBuyer(user, data.startAt);
   http.del(`${BASE_URL}/cart`, null, { tags: { name: 'DELETE /cart' } });
   http.post(`${BASE_URL}/cart`, JSON.stringify({ menu_id: ITEM_ID }), { ...jsonHeaders(), tags: { name: 'POST /cart' } });
 

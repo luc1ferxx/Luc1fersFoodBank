@@ -17,13 +17,18 @@
 # MODE=pod IMAGE=<tag>: the JVM runs in the compose file's app container, which has the shape of a Kubernetes pod
 #   (2 CPUs, 1 GiB); the compose file's header says how to build the image.
 # VUS (500), RATE (unset) and LOGIN (always) are the plateau's; the header of order-flow.js explains them. Without
-#   RATE the VUs ramp up for RAMP seconds (20) and stay for PLATEAU seconds (90). With RATE there is no ramp: the
-#   arrivals start at once and last PLATEAU seconds.
-# WARMUP_VUS (100) and WARMUP (60, seconds) are the warm-up's, which is always the default closed loop with a login in
-#   every iteration, on users of its own.
+#   RATE the VUs ramp up for RAMP seconds (20) and stay for PLATEAU seconds (90). With RATE the arrivals start at
+#   once, at the full rate, and last RAMP + PLATEAU seconds: the first RAMP seconds are a lead-in that summarize.py
+#   leaves out like the ramp, so both kinds of run are read from the same point (the run's own orders are cancelled
+#   and refunded 30 s after their payment, and that work belongs to the steady state).
+# WARMUP_VUS (100, or 30 with MODE=pod, where 100 would saturate the 2 CPUs) and WARMUP (60, seconds) are the
+#   warm-up's, which is always the default closed loop with a login in every iteration, on users of its own.
+# WEB_VIRTUAL_THREADS_ENABLED (true) is handed to the application: false puts its requests back on Tomcat's 200
+#   platform threads, the other side of the published A/B.
 #
 # It starts and removes nothing outside its compose project, deletes no file, and does not start while the project has
-# containers. It needs docker compose, k6 and curl.
+# containers. It needs docker compose, k6 and curl. It exits with k6's status when the measured k6 run failed (99, a
+# crossed threshold, still counts as measured). Stop it with Ctrl-C: a TERM only takes effect when the running k6 ends.
 set -u
 # The label's [a-z] must not match capitals, as it does in some locales.
 export LC_ALL=C
@@ -35,15 +40,16 @@ die() { echo "run.sh: $*" >&2; exit 1; }
 dc() { docker compose -p onlineorder-order-bench -f "$HERE/compose.yml" --profile pod "$@"; }
 
 L=${1:-}
-VUS=${VUS:-500} RATE=${RATE:-} LOGIN=${LOGIN:-always}
-WARMUP_VUS=${WARMUP_VUS:-100} WARMUP=${WARMUP:-60} RAMP=${RAMP:-20} PLATEAU=${PLATEAU:-90}
-case $L in '' | *[!a-z0-9.-]*) die "usage: MODE=host JAR=<jar> | MODE=pod IMAGE=<tag> [VUS= RATE= LOGIN= ...] $0 <label>" ;; esac
-for n in VUS WARMUP_VUS WARMUP RAMP PLATEAU ${RATE:+RATE}; do
-  case ${!n} in '' | 0* | *[!0-9]*) die "$n must be a positive whole number, got: ${!n}" ;; esac
-done
+VUS=${VUS:-500} RATE=${RATE:-} LOGIN=${LOGIN:-always} VT=${WEB_VIRTUAL_THREADS_ENABLED:-true}
+WARMUP=${WARMUP:-60} RAMP=${RAMP:-20} PLATEAU=${PLATEAU:-90}
+# A label is also part of the users' email addresses and a directory name: no leading dot, no "..".
+case $L in '' | .* | *..* | *[!a-z0-9.-]*) die "usage: MODE=host JAR=<jar> | MODE=pod IMAGE=<tag> [VUS= RATE= LOGIN= ...] $0 <label>" ;; esac
 case $LOGIN in always | once) ;; *) die "LOGIN must be always or once, got: $LOGIN" ;; esac
+case $VT in true | false) ;; *) die "WEB_VIRTUAL_THREADS_ENABLED must be true or false, got: $VT" ;; esac
+for tool in docker k6 curl; do command -v "$tool" > /dev/null || die "needs $tool on the PATH"; done
 case ${MODE:-} in
   host)
+    WARMUP_VUS=${WARMUP_VUS:-100}
     [ -f "${JAR:-}" ] || die "MODE=host needs JAR=<the application's jar>"
     JAR=$(cd "$(dirname "$JAR")" && pwd)/$(basename "$JAR")
     TARGET="$JAR sha256:$(shasum -a 256 "$JAR" 2>/dev/null | cut -c1-64)"
@@ -51,20 +57,23 @@ case ${MODE:-} in
     MGMT=$BASE
     ;;
   pod)
+    WARMUP_VUS=${WARMUP_VUS:-30}
     TARGET="${IMAGE:-} $(docker image inspect -f '{{.Id}}' "${IMAGE:-}" 2>/dev/null)" || die "MODE=pod needs IMAGE=<a local image>"
     # The actuator has its own port, as in a pod (MANAGEMENT_SERVER_PORT in compose.yml), and needs no login.
     MGMT=http://localhost:18081
     ;;
   *) die "MODE must be host or pod" ;;
 esac
-[ -n "$RATE" ] && RAMP=0
+for n in VUS WARMUP_VUS WARMUP RAMP PLATEAU ${RATE:+RATE}; do
+  case ${!n} in '' | 0* | *[!0-9]*) die "$n must be a positive whole number, got: ${!n}" ;; esac
+done
 
 O=$HERE/runs/$L
 [ -e "$O" ] && die "$O exists: choose another label"
 [ -z "$(dc ps -aq 2>/dev/null)" ] || die "compose project onlineorder-order-bench has containers (another run, or one that was killed); remove them with: docker compose -p onlineorder-order-bench -f $HERE/compose.yml --profile pod down -v"
 curl -s -o /dev/null -m 2 "$BASE/" && die "something already answers on $BASE"
 mkdir -p "$O" || die "cannot create $O"
-printf '%s\n' "label=$L" "mode=$MODE" "target=$TARGET" "vus=$VUS" "rate=$RATE" "login=$LOGIN" \
+printf '%s\n' "label=$L" "mode=$MODE" "target=$TARGET" "vus=$VUS" "rate=$RATE" "login=$LOGIN" "virtual_threads=$VT" \
   "warmup_vus=$WARMUP_VUS" "warmup_s=$WARMUP" "ramp_s=$RAMP" "plateau_s=$PLATEAU" > "$O/run.txt"
 
 APP='' SAMPLERS=''
@@ -83,14 +92,14 @@ trap 'exit 130' INT TERM
 
 echo "$L: starting the stack"
 if [ "$MODE" = pod ]; then
-  APP_IMAGE=$IMAGE dc up -d --wait > "$O/compose.log" 2>&1 || die "compose up failed, see $O/compose.log"
+  APP_IMAGE=$IMAGE WEB_VIRTUAL_THREADS_ENABLED=$VT dc up -d --wait > "$O/compose.log" 2>&1 || die "compose up failed, see $O/compose.log"
 else
   dc up -d --wait db redis kafka > "$O/compose.log" 2>&1 || die "compose up failed, see $O/compose.log"
   # env -i: nothing the caller exported (DATABASE_URL, SPRING_PROFILES_ACTIVE, JAVA_TOOL_OPTIONS) reaches the JVM.
   (cd "$O" && exec env -i PATH="$PATH" SERVER_PORT=18080 DATABASE_URL=jdbc:postgresql://localhost:45433/onlineorder \
     REDIS_HOST=localhost REDIS_PORT=46379 KAFKA_BOOTSTRAP_SERVERS=localhost:49092 \
     FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo SECURITY_RATE_LIMIT_ENABLED=false \
-    FULFILMENT_ACCEPT_TIMEOUT=30s CLEANUP_INITIAL_DELAY_MS=900000 \
+    FULFILMENT_ACCEPT_TIMEOUT=30s CLEANUP_INITIAL_DELAY_MS=900000 WEB_VIRTUAL_THREADS_ENABLED="$VT" \
     java -Xms1g -Xmx1g -XX:+UseG1GC -jar "$JAR" > app.log 2>&1) &
   APP=$!
 fi
@@ -130,13 +139,14 @@ done) &
 SAMPLERS="$SAMPLERS $!"
 
 if [ -n "$RATE" ]; then
-  echo "$L: $RATE iterations/s on up to $VUS VUs for $PLATEAU s, login $LOGIN"
-  SHAPE=''
+  echo "$L: $RATE iterations/s on up to $VUS VUs for $PLATEAU s after a $RAMP s lead-in, login $LOGIN"
+  SHAPE='' DURATION=$((RAMP + PLATEAU))s
 else
   echo "$L: $VUS VUs for $PLATEAU s after a $RAMP s ramp, login $LOGIN"
-  SHAPE="--vus 1 --stage ${RAMP}s:$VUS --stage ${PLATEAU}s:$VUS"
+  # The stages replace the script's duration.
+  SHAPE="--vus 1 --stage ${RAMP}s:$VUS --stage ${PLATEAU}s:$VUS" DURATION=${PLATEAU}s
 fi
-BASE_URL=$BASE MANAGEMENT_URL=$MGMT VUS=$VUS USER_COUNT=$VUS DURATION=${PLATEAU}s USER_PREFIX=m-$L \
+BASE_URL=$BASE MANAGEMENT_URL=$MGMT VUS=$VUS USER_COUNT=$VUS DURATION=$DURATION USER_PREFIX=m-$L \
   LOGIN=$LOGIN RATE=$RATE K6_SETUP_TIMEOUT=10m \
   k6 run --quiet --no-usage-report $SHAPE --out "json=$O/k6.json.gz" "$HERE/../order-flow.js" > "$O/k6.log" 2>&1
 K6_EXIT=$?
@@ -161,3 +171,4 @@ done
 echo "inbox=$row" >> "$O/run.txt"
 
 echo "$L: done (k6 exit $K6_EXIT), stopping; then: python3 $HERE/summarize.py $O"
+[ "$K6_EXIT" = 0 ] || [ "$K6_EXIT" = 99 ] || exit "$K6_EXIT"

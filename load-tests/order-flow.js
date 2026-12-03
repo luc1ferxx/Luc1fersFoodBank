@@ -37,7 +37,10 @@ const USER_COUNT = Math.max(parsePositiveInt(__ENV.USER_COUNT || '50', 'USER_COU
 const USER_PASSWORD = __ENV.USER_PASSWORD || 'LoadTest123!';
 const USER_PREFIX = __ENV.USER_PREFIX || `loadtest-${Date.now()}`;
 const LOGIN = __ENV.LOGIN || 'always';
-// Iterations started per second; 0 (unset) is the closed loop.
+// Iterations started per second; 0 (unset) is the closed loop. parseInt would read 2.5 as 2 and 1e3 as 1.
+if (__ENV.RATE && !/^[1-9][0-9]*$/.test(__ENV.RATE)) {
+  throw new Error(`RATE must be a positive whole number, got: ${__ENV.RATE}`);
+}
 const RATE = __ENV.RATE ? parsePositiveInt(__ENV.RATE, 'RATE') : 0;
 
 if (LOGIN !== 'always' && LOGIN !== 'once') {

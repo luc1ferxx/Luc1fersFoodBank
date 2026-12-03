@@ -94,6 +94,8 @@ services:
       SECURITY_RATE_LIMIT_ENABLED: "false"
       FULFILMENT_ACCEPT_TIMEOUT: 30s
       CLEANUP_INITIAL_DELAY_MS: "900000"
+      # run.sh's switch for the other side of the published A/B (false: Tomcat's 200 platform threads).
+      WEB_VIRTUAL_THREADS_ENABLED: ${WEB_VIRTUAL_THREADS_ENABLED:-true}
     depends_on:
       db:
         condition: service_healthy
