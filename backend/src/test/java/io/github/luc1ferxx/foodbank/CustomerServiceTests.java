@@ -299,6 +299,25 @@ class CustomerServiceTests {
 
 
     /**
+     * A time written by a clock running ahead comes within 5 minutes of this one's later. The request that found it
+     * untrusted removes it, so it cannot then vouch for an id the database has just refused.
+     */
+    @Test
+    void getCustomerIdByEmail_whenTheRememberedTimeIsNotTrustedAndTheCustomerIsGone_shouldKeepNoTime() {
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute(attribute("user@example.com"), 9L);
+        session.setAttribute(readAtAttribute("user@example.com"), System.currentTimeMillis() + FIVE_MINUTES + 60_000);
+        bind(requestWith(session));
+
+        Assertions.assertThrows(ResourceNotFoundException.class, () ->
+                customerService.getCustomerIdByEmail("user@example.com")
+        );
+
+        Assertions.assertNull(session.getAttribute(readAtAttribute("user@example.com")));
+    }
+
+
+    /**
      * A second login sent with the same session cookie inherits the first login's attributes (AppConfig migrates the
      * session), its remembered id among them.
      */

@@ -159,6 +159,8 @@ class SessionCustomerIdTests {
                     .andExpect(jsonPath("$.code").value("NOT_FOUND"))
                     .andExpect(jsonPath("$.message").value("Customer not found"));
         }
+        Assertions.assertNull(storedSession(session).getAttribute(readAtAttribute(email)),
+                "the refused id keeps no time that could vouch for it later");
 
         // The login gets a row again, another one than the session remembers.
         jdbcTemplate.update("UPDATE customers SET email = ? WHERE id = ?", email, otherId);

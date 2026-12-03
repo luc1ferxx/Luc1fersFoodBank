@@ -168,7 +168,8 @@ public class CustomerService {
      * (sessionFixation().migrateSession() in AppConfig) and must not inherit its id. Both values are {@code Long}s,
      * which every release can read: pods of two releases share the sessions. The time is the clock of the pod that
      * wrote it. An id is trusted while its time is less than 5 minutes from this pod's clock, in either direction, so
-     * what the writer's clock runs ahead of the reader's adds to the 5 minutes.
+     * what the writer's clock runs ahead of the reader's adds to the 5 minutes. A time found further away is removed
+     * before the database is asked, so it cannot come within the 5 minutes later and vouch for the id again.
      *
      * <p>The 5 minutes are there because a session with an open tab never expires, while its id can stop being its
      * login's. Nothing in the application changes a login's email or deletes a customer, but a database can be
@@ -178,7 +179,8 @@ public class CustomerService {
      * database, or changes an email or deletes a customer in it, must still clear the sessions (or keep the
      * application stopped for 5 minutes) when that window matters.
      *
-     * @throws ResourceNotFoundException when no customer has this email; the session is left as it was
+     * @throws ResourceNotFoundException when no customer has this email; the session then holds no time for the
+     *                                   email, so no later request trusts an id it may still hold
      */
     public Long getCustomerIdByEmail(String email) {
         String idAttribute = CUSTOMER_ID_ATTRIBUTE_PREFIX + email.toLowerCase();
@@ -187,13 +189,20 @@ public class CustomerService {
         // Before the database read, so the id is never older than the time stored with it says.
         long now = System.currentTimeMillis();
         try {
-            if (session != null
-                    && session.getAttribute(idAttribute) instanceof Long remembered
-                    && session.getAttribute(readAtAttribute) instanceof Long readAt
-                    && Math.abs(now - readAt) < CUSTOMER_ID_MAX_AGE_MILLIS) {
-                // shortcut: not checked against the database for 5 minutes, so a restored or recreated database is
-                // answered from the session that long; a path that changes an email or deletes a customer must drop it.
-                return remembered;
+            if (session != null) {
+                // Two comparisons, not the distance: a stored time near Long.MIN_VALUE would overflow the difference.
+                if (session.getAttribute(idAttribute) instanceof Long remembered
+                        && session.getAttribute(readAtAttribute) instanceof Long readAt
+                        && readAt > now - CUSTOMER_ID_MAX_AGE_MILLIS
+                        && readAt < now + CUSTOMER_ID_MAX_AGE_MILLIS) {
+                    // shortcut: not checked against the database for 5 minutes, so a restored or recreated database is
+                    // answered from the session that long; a path that changes an email or deletes a customer must
+                    // drop it.
+                    return remembered;
+                }
+                // Not trusted now, so never again: a time from a clock running ahead would come within 5 minutes
+                // later and vouch for an id the database may refuse below.
+                session.removeAttribute(readAtAttribute);
             }
         } catch (RuntimeException unreadable) {
             // Invalidated meanwhile (a logout), or the session store failed: the database answers, and nothing is kept.
