@@ -550,6 +550,15 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
   startup).
 - `frontend-build`: `npm ci`, `npm run typecheck` (strict TypeScript), `npm run lint`, `npm test`, `npm run build`.
 
+Only the `backend-test` shards save the Gradle dependency cache (`cache: gradle` of `actions/setup-java`). The action
+saves it once per key, a hash of the Gradle build files, from the first job that finishes. A job that does not resolve
+the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard would
+then download them from Maven Central on every run, which answers `429` now and then. So every other job that sets
+`cache: gradle`, in `ci.yml` and in `codeql.yml`, restores it with `cache-read-only: true`, and a new job needs that
+line too. What only those jobs resolve (the SpotBugs engine, JaCoCo's report libraries) is not in the cache and is
+downloaded by them each time. A job that fails within a minute on `429` or "Could not resolve" from
+`repo.maven.apache.org` ran no test: rerun the failed job.
+
 Other workflows:
 
 - `codeql.yml`: CodeQL `security-extended` for `java-kotlin` (compiled with Gradle) and `javascript-typescript`, on
