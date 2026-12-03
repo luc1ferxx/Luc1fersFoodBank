@@ -33,6 +33,10 @@ jobs:
 
   # The test classes are split over several runners (-PtestShard=i/N, backend/build.gradle); each shard uploads its
   # results and its JaCoCo data, and backend-coverage merges the data for the coverage gate. SpotBugs runs on its own.
+  # Only these shards save the Gradle dependency cache: setup-java saves it once per key, from the first job that
+  # finishes, and a job that never resolves the test classpath (SpotBugs is the fastest) would save one without the
+  # test dependencies, which every shard then downloads from Maven Central on every run. So each other job that sets
+  # `cache: gradle`, here and in codeql.yml, restores it with `cache-read-only: true`.
   backend-test:
     runs-on: ubuntu-latest
     strategy:
@@ -88,6 +92,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+          cache-read-only: true # the test shards save it (see backend-test)
       - run: chmod +x gradlew
       - name: Download the shards' coverage data
         uses: actions/download-artifact@v8
@@ -135,6 +140,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+          cache-read-only: true # the test shards save it (see backend-test)
       - run: chmod +x gradlew
       - name: SpotBugs
         run: ./gradlew spotbugsMain -x buildFrontend -x syncFrontendBuild --no-daemon
@@ -238,6 +244,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+          cache-read-only: true # the test shards save it (see backend-test)
       - uses: actions/setup-node@v7
         with:
           node-version: 24

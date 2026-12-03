@@ -38,6 +38,9 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+          # Restore only: this job compiles the main classes, and a cache it saved would lack the test dependencies
+          # that ci.yml's test shards need (see backend-test there).
+          cache-read-only: true
 
       - uses: github/codeql-action/init@v4
         with:
