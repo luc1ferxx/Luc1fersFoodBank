@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.security;
 
 
+import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;

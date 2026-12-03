@@ -1,8 +1,8 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
 import io.github.luc1ferxx.foodbank.security.OffCarrierPasswordEncoder;
-import io.github.luc1ferxx.foodbank.security.PasswordHashingBusyException;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;

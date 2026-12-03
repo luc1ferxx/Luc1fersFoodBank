@@ -3,10 +3,10 @@ package io.github.luc1ferxx.foodbank.error;
 
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
+import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.ids.IdGeneratorUnavailableException;
 import io.github.luc1ferxx.foodbank.model.ApiErrorResponse;
-import io.github.luc1ferxx.foodbank.security.PasswordHashingBusyException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
