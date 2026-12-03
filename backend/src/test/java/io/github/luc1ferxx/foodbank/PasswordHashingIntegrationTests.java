@@ -2,7 +2,6 @@ package io.github.luc1ferxx.foodbank;
 
 
 import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
-import io.github.luc1ferxx.foodbank.security.OffCarrierPasswordEncoder;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -37,6 +36,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
 
 
@@ -52,8 +52,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * password-hash thread is taken: the login is answered like one that found the database busy (LoginPoolTimeoutTests),
  * 503 with Retry-After and no session, and counts no failed attempt, whatever the email and the password, a locked
  * or a disabled account's too; the signup gets the same 503 and writes nothing. A signup also hashes before its
- * transaction begins. Nothing here needs Docker: Kafka and the background jobs are off, and sessions live in the
- * MockMvc session instead of Redis.
+ * transaction begins, and a login's check runs on one of the bean's password-hash threads. Nothing here needs
+ * Docker: Kafka and the background jobs are off, and sessions live in the MockMvc session instead of Redis.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +
@@ -104,9 +104,30 @@ class PasswordHashingIntegrationTests {
     private CustomerService customerService;
 
 
+    /**
+     * A real login through the real bean, which must check the password on its password-hash threads and never on
+     * the request's own. The bean builds the encoder it wraps itself, out of the test's reach, so the test watches the
+     * password instead: the login's, in a CharSequence that notes every thread that reads it. A check reads the
+     * password on the thread that hashes it.
+     */
     @Test
-    void theEncoderBean_shouldHashOnItsOwnThreads() {
-        Assertions.assertInstanceOf(OffCarrierPasswordEncoder.class, passwordEncoder);
+    void aLogin_shouldCheckThePasswordOnAPasswordHashThread() throws Exception {
+        String member = signUp("hash-thread-");
+        List<Thread> readOn = new CopyOnWriteArrayList<>();
+        CharSequence watched = Mockito.mock(CharSequence.class, read -> {
+            readOn.add(Thread.currentThread());
+            return read.getMethod().invoke(PASSWORD, read.getArguments());
+        });
+        // The login passes a String and the stub answers only for one, so the watched password gets the real check.
+        Mockito.doAnswer(check -> passwordEncoder.matches(watched, check.getArgument(1)))
+                .when(passwordEncoder).matches(Mockito.any(String.class), Mockito.any());
+
+        login(member, PASSWORD).andExpect(status().isOk());
+
+        Assertions.assertFalse(readOn.isEmpty(), "the login checked no password");
+        for (Thread thread : readOn) {
+            Assertions.assertTrue(thread.getName().startsWith("password-hash-"), thread::getName);
+        }
     }
 
 
