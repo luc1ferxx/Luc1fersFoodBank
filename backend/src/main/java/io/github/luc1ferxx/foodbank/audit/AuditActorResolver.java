@@ -39,7 +39,7 @@ public class AuditActorResolver {
         if (principal == null) {
             return AuditActor.system();
         }
-        Long customerId = customerService.getCustomerByEmail(principal.getName()).id();
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
         return new AuditActor(customerId, role(principal));
     }
 

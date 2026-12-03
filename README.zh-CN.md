@@ -19,11 +19,11 @@
 | 事件驱动的履约 | 商家接单箱、超时、骑手派单、订单完成各是一个模块，通过 Kafka 事件协作；订单状态只通过一个同步接口 `OrderLifecycleCommands` 修改 | 500 并发下，每个监听器 3 个消费线程时，已付款订单进入商家接单箱的 p95 是 2.2 秒，1 个线程时是 44 秒（[docs/operations.md](docs/operations.md#connections-listener-threads-and-the-pool)） |
 | 声明式状态机 | 订单、配送、售后、退款四种生命周期各有一份声明；写入时先锁行，再按读到的状态做比较并设置 | 每个状态机都有表格测试，覆盖每个状态下的每个触发器（[订单状态](docs/correctness.md#order-state)） |
 | 两级缓存 | 菜单走 Caffeine + Redis 两级缓存，提交后删除缓存并延迟双删，Redis 卡死时有熔断 | 50 并发下从 16.1k 提到 52.5k req/s，500 万次读取只有 4 次落到 PostgreSQL（[缓存](docs/correctness.md#catalog-caching)） |
-| 虚拟线程 | Java 21；只有 8080 端口的请求跑在虚拟线程上，定时任务和 Kafka 消费仍用平台线程；改掉了 3 处在锁里阻塞、会钉住载体线程的代码 | 和 Tomcat 的 200 个线程对比，各跑 1 次：吞吐不变，平台线程从 369 降到 189；500 个虚拟用户时 p95 从 480 降到 199 ms（全部来自登录变快），但购物车、下单和订单列表的 p99 上升 41%–66%；700 个虚拟用户时菜单 p99 从 260 降到 110 ms，购物车、下单和订单列表的 p99 却从约 360 涨到约 1000 ms，3 个请求等数据库连接超时返回 503（第二次运行没有出现）；JFR 没有记录到持锁挂起，只有 79 次 1–17 ms 的等锁，都在库代码里（[docs/operations.md](docs/operations.md#request-threads-virtual-threads)） |
+| 虚拟线程 | Java 21；只有 8080 端口的请求跑在虚拟线程上，定时任务和 Kafka 消费仍用平台线程，密码哈希（BCrypt）放在专用的平台线程上，不占载体线程；改掉了 3 处在锁里阻塞、会钉住载体线程的代码 | 和 Tomcat 的 200 个线程对比，各跑 1 次：吞吐不变，平台线程从 369 降到 189；500 个虚拟用户时 p95 从 480 降到 199 ms（全部来自登录变快），但购物车、下单和订单列表的 p99 上升 41%–66%；700 个虚拟用户时菜单 p99 从 260 降到 110 ms，购物车、下单和订单列表的 p99 却从约 360 涨到约 1000 ms，3 个请求等数据库连接超时返回 503（第二次运行没有出现）；JFR 没有记录到持锁挂起，只有 79 次 1–17 ms 的等锁，都在库代码里。2026-12-03 对比“密码哈希移出载体线程、会话记住顾客 id”前后的两个构建：2 核容器里 50 个每轮都登录的虚拟用户（改动前 2 次、改动后 1 次），登录以外的请求 p95 从 133–155 降到 5 ms、p99 从 228–319 降到 24 ms，登录 p95 从 213–241 降到 145 ms；500 个虚拟用户把笔记本的 15 个核跑满时（两组），购物车、下单和订单列表的 p99 下降 29%–44%，但菜单 p99 上升 29%–37%、登录中位数变慢，已付款订单进入商家接单箱的 p95 从 5.6–7.0 秒变成 42–45 秒（[docs/operations.md](docs/operations.md#request-threads-virtual-threads)） |
 | 售后退款 | 商家答复、还价、平台仲裁、截止时间、退款失败重试 | [docs/after-sales.md](docs/after-sales.md) |
 | 可运维 | OpenTelemetry 链路追踪、Prometheus 指标和告警、Grafana、死信重放、Kubernetes 清单、带门禁的 CI/CD | CI 每次都跑后端 1800 多个测试（PostgreSQL、Kafka、Redis 用 Testcontainers 真实启动）、覆盖率门槛、SpotBugs 和 CodeQL（[docs/testing.md](docs/testing.md)） |
 
-除虚拟线程一行外，表中的数据都在迁到 Java 21 之前测得（压测跑在 Java 17、Tomcat 的 200 个请求线程上），之后没有重测。
+除虚拟线程一行外，表中的数据都在迁到 Java 21 之前测得（压测跑在 Java 17、Tomcat 的 200 个请求线程上），之后没有重测。虚拟线程一行的前一半测于 2026-12-01，早于“密码哈希移出载体线程”和“会话记住顾客 id”这两项改动：当时登录的 BCrypt 校验会一直占着载体线程，购物车、下单和订单列表的每个请求都要先单独借一个数据库连接按邮箱查顾客。后一半测于 2026-12-03，对比的是这两项改动前后的两个构建。
 
 ---
 
@@ -66,7 +66,7 @@
 
 演示数据（`backend/src/main/resources/db/demo`）还为每家餐厅建了一个商家账号，另有三个骑手账号。
 
-**不想装 PostgreSQL 和 Kafka：** 装好前端依赖后，`(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` 用 H2 内存数据库启动后端，但仍然需要 Redis。
+**不想装 PostgreSQL 和 Kafka：** 装好前端依赖后，`(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` 用 H2 内存数据库启动后端，但仍然需要 Redis。会话存在 Redis 里，而 H2 数据库每次启动都是新的，所以重启后端后要重新登录。
 
 ---
 

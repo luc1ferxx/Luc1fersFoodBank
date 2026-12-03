@@ -64,8 +64,12 @@ flowchart LR
 ## Measured
 
 On one 15-core laptop that also ran k6 and the Docker services. Each row links to the run and its conditions. All rows
-but the virtual-thread one predate the move to Java 21 (the load tests ran on Java 17 with Tomcat's 200 request
-threads) and were not repeated since.
+but the two about request threads predate the move to Java 21 (the load tests ran on Java 17 with Tomcat's 200
+request threads) and were not repeated since. The first of the two was measured on 2026-12-01, before password
+hashing moved off the carrier threads and before the session remembered the customer id: in those runs a login's
+BCrypt check kept its carrier thread, and every cart, checkout and order-list request began with a customer lookup
+on a database connection of its own. The second, of 2026-12-03, compares the builds before and after those two
+changes.
 
 | What | Result | Details |
 | --- | --- | --- |
@@ -74,6 +78,7 @@ threads) and were not repeated since.
 | The same at 500 VUs | 1,120 req/s; the machine's CPU is the limit, with 20 or 30 database connections alike | same |
 | Consumer threads per listener, 500 VUs | a paid order reaches the merchant inbox in 2.2 s (p95) with 3 threads, in 44 s with 1 | same |
 | Requests on virtual threads vs Tomcat's 200 threads, Java 21, one run each | the same req/s and 189 platform threads instead of 369; 500 VUs: p95 480 → 199 ms through faster logins, but cart, checkout and order-list p99 up 41-66%; 700 VUs: menu p99 260 → 110 ms, but cart, checkout and order-list p99 about 360 → 1,000 ms and 3 requests got `503` waiting for a connection (none in a second run); JFR saw no pinned park, and 79 monitor waits of 1-17 ms, all in library code | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
+| Password hashing on its own threads and the customer id kept in the session, before vs after | one 2-CPU container, 50 VUs signing in every iteration (two runs before, one after): every request but the login p95 133-155 → 5 ms and p99 228-319 → 24 ms, logins p95 213-241 → 145 ms, 131 → 141 req/s; on kept sessions at 28 iterations/s nothing waited in either build (p99 7.4 ms) and the pool lent 17% fewer connections; 500 VUs on the laptop's 15 busy CPUs (two pairs): cart, checkout and order-list p99 down 29-44%, but menu p99 up 29-37%, the login median up, and a paid order reached the merchant inbox in 42-45 s (p95) instead of 5.6-7.0 s | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
 | Stock race: 400 buyers pay at the same instant for the last 100 units of one dish | exactly 100 paid, 300 got `409 OUT_OF_STOCK`, no other error and 0 left, in each of 3 runs; all 400 answered within 0.37 s | [Stock](docs/correctness.md#stock) |
 | Outbox claim query, 100k unpublished events behind 1M published ones | 115-225 ms → 0.1 ms with the partial index | [ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured) |
 | One pod at the base limits (1Gi, 2 CPUs), G1 | at 30 VUs, 79 req/s of the order flow with GC pauses of 5 ms on average and 9 ms at most; saturated at about 120 req/s (100 VUs: p95 1.2 s, 0.18% failed, 696 MiB at peak) | [Container image](docs/operations.md#3-container-image) |
@@ -110,7 +115,8 @@ The demo seed (`backend/src/main/resources/db/demo`) also creates a merchant log
 logins.
 
 **Without PostgreSQL and Kafka:** after step 2, `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs
-the backend on H2. Redis is still needed. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
+the backend on H2. Redis is still needed, and it keeps the sessions while the H2 database is new at every start, so
+sign in again after a restart. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
 [docs/after-sales.md](docs/after-sales.md#after-sales-demo).
 
 ### What each role sees
@@ -148,7 +154,7 @@ command.
 backend/        Spring Boot app: controllers, services, fulfilment modules, after-sales, messaging, Flyway migrations
 frontend/       React + TypeScript client
 deploy/         Kubernetes manifests and the observability stack (Prometheus, Grafana, Tempo)
-load-tests/     k6 load tests
+load-tests/     k6 load tests and the harness for measured runs (bench/)
 docs/           design notes, operations runbook and ADRs
 ```
 

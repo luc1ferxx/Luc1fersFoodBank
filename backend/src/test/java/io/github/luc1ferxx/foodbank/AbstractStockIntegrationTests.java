@@ -302,6 +302,43 @@ abstract class AbstractStockIntegrationTests {
 
 
     /**
+     * The same late refusal comes after the checkout marked its idempotency record succeeded, the statement right
+     * before the take. The mark rolls back with the rest, so the key neither answers with an order that was never
+     * made nor is taken: it pays for the cart the customer changed, which a record left behind would refuse as
+     * another request. Only that checkout leaves the record, marked with its order.
+     */
+    @Test
+    void checkout_refusedAtTheTake_shouldLeaveNoSucceededRecord_andItsKeyShouldPayForTheChangedCart() throws Exception {
+        Customer nora = customer("stock-late-changed-cart-");
+        long burger = menuItem(restaurant(), "Marked Burger", 2);
+        addToCart(nora.id(), burger, 2);
+        String key = "pay-" + nora.id();
+        beforeTheTake(() -> limit(burger, 1));
+
+        payAndCheckout(nora, key)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(StockService.OUT_OF_STOCK))
+                .andExpect(jsonPath("$.message").value(outOfStock("Marked Burger")));
+
+        Assertions.assertEquals(0, idempotencyRecords(nora.id(), key));
+        Assertions.assertEquals(0, orders(nora.id()));
+
+        cartService.updateOrderItemQuantity(
+                nora.id(), cartService.getCart(nora.id()).orderItems().get(0).orderItemId(), 1);
+        long orderId = orderId(payAndCheckout(nora, key)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID")));
+
+        Assertions.assertEquals(0, stock(burger));
+        Assertions.assertEquals(Map.of(burger, true), marks(orderId));
+        Assertions.assertEquals(List.of("SUCCEEDED for order " + orderId), jdbcTemplate.query(
+                "SELECT status, order_id FROM idempotency_requests WHERE customer_id = ? AND idempotency_key = ?",
+                (row, index) -> row.getString("status") + " for order " + row.getLong("order_id"),
+                nora.id(), key));
+    }
+
+
+    /**
      * A checkout that waits on its item's row longer than lock_timeout (3 s) gets 503 SERVICE_UNAVAILABLE with a
      * Retry-After, not a 500. PostgreSQL's lock timeout (55P03) is a CannotAcquireLockException (JdbcConfig); H2's
      * (50200, SQL state HYT00) is an SQLTimeoutException, which the default translation makes a QueryTimeoutException.

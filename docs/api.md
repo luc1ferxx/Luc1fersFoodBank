@@ -100,3 +100,10 @@ answer. Signup and staff names refuse the ASCII control characters (U+0000 to U+
 the `reason` of `POST /admin/outbox/events/{id}/abandon`, which is kept only in the audit entry's JSON `details`, where
 the NUL is written as the escape `\u0000`, and the `cardholder_name` of `POST /payments/checkout`, which is only checked
 for being blank and is never stored.
+
+`POST /login`, `POST /signup`, `POST /admin/merchants` and `POST /admin/riders` answer `503 SERVICE_UNAVAILABLE` with
+`Retry-After: 1` while password hashing is busy, that is while every password-hash thread is taken and their queue is
+full. The password was not judged and nothing was written, so the same request can be sent again: a signup or a
+provisioning created no login, and a login got no session and counted no failed attempt (see
+[Security and Abuse Controls](correctness.md#security-and-abuse-controls)). A busy database answers `503` as well
+([docs/operations.md](operations.md) section 1, "Logs").

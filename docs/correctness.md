@@ -7,8 +7,7 @@
 - Repeating the same logical request returns the stored order result.
 - Reusing the same key with a different request fingerprint returns a conflict.
 - The payment checkout's fingerprint hashes the customer, the cardholder name, the card's last four digits and the expiry, never the whole card number: the checkout keeps a hash of it in `idempotency_requests.request_hash` for `CLEANUP_IDEMPOTENCY_RETENTION` (3d), and an unkeyed hash of a whole card number with a known BIN and Luhn digit gives the number back to anyone who tries the rest. A retry with the same key and a card that differs only in the middle digits is the same request.
-- Fingerprints of the previous release took the whole card number. A retry, with the same key, of a payment checkout that release completed is also compared with that fingerprint, which the checkout computes from the retry's own body and never stores (`PaymentService`), so it still gets its order. The other way round cannot match: during the rollout, a retry that reaches a pod of the previous release for a checkout a new pod completed gets `409 CONFLICT` ("Idempotency key was already used with a different request") instead of its order, and after a rollback so does every retry of a checkout this release completed, until its record expires; the UI keeps the key while the form is unchanged, so it shows that 409 on every retry. The order exists all the same (`GET /orders` lists it), and it emptied the cart, so a retry with a new key gets `400` ("Your cart is empty") unless the cart was filled again: nothing is paid twice. A rollout with no old pod running (steps 2-4 of "Deploying the release with V7-V7_2", [docs/operations.md](operations.md) section 7) leaves only the rollback case.
-- Checkout locks the cart row, creates the order, snapshots order items, writes the outbox event, clears the cart, takes the stock of limited items ("Stock" below), and stores the idempotency result in one database transaction.
+- Checkout locks the cart row, creates the order, snapshots order items, writes the outbox event, clears the cart, stores the idempotency result and, last, takes the stock of limited items ("Stock" below), in one database transaction.
 - If the transaction fails before commit, all checkout writes roll back together.
 
 ```mermaid
@@ -25,8 +24,8 @@ sequenceDiagram
   API->>DB: create order and item snapshots
   API->>DB: write outbox event
   API->>DB: clear cart
-  API->>DB: take stock (conditional UPDATE, ascending id)
   API->>DB: store checkout result
+  API->>DB: take stock (conditional UPDATE, ascending id)
   API-->>UI: order response
   API->>Kafka: publish event after commit
 ```
@@ -48,14 +47,16 @@ would be stale by the time it is read.
 - **Check early.** Right after the cart's single-restaurant check, before the order is written, `requireInStock` reads
   the cart's limited items and what is left of each, without a lock. A line that wants more fails the checkout at once,
   so the checkouts of a sold-out item cost a few reads and lock no item.
-- **Take late.** The stock is taken after the order, its lines, its event and the emptied cart, just before the
-  idempotency result is stored and the checkout commits: `reserve` reads the limited items again (a limit may have
+- **Take late.** The stock is taken last, after the order, its lines, its event, the emptied cart and the stored
+  idempotency result, right before the checkout commits: `reserve` reads the limited items again (a limit may have
   been set since) and, in ascending id, runs
   `UPDATE menu_items SET stock_remaining = stock_remaining - :quantity WHERE id = :id AND stock_remaining >= :quantity`.
   A changed row marks the order's line. No changed row means the item is short: `409 OUT_OF_STOCK`, and the whole
   checkout rolls back, the stock already taken for other lines included (unless a re-read finds the limit removed
   meanwhile: the item is then unlimited and takes nothing). Taking last keeps a hot item's row locked only from the
-  take to the commit, not while the order is written.
+  take to the commit, not while the order is written, and nothing follows the take: the checkout runs no statement
+  after `reserve`, and its success counter and "Checkout completed" log line run once it has committed
+  (`AfterCommit`).
 - **Why it cannot oversell.** The `UPDATE` locks the row, so the takes of one item queue behind each other. Under READ
   COMMITTED, when a take had to wait for the lock, PostgreSQL checks its `WHERE` again against the row the previous
   take committed, so a take succeeds only while enough is left; no step reads the stock and writes it back later. The
@@ -78,16 +79,21 @@ would be stale by the time it is read.
   listeners, the outbox publisher and cleanup) first, and unrelated requests on that instance then get a 503 too,
   logins included, which then count no failed attempt ([docs/operations.md](operations.md) section 1).
 - **Measured.** `load-tests/stock-race.js` against the stack of `load-tests/catalog-bench.compose.yml` (Kafka off),
-  on the laptop of the README's "Measured" section: 400 buyers, each with one unit in the cart, paid at the same
-  instant for an item limited to 100. In each of three runs exactly 100 were paid, the other 300 got
-  `409 OUT_OF_STOCK`, no other request failed and the item ended at 0. All 400 checkouts were answered within
-  0.26-0.37 s of the start (p95 of one checkout 260-360 ms, as all 400 arrive at once and share the 30 pooled
-  connections), well inside the pool's `connection-timeout` and `lock_timeout`. A checkout without limited items
-  costs two more primary-key reads (the early check and the take each read which items are limited): with
-  `load-tests/order-flow.js` at 300 VUs for 30 s on the same stack, two runs each before and after this change, the
-  throughput stayed at about 790 req/s, the checkout's median at about 7 ms, and its p95 went from 13 to 15-16 ms.
-  (k6's own summary rate, about 515 req/s, also divides by the setup that signs up the 300 users, about 18 s of
-  sequential password hashing; the 790 counts only the requests of the timed run.)
+  on the laptop of the README's "Measured" section, with the build that added V15, whose checkout began with a
+  customer lookup on a connection of its own and stored the idempotency result after the take: 400 buyers, each with
+  one unit in the cart, paid at the same instant for an item limited to 100. In each of three runs exactly 100 were
+  paid, the other 300 got `409 OUT_OF_STOCK`, no other request failed and the item ended at 0. All 400 checkouts were
+  answered within 0.26-0.37 s of the start (p95 of one checkout 260-360 ms, as all 400 arrive at once and share the
+  30 pooled connections), well inside the pool's `connection-timeout` and `lock_timeout`.
+  Run again on 2026-12-03 with the build that keeps the customer id in the session and stores the idempotency result
+  before the take, next to the build before it, three runs each: exactly 100 paid and 300 `409 OUT_OF_STOCK` in every
+  run of both, all 400 answered within 0.22-0.34 s instead of 0.28-0.41 s (p95 of one checkout 212-327 ms instead of
+  267-400 ms), and no sign-in got the hashing `503`.
+  A checkout without limited items costs two more primary-key reads (the early check and the take each read which
+  items are limited): with `load-tests/order-flow.js` at 300 VUs for 30 s on the same stack, two runs each before and
+  after V15, the throughput stayed at about 790 req/s, the checkout's median at about 7 ms, and its p95 went from 13
+  to 15-16 ms. (k6's own summary rate, about 515 req/s, also divides by the setup that signs up the 300 users, about
+  18 s of sequential password hashing; the 790 counts only the requests of the timed run.)
 - **Idempotent replays.** A replay with the same `Idempotency-Key` returns the stored order before any of this, so it
   never takes stock twice. A `409 OUT_OF_STOCK` rolls the idempotency record back with the rest, so the customer can
   lower the quantity and pay again with the same key.
@@ -129,7 +135,8 @@ would be stale by the time it is read.
 Known limits are in [docs/limitations.md](limitations.md), the V15 rollout in [docs/operations.md](operations.md)
 section 14. Tests: `StockServiceTests`, `StockH2IntegrationTests` and `StockPostgresIntegrationTests`
 ([docs/testing.md](testing.md)), and end to end `load-tests/stock-race.js`, which races more buyers than there is
-stock for one item (usage in its header).
+stock for one item (usage in its header). Its buyers all sign in at the same moment, before the race, and a buyer
+repeats a sign-in that was refused because password hashing was busy ("Security and Abuse Controls").
 
 ## Money and currency
 
@@ -408,12 +415,14 @@ Optional read/write splitting onto PostgreSQL streaming replicas, off unless `DA
 settings and failure modes: [docs/operations.md](operations.md), section 11):
 
 - **Opt-in per service method.** Only read-only transactions declared by the application (`@Transactional(readOnly =
-  true)` or `ReadOnlyTransactions`) read a replica: catalog loads behind the cache, order and notification lists, the
-  merchant inbox, the rider's deliveries and the admin lists. Writes, locks, idempotency checks, outbox claims,
-  consumers, Flyway, login and Spring Data's implicit CRUD transactions stay on the primary. The routing decision waits
-  for the first statement (`LazyConnectionDataSourceProxy`), when Spring has marked the transaction read-only.
+  true)` or `ReadOnlyTransactions`) read a replica: catalog loads behind the cache, the cart (`GET /cart`), order and
+  notification lists, the merchant inbox, the rider's deliveries and the admin lists. Writes, locks, idempotency
+  checks, outbox claims, consumers, Flyway, login and Spring Data's implicit CRUD transactions stay on the primary.
+  The routing decision waits for the first statement (`LazyConnectionDataSourceProxy`), when Spring has marked the
+  transaction read-only.
 - **Read-your-writes.** After a session commits a write, its reads use the primary for `sticky-window` (5s); the
-  timestamp lives in the Redis-backed HTTP session, so it holds on every instance. A request keeps the replica its
+  timestamp lives in the Redis-backed HTTP session, so it holds on every instance, and another session of the same
+  user (a second device) reads the replica, at most `max-lag` behind. A request keeps the replica its
   first read used (or the primary, once it had to read it), and a session picks its replica by its cookie, so reads do
   not go backwards within a request, nor across a session's requests while its replica stays routable.
 - **Lag guard.** A monitor compares each replica's replayed WAL position with the primary's twice a second, on a thread
@@ -427,10 +436,12 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
 ## Security and Abuse Controls
 
 - Authentication uses server-side sessions backed by Redis, under a namespace that carries the session format version (`onlineorder:session:v2`), so pods of two releases never read each other's sessions during a rolling update or rollback.
+- A session remembers its login's customer id (`CustomerService.getCustomerIdByEmail`), so a request for the login's own data reads `customers` by email only on the session's first such request and again once that read is 5 minutes old. Two requests read the customer every time: `GET /me`, which needs the whole row, and the opening of a push stream (`GET /events/stream`), which keeps the recipients it opened with for its whole life (`app.push.stream-timeout`, 30 minutes), longer than a remembered id is trusted. The id and the time of its database read are two `java.lang.Long` session attributes named after the lower-cased email, so a second login sent with the same session cookie, whose session inherits the first one's attributes (`migrateSession()`), never gets the first login's id. The id is trusted only while the stored time is less than 5 minutes from the pod's clock, in either direction. With a time that is further away, missing or not a `Long`, the customer is read again, and the stored time is removed first: when that read fails (a missing customer is `404` as before, a busy database `503`), the session holds no time for the email, so no later request trusts an id it may still hold. A request without a session, and code outside a request, reads the database every time, and no session is created for the id. Nothing in the application changes a login's email or deletes a customer; a database restored or recreated under live sessions can leave a session with its old answer for up to 5 minutes after its last read ([docs/operations.md](operations.md) section 6). The merchant and rider active checks read the database on every request all the same. Tests: `CustomerServiceTests`, through the form login and a Redis session store `SessionCustomerIdTests`, and for the stream `PushStreamEndpointTests`.
 - No CSRF token (`AppConfig`): the session cookie is `SameSite=Lax`, which a browser sends on no cross-site `POST`, `PUT`, `PATCH` or `DELETE`. It does send it on a top-level cross-site `GET`, so logout answers `POST` only: with CSRF off, Spring Security's default logout also takes `GET`, `PUT` and `DELETE /logout`, so a link from any site would sign the user out. A signed-in `GET`, `PUT` or `DELETE /logout` is an unknown path (`404`). `SameSite` does not cover a page on another host of the same site, such as `staging.onlineorder.example.com` next to `onlineorder.example.com` (`deploy/k8s`): its requests carry the cookie, so a plain form there could send any `POST` that needs no body and no custom header as the signed-in user, such as a merchant accepting an order or approving a refund, a rider marking a delivery delivered, or an admin replaying a dead letter. Nor does it cover login CSRF, a cross-site form that signs the victim in to the attacker's account, since a login needs no cookie. Fetch Metadata covers both (`FetchMetadataFilter`): a request whose method is not `GET`, `HEAD`, `OPTIONS` or `TRACE` and whose `Sec-Fetch-Site` header is `same-site` or `cross-site` is `403 FORBIDDEN` "Access denied", `POST /login` and `POST /logout` included. `same-origin`, `none` or no header passes, so the SPA (also behind the Vite proxy), curl, k6 and the actuator are unaffected. The filter runs before the logout, the login and the rate limiter, so a refused request ends no session, signs no one in and takes no token. Browsers send `Sec-Fetch-Site` only over HTTPS or to localhost, and older ones not at all: a request without it still relies on `SameSite` alone.
 - Customer accounts track status, failed login count, lockout time, last login, and audit timestamps.
-- Five failed logins in a row lock the account for 15 minutes, and a successful login resets the count. A locked or disabled account's login answers `401` "Invalid email or password" like a wrong password, and only after the update a wrong password makes (`CustomerRepository.recordFailedLoginAttempt`): it counts the attempt unless a lock is running, and leaves a running lock as it is, neither its count nor its end changing. So when the database is too busy for that update, a locked or disabled account gets the same `503` as every other login, not a `401` at once that would tell it apart ([docs/operations.md](operations.md) section 1).
+- Five failed logins in a row lock the account for 15 minutes, and a successful login resets the count. A locked or disabled account's login answers `401` "Invalid email or password" like a wrong password, and only after the update a wrong password makes (`CustomerRepository.recordFailedLoginAttempt`): it counts the attempt unless a lock is running, and leaves a running lock as it is, neither its count nor its end changing. So when the database is too busy for that update, a locked or disabled account gets the same `503` as every other login, not a `401` at once that would tell it apart ([docs/operations.md](operations.md) section 1). The same holds while password hashing is busy (below): Spring Security 7 checks the password of an account it is about to refuse as well and swallows only an `AuthenticationException` from that check, so a locked or disabled account gets the `503` of every other login, with a right or a wrong password, and its row stays as it was.
 - Login lookup is case-insensitive; on PostgreSQL, indexes on `LOWER(email)` serve it (V16). A username that still holds U+0000 once the form login has trimmed it is an unknown account (`401` "Invalid email or password") with no lookup and no failed-attempt update: no account can hold it, and PostgreSQL would refuse it in text (SQL state 22021) and fail the login with a `500`. A NUL at either end is trimmed off, so that attempt counts for the account it names.
+- Passwords are hashed and checked on platform threads of their own, not on the request's virtual thread, whose carrier a BCrypt check would keep until it ended (`OffCarrierPasswordEncoder`; [docs/operations.md](operations.md) section 16, "Request threads: virtual threads"). The threads (`password-hash-N`) are as many as the JVM sees CPUs, and 32 more passwords per thread wait for one, so 33 per CPU are taken at a time. One more is refused at once (`PasswordHashingBusyException`): `POST /login` (`AppConfig`), `POST /signup`, `POST /admin/merchants` and `POST /admin/riders` (`ApiExceptionHandler`) answer `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and log a WARN line that starts "Password hashing busy, answered 503". The password was not judged and nothing was written: a signup creates no account, and a login gets no session and counts no failed attempt, for a known and an unknown email alike (Spring Security checks a dummy password for an unknown one) and for the first login after a start. A signup hashes before its transaction begins and a login's check runs in none, so neither holds a database connection while it waits for a thread; only a new staff login is hashed inside the admin's provisioning transaction. Tests: `OffCarrierPasswordEncoderTests`, `PasswordHashingIntegrationTests`.
 - Every write endpoint of the API controllers has a token bucket (`POST /logout` and the dev-only H2 console have none) in `RateLimitingFilter` (Redis): login and signup per remote IP, the rest per login (per IP when the request is anonymous, before its `401`). Each bucket refills fully in a minute; a refused request answers `429 RATE_LIMITED` before its handler runs, with `Retry-After` in seconds, and counts in `onlineorder_security_rate_limit_rejected_total{route}`. `Retry-After` is the time one request's tokens take to come back, ceil(cost x refill period / refill tokens) in whole seconds and at least 1, so with every request costing one token it is the refill interval of the table below (1 for `cart`, 3 for `cart-checkout`, 6 for `login`, 12 for `signup`). It is an upper bound: the refusal takes no token, and the bucket may already hold part of one. The UI tells the user to try again in that many seconds. A replay with the same `Idempotency-Key` takes a token like any request. The ids of these routes are decimal digits only (`{id:\d+}` in the mapping), so another spelling of the same number (`+42`, `0x2A`) is `404` instead of reaching the handler past the limit. `RateLimitedRouteMappingTests` checks both for every controller mapping.
 
   | Bucket | Requests | Capacity, refill |

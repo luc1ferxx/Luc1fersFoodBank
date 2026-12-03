@@ -11,6 +11,7 @@ import io.github.luc1ferxx.foodbank.entity.OrderPaymentEntity;
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
+import io.github.luc1ferxx.foodbank.fulfilment.AfterCommit;
 import io.github.luc1ferxx.foodbank.model.CartDto;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
@@ -154,6 +155,13 @@ public class CartService {
     }
 
 
+    /**
+     * The customer's cart with its lines (GET /cart). One read-only transaction, so the three reads (the cart, its
+     * lines, their menu items) share one pooled connection instead of borrowing one each; a replica read when replicas
+     * are configured, except within the session's read-your-writes window ({@code sticky-window} after a write it
+     * committed, such as a cart change or checkout).
+     */
+    @Transactional(readOnly = true)
     public CartDto getCart(Long customerId) {
         CartEntity cart = getRequiredCart(customerId);
         return buildCartDto(cart);
@@ -221,27 +229,14 @@ public class CartService {
 
     @Transactional
     public OrderDto checkoutWithIdempotency(Long customerId, String status, String idempotencyKey, String requestHash) {
-        return checkoutWithIdempotency(customerId, status, idempotencyKey, requestHash, null);
-    }
-
-
-    /**
-     * {@code previousRequestHash}, unless null, is the fingerprint the previous release computed for the same request:
-     * a checkout it completed returns its order to a replay that matches it. It is only compared, never stored.
-     */
-    @Transactional
-    public OrderDto checkoutWithIdempotency(
-            Long customerId,
-            String status,
-            String idempotencyKey,
-            String requestHash,
-            String previousRequestHash
-    ) {
         return recordCheckoutAttempt(customerId, status, () -> {
             String normalizedStatus = normalizeStatus(status);
             String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
             CartEntity cart = getRequiredLockedCart(customerId);
-            String effectiveRequestHash = buildCheckoutRequestHash(cart, requestHash, normalizedStatus);
+            // Read once, for the request hash and for the order: the cart row stays locked until the commit and every
+            // writer of its lines locks it first, so a second read could only return the same rows.
+            List<OrderItemEntity> cartItems = orderItemRepository.getAllByCartId(cart.id());
+            String effectiveRequestHash = buildCheckoutRequestHash(cart, cartItems, requestHash, normalizedStatus);
             LocalDateTime now = LocalDateTime.now();
             String scope = buildScope(normalizedStatus);
 
@@ -269,10 +264,6 @@ public class CartService {
                     if (request.requestHash().equals(persistedOrderRequestHash)) {
                         return getRequiredOrderDto(request.orderId());
                     }
-                    if (previousRequestHash != null && request.requestHash().equals(buildCheckoutRequestHashForOrder(
-                            cart.id(), previousRequestHash, normalizedStatus, request.orderId()))) {
-                        return getRequiredOrderDto(request.orderId());
-                    }
                 }
                 throw new ConflictException("Idempotency key was already used with a different request");
             }
@@ -283,9 +274,7 @@ public class CartService {
                 return getRequiredOrderDto(request.orderId());
             }
 
-            OrderDto order = checkoutInternal(customerId, cart, normalizedStatus, normalizedKey);
-            idempotencyRequestRepository.markSucceeded(request.id(), IDEMPOTENCY_STATUS_SUCCEEDED, order.id(), LocalDateTime.now());
-            return order;
+            return checkoutInternal(customerId, cart, cartItems, normalizedStatus, normalizedKey, request.id());
         });
     }
 
@@ -303,9 +292,22 @@ public class CartService {
      * <p>The order takes the stock of its limited items ({@link StockService}) whether it is created PAID or
      * PLACED, since an admin can mark a PLACED order paid. A short item fails the checkout with 409 OUT_OF_STOCK,
      * either early, before anything is written, or when the stock is taken, which rolls everything back.
+     *
+     * <p>The stock is taken last, after the idempotency record is marked succeeded with the new order: a limited
+     * item's row stays locked from its take to the commit, and every statement in between would make the item's other
+     * buyers wait longer. A short item rolls the mark back with the rest.
+     *
+     * @param cartItems            the cart's lines, read while the cart row was locked
+     * @param idempotencyRequestId the checkout's idempotency record, locked by the caller
      */
-    private OrderDto checkoutInternal(Long customerId, CartEntity cart, String status, String idempotencyKey) {
-        List<OrderItemEntity> cartItems = orderItemRepository.getAllByCartId(cart.id());
+    private OrderDto checkoutInternal(
+            Long customerId,
+            CartEntity cart,
+            List<OrderItemEntity> cartItems,
+            String status,
+            String idempotencyKey,
+            Long idempotencyRequestId
+    ) {
         if (cartItems.isEmpty()) {
             throw new BadRequestException("Your cart is empty");
         }
@@ -366,6 +368,8 @@ public class CartService {
         orderItemRepository.deleteByCartId(cart.id());
         Money emptyTotal = Money.zero(total.currency());
         cartRepository.updateTotal(cart.id(), emptyTotal.amount(), emptyTotal.currencyCode());
+        idempotencyRequestRepository.markSucceeded(
+                idempotencyRequestId, IDEMPOTENCY_STATUS_SUCCEEDED, savedOrder.id(), LocalDateTime.now());
         // Last: every checkout of a limited item waits for its row, which then stays locked only until the commit.
         stockService.reserve(savedOrder.id(), cartItems, menuItemsById);
 
@@ -415,14 +419,17 @@ public class CartService {
     private OrderDto recordCheckoutAttempt(Long customerId, String requestedStatus, Supplier<OrderDto> action) {
         try {
             OrderDto order = action.get();
-            metricsService.recordCheckoutSuccess(order.status());
-            LOGGER.info(
-                    "Checkout completed: customer_id={}, order_id={}, status={}, total_price={}",
-                    customerId,
-                    order.id(),
-                    order.status(),
-                    order.totalPrice()
-            );
+            // After the commit: it releases the stock rows the checkout took, and until it the checkout can still fail.
+            AfterCommit.run(() -> {
+                metricsService.recordCheckoutSuccess(order.status());
+                LOGGER.info(
+                        "Checkout completed: customer_id={}, order_id={}, status={}, total_price={}",
+                        customerId,
+                        order.id(),
+                        order.status(),
+                        order.totalPrice()
+                );
+            });
             return order;
         } catch (RuntimeException ex) {
             metricsService.recordCheckoutFailure(ex.getClass().getSimpleName());
@@ -562,11 +569,11 @@ public class CartService {
     }
 
 
-    private String buildCheckoutRequestHash(CartEntity cart, String requestHash, String status) {
-        List<CheckoutItemSnapshot> cartItems = orderItemRepository.getAllByCartId(cart.id()).stream()
+    private String buildCheckoutRequestHash(CartEntity cart, List<OrderItemEntity> cartItems, String requestHash, String status) {
+        List<CheckoutItemSnapshot> itemSnapshots = cartItems.stream()
                 .map(cartItem -> new CheckoutItemSnapshot(cartItem.menuItemId(), cartItem.quantity(), cartItem.price()))
                 .toList();
-        return buildCheckoutRequestHash(cart.id(), requestHash, status, cartItems);
+        return buildCheckoutRequestHash(cart.id(), requestHash, status, itemSnapshots);
     }
 
 

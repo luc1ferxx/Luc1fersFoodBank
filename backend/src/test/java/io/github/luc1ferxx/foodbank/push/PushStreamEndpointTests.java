@@ -153,6 +153,27 @@ class PushStreamEndpointTests {
     }
 
 
+    /**
+     * A stream keeps the recipients it opened with for its whole life (30 minutes), longer than the 5 minutes a session
+     * trusts the customer id it remembers (CustomerService.getCustomerIdByEmail), so the stream asks the database.
+     */
+    @Test
+    void aStream_shouldTakeItsCustomerFromTheDatabaseNotFromTheIdItsSessionRemembers() throws Exception {
+        String email = "push-customer-" + System.nanoTime() + "@example.com";
+        Login customer = signUp(email);
+        Login other = signUp();
+        // What a session over a restored or recreated database can hold: another customer's id, read just now.
+        customer.session().setAttribute(CustomerService.CUSTOMER_ID_ATTRIBUTE_PREFIX + email, other.id());
+        customer.session().setAttribute(
+                CustomerService.CUSTOMER_ID_READ_AT_ATTRIBUTE_PREFIX + email, System.currentTimeMillis());
+        MockHttpServletResponse response = openStream(customer.session()).getResponse();
+
+        pushSignals.publish(PushRecipient.customer(other.id()), PushTopic.MERCHANT_ORDERS);
+        pushSignals.publish(PushRecipient.customer(customer.id()), PushTopic.NOTIFICATIONS);
+        awaitContent(response, OPEN + "event: signal\ndata: {\"topic\":\"notifications\"}\n\n");
+    }
+
+
     @Test
     void aMerchantsStream_shouldGetItsRestaurantsSignalsUntilTheMerchantIsDeactivated() throws Exception {
         Login admin = login("demo@example.com", "demo123");

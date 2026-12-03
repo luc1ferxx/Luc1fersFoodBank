@@ -63,6 +63,18 @@ The test suite covers:
   taking its ids as `\d+` (`RateLimitedRouteMappingTests`), each bucket's `Retry-After` (`RateLimitingFilterTests`),
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)
+- password hashing off the request threads: hashes and checks on the encoder's own platform threads while the callers
+  wait without keeping their carriers, the refusal at once when every thread hashes and the queue is full, an
+  interrupted waiter and the close (`OffCarrierPasswordEncoderTests`); a real login checked on a `password-hash-N`
+  thread and in no transaction, a signup hashing before its transaction begins, and busy hashing answered `503` with
+  `Retry-After`: a login with a known or an unknown email, a locked or a disabled account's and the first one after a
+  start, each without a session or a counted failed attempt, and a signup, which creates no account
+  (`PasswordHashingIntegrationTests`, on H2)
+- the customer id a session remembers: one read by email for the requests of a session, the database's answer again
+  once the id is 5 minutes old, never the first login's id after a second login sent with the same session cookie,
+  and no session created for a request without one (`SessionCustomerIdTests`, through the form login and a Redis
+  container; the branches in `CustomerServiceTests`), while a push stream takes its customer from the database
+  (`PushStreamEndpointTests`)
 - CSRF without a token: a write the browser marks `same-site` or `cross-site` (`Sec-Fetch-Site`) answered `403`
   before its handler, the login or the logout runs, and the same write `same-origin` or without the header reaching
   the handler (`ApiContractIntegrationTests`)
@@ -146,7 +158,8 @@ The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-bo
 | Type-check, lint and test frontend | `cd frontend && npm run typecheck && npm run lint && npm test` |
 | Build frontend | `cd frontend && npm run build` |
 | Build executable jar | `cd backend && ./gradlew bootJar --no-daemon` |
-| Run load test | `k6 run load-tests/order-flow.js`, against a backend started with `SECURITY_RATE_LIMIT_ENABLED=false` (the `signup` and `login` buckets per IP and `payment-checkout` per user refuse it otherwise) |
+| Run load test | `k6 run load-tests/order-flow.js`, against a backend started with `SECURITY_RATE_LIMIT_ENABLED=false` (the `signup` and `login` buckets per IP and `payment-checkout` per user refuse it otherwise); `LOGIN=once` keeps a session per virtual user instead of a login in every iteration, and `RATE=<iterations per second>` starts iterations at a fixed rate instead of the closed loop (the script's header explains both) |
+| Take a measured load-test run | `MODE=host JAR=backend/build/libs/OnlineOrder-0.0.1-SNAPSHOT.jar VUS=500 load-tests/bench/run.sh <label>` (the JVM on the host), or `MODE=pod IMAGE=<tag> VUS=200 RATE=30 LOGIN=once load-tests/bench/run.sh <label>` (one container with a pod's 2 CPUs and 1Gi), then `python3 load-tests/bench/summarize.py load-tests/bench/runs/<label>`; the script starts and removes its own PostgreSQL, Redis and Kafka (usage in its header) |
 | Race buyers for one limited item | `BASE_URL=http://localhost:18080 STOCK=100 BUYERS=400 k6 run load-tests/stock-race.js`, against the stack of `load-tests/catalog-bench.compose.yml` (usage and options in the script's header) |
 | Backend CI gates | `cd backend && ./gradlew test jacocoTestReport jacocoTestCoverageVerification spotbugsMain -x buildFrontend -x syncFrontendBuild --no-daemon` |
 | One CI test shard (of 4); the shard is an input of `test`, so another shard or a full run after it runs again | `cd backend && ./gradlew test -PtestShard=2/4 -x buildFrontend -x syncFrontendBuild --no-daemon` |

@@ -77,6 +77,6 @@ public class MerchantAfterSalesController {
      * The logged-in merchant's customer id, resolved like every other controller resolves its principal.
      */
     private Long merchantId(Principal principal) {
-        return customerService.getCustomerByEmail(principal.getName()).id();
+        return customerService.getCustomerIdByEmail(principal.getName());
     }
 }

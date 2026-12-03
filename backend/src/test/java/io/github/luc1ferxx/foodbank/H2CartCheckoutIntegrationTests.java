@@ -19,9 +19,6 @@ import org.springframework.test.context.DynamicPropertySource;
 
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 
@@ -183,38 +180,8 @@ class H2CartCheckoutIntegrationTests {
     }
 
 
-    /**
-     * The previous release fingerprinted the whole card number. A replay with the same key and card of a checkout it
-     * completed is compared with that fingerprint too, computed from the replay and never stored, so it gets its order;
-     * a card that differs in any digit is still another request.
-     */
-    @Test
-    void paymentCheckout_shouldReplayACheckoutThePreviousReleaseCompleted() throws Exception {
-        Long customerId = customerId("demo@example.com");
-        cartService.clearCart(customerId);
-        String key = "h2-previous-release-" + System.nanoTime();
-
-        cartService.addMenuItemToCart(customerId, 1L);
-        // The fingerprint the previous release's PaymentService passed for this card.
-        OrderDto paid = cartService.checkoutWithIdempotency(
-                customerId, "PAID", key, sha256Hex(customerId + "|Demo User|4242424242424242|12/30"));
-        String stored = storedRequestHash(customerId, key);
-
-        Assertions.assertEquals(paid.id(), paymentService.payAndCheckout(customerId, key, card("4242424242424242")).id());
-        Assertions.assertEquals(stored, storedRequestHash(customerId, key));
-        Assertions.assertThrows(ConflictException.class,
-                () -> paymentService.payAndCheckout(customerId, key, card("4242000000004242")));
-    }
-
-
     private static PaymentCheckoutBody card(String cardNumber) {
         return new PaymentCheckoutBody("Demo User", cardNumber, "12/30", "123");
-    }
-
-
-    private static String sha256Hex(String value) throws Exception {
-        byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-        return HexFormat.of().formatHex(hash);
     }
 
 

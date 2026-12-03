@@ -1,7 +1,6 @@
 package io.github.luc1ferxx.foodbank.controller;
 
 
-import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.model.OrderStatusHistoryDto;
 import io.github.luc1ferxx.foodbank.model.UpdateOrderStatusBody;
@@ -41,8 +40,8 @@ public class OrderController {
             Principal principal,
             @RequestParam(defaultValue = "50") int limit
     ) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        return orderService.getOrdersByCustomerId(customer.id(), limit);
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        return orderService.getOrdersByCustomerId(customerId, limit);
     }
 
 
@@ -51,10 +50,10 @@ public class OrderController {
      */
     @GetMapping("/orders/{orderId}/history")
     public List<OrderStatusHistoryDto> getOrderHistory(Authentication authentication, @PathVariable Long orderId) {
-        CustomerEntity reader = customerService.getCustomerByEmail(authentication.getName());
+        Long readerId = customerService.getCustomerIdByEmail(authentication.getName());
         boolean admin = authentication.getAuthorities().stream()
                 .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
-        return orderService.getStatusHistory(orderId, reader.id(), admin);
+        return orderService.getStatusHistory(orderId, readerId, admin);
     }
 
 
@@ -65,8 +64,8 @@ public class OrderController {
             @Valid @RequestBody UpdateOrderStatusBody body,
             @RequestHeader("Idempotency-Key") String idempotencyKey
     ) {
-        CustomerEntity actor = customerService.getCustomerByEmail(principal.getName());
-        return orderService.idempotentTransitionOrderStatus(actor.id(), orderId, body.status(), idempotencyKey);
+        Long actorId = customerService.getCustomerIdByEmail(principal.getName());
+        return orderService.idempotentTransitionOrderStatus(actorId, orderId, body.status(), idempotencyKey);
     }
 
     @PostMapping("/orders/{orderId:\\d+}/cancel")
@@ -75,7 +74,7 @@ public class OrderController {
             @PathVariable Long orderId,
             @RequestHeader("Idempotency-Key") String idempotencyKey
     ) {
-        CustomerEntity actor = customerService.getCustomerByEmail(principal.getName());
-        return orderService.idempotentCancelOrder(actor.id(), orderId, idempotencyKey);
+        Long actorId = customerService.getCustomerIdByEmail(principal.getName());
+        return orderService.idempotentCancelOrder(actorId, orderId, idempotencyKey);
     }
 }

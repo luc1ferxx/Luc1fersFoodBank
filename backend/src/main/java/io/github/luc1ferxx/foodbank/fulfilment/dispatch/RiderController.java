@@ -119,6 +119,6 @@ public class RiderController {
      * The logged-in rider's customer id, resolved like every other controller resolves its principal.
      */
     private Long customerId(Principal principal) {
-        return customerService.getCustomerByEmail(principal.getName()).id();
+        return customerService.getCustomerIdByEmail(principal.getName());
     }
 }

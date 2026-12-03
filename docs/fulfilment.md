@@ -192,7 +192,10 @@ Admins create merchant and rider logins through the API (`ROLE_ADMIN`; the POSTs
 like other admin writes). The login gets a BCrypt password through the shared `PasswordEncoder` and the same email,
 password and name validation as `POST /signup` (a password over 72 bytes in UTF-8 is `400 BAD_REQUEST`, a first or
 last name over 100 characters or with an ASCII control character, U+0000 to U+001F or U+007F, `400 VALIDATION_FAILED`);
-an email any login already uses (in any letter case) is `409 EMAIL_ALREADY_REGISTERED`.
+an email any login already uses (in any letter case) is `409 EMAIL_ALREADY_REGISTERED`. The password is hashed on the
+password-hash threads, inside the provisioning transaction (a signup hashes before its own); while they are busy the
+POSTs answer `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and create nothing
+([Security and Abuse Controls](correctness.md#security-and-abuse-controls)).
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |

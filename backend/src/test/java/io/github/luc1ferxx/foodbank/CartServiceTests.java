@@ -41,6 +41,15 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 
 import java.math.BigDecimal;
@@ -334,7 +343,8 @@ public class CartServiceTests {
 
     /**
      * Both checkouts, with and without payment, check the stock before anything is written and take it as the last
-     * step, after the order event and the emptied cart, so the menu items' rows stay locked only until the commit.
+     * step, after the order event, the emptied cart and the idempotency record's mark, so the menu items' rows stay
+     * locked only until the commit: nothing that reaches the database follows the take.
      */
     @ParameterizedTest
     @ValueSource(strings = {"PLACED", "PAID"})
@@ -361,16 +371,54 @@ public class CartServiceTests {
         Assertions.assertEquals(status,
                 cartService.checkoutWithIdempotency(customerId, status, "checkout-key").status());
 
-        InOrder steps = Mockito.inOrder(stockService, orderRepository, orderEventOutboxService, orderItemRepository,
-                cartRepository);
+        InOrder steps = Mockito.inOrder(stockService, cartRepository, idempotencyRequestRepository,
+                idempotencyRequestInitializer, menuItemRepository, orderItemRepository, orderRepository,
+                orderHistoryItemRepository, orderEventOutboxService, orderStatusHistoryService, orderPaymentRepository);
         steps.verify(stockService).requireInStock(List.of(cartItem), Map.of(menuItemId, menuItem));
         steps.verify(orderRepository).save(Mockito.any(OrderEntity.class));
         steps.verify(orderEventOutboxService).enqueueOrderEvent(Mockito.any(), Mockito.anyList(),
                 Mockito.eq("checkout-key"), Mockito.any());
         steps.verify(orderItemRepository).deleteByCartId(cartId);
         steps.verify(cartRepository).updateTotal(cartId, amount("0.00"), "USD");
+        steps.verify(idempotencyRequestRepository).markSucceeded(
+                Mockito.eq(10L), Mockito.eq("SUCCEEDED"), Mockito.eq(4L), Mockito.any(LocalDateTime.class));
         steps.verify(stockService).reserve(4L, List.of(cartItem), Map.of(menuItemId, menuItem));
+        steps.verifyNoMoreInteractions();
         Mockito.verifyNoMoreInteractions(stockService);
+    }
+
+
+    /**
+     * The success is counted and logged once the checkout's transaction has committed: not while it still holds the
+     * stock rows it took, and never for a checkout that does not commit.
+     */
+    @Test
+    void checkout_shouldCountItsSuccessAfterTheCommit() {
+        long customerId = 1L;
+        long cartId = 2L;
+        long menuItemId = 3L;
+        CartEntity cartEntity = new CartEntity(cartId, customerId, amount("10.00"), "USD");
+        OrderItemEntity cartItem = new OrderItemEntity(5L, menuItemId, cartId, amount("10.00"), 1, "USD");
+        MenuItemEntity menuItem = new MenuItemEntity(menuItemId, 9L, "Burger", "", amount("10.00"), "", "USD");
+
+        Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
+        Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of(cartItem));
+        Mockito.when(menuItemRepository.findAllById(List.of(menuItemId))).thenReturn(List.of(menuItem));
+        Mockito.when(orderRepository.save(Mockito.any(OrderEntity.class)))
+                .thenReturn(new OrderEntity(4L, customerId, usd("10.00"), "PAID", LocalDateTime.of(2026, 4, 4, 12, 0)));
+        Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            cartService.checkoutWithIdempotency(customerId, "PAID", "checkout-key");
+
+            Mockito.verifyNoInteractions(metricsService);
+            TransactionSynchronizationUtils.invokeAfterCommit(TransactionSynchronizationManager.getSynchronizations());
+            Mockito.verify(metricsService).recordCheckoutSuccess("PAID");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
 
@@ -429,6 +477,41 @@ public class CartServiceTests {
         Assertions.assertEquals("USD", cartDto.currency());
         Assertions.assertEquals(orderItems.size(), cartDto.orderItems().size());
         Assertions.assertEquals("USD", cartDto.orderItems().get(1).currency());
+    }
+
+
+    /**
+     * GET /cart behind the interceptor Spring puts in front of the service: one read-only transaction begins before the
+     * cart is read and commits after the menu items are, so the three reads share its connection. Without it the
+     * repositories would borrow a pooled connection each.
+     */
+    @Test
+    void getCart_shouldReadTheCartItsLinesAndTheirMenuItemsInOneReadOnlyTransaction() {
+        long customerId = 1L;
+        long cartId = 3L;
+        PlatformTransactionManager transactionManager = Mockito.mock(PlatformTransactionManager.class);
+        ProxyFactory proxyFactory = new ProxyFactory(cartService);
+        proxyFactory.addAdvice(new TransactionInterceptor(
+                (TransactionManager) transactionManager, new AnnotationTransactionAttributeSource()));
+        CartService transactionalCartService = (CartService) proxyFactory.getProxy();
+
+        Mockito.when(transactionManager.getTransaction(Mockito.any())).thenReturn(new SimpleTransactionStatus());
+        Mockito.when(cartRepository.getByCustomerId(customerId))
+                .thenReturn(new CartEntity(cartId, customerId, amount("1.0"), "USD"));
+        Mockito.when(orderItemRepository.getAllByCartId(cartId))
+                .thenReturn(List.of(new OrderItemEntity(1L, 1L, cartId, amount("1.0"), 1, "USD")));
+        Mockito.when(menuItemRepository.findAllById(List.of(1L)))
+                .thenReturn(List.of(new MenuItemEntity(1L, 1L, "Name1", "", amount("1.0"), "", "USD")));
+
+        Assertions.assertEquals(1, transactionalCartService.getCart(customerId).orderItems().size());
+
+        InOrder inOrder = Mockito.inOrder(transactionManager, cartRepository, orderItemRepository, menuItemRepository);
+        inOrder.verify(transactionManager).getTransaction(Mockito.argThat(TransactionDefinition::isReadOnly));
+        inOrder.verify(cartRepository).getByCustomerId(customerId);
+        inOrder.verify(orderItemRepository).getAllByCartId(cartId);
+        inOrder.verify(menuItemRepository).findAllById(List.of(1L));
+        inOrder.verify(transactionManager).commit(Mockito.any());
+        Mockito.verifyNoMoreInteractions(transactionManager);
     }
 
 
@@ -540,6 +623,53 @@ public class CartServiceTests {
 
         Mockito.verify(metricsService).recordCheckoutFailure("BadRequestException");
         Mockito.verify(metricsService, Mockito.never()).recordCheckoutSuccess(Mockito.anyString());
+    }
+
+
+    /**
+     * One read of the cart's lines serves the request hash and the order: the cart row is locked by then and every
+     * writer of its lines locks it first. The hash stays the one earlier releases stored for this cart, since their
+     * records must keep matching: the lines by menu item id, whatever order they were read in.
+     */
+    @Test
+    void checkout_shouldReadTheCartLinesOnce_andStoreTheRequestHashOfThoseLines() {
+        long customerId = 1L;
+        long cartId = 2L;
+        CartEntity cartEntity = new CartEntity(cartId, customerId, amount("19.00"), "USD");
+        OrderItemEntity fries = new OrderItemEntity(5L, 7L, cartId, amount("4.50"), 2, "USD");
+        OrderItemEntity burger = new OrderItemEntity(6L, 3L, cartId, amount("10.00"), 1, "USD");
+
+        Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
+        Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of(fries, burger));
+        Mockito.when(menuItemRepository.findAllById(List.of(7L, 3L))).thenReturn(List.of(
+                new MenuItemEntity(7L, 9L, "Fries", "", amount("4.50"), "", "USD"),
+                new MenuItemEntity(3L, 9L, "Burger", "", amount("10.00"), "", "USD")
+        ));
+        Mockito.when(orderRepository.save(Mockito.any(OrderEntity.class)))
+                .thenAnswer(invocation -> {
+                    OrderEntity order = invocation.getArgument(0);
+                    return new OrderEntity(4L, order.customerId(), order.total(), order.status(),
+                            order.createdAt(), order.restaurantId(), order.cancelReason());
+                });
+        Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        stubFirstIdempotentAttempt(customerId, "key-1");
+
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", "key-1", "hash-1");
+
+        Mockito.verify(idempotencyRequestInitializer).insertIfAbsent(
+                Mockito.eq(customerId),
+                Mockito.eq("checkout:paid"),
+                Mockito.eq("key-1"),
+                Mockito.eq(hashCheckoutRequest(cartEntity, "hash-1", "PAID", burger, fries)),
+                Mockito.eq("PROCESSING"),
+                Mockito.any(LocalDateTime.class),
+                Mockito.any(LocalDateTime.class)
+        );
+        // The order is made of the lines the hash was built from, in the order they were read.
+        Assertions.assertEquals(List.of(7L, 3L), order.items().stream().map(item -> item.menuItemId()).toList());
+        Assertions.assertEquals(new BigDecimal("19.00"), order.totalPrice());
+        Mockito.verify(orderItemRepository, Mockito.times(1)).getAllByCartId(cartId);
     }
 
 

@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.service.CustomerService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -150,9 +151,21 @@ class RedisSessionFormatTests {
     @Test
     void storedSession_shouldKeepTheFormatOfItsNamespaceVersion() {
         String sessionId = loginAndGetSessionId();
+        // The session's first request for the login's own data adds the customer id it remembers for the next 5
+        // minutes, and the time it read it.
+        Assertions.assertEquals(HttpStatus.OK, get("/cart", sessionId).getStatus());
+        Map<byte[], byte[]> hash = sessionHash(NAMESPACE, sessionId);
+        for (String prefix : List.of(
+                CustomerService.CUSTOMER_ID_ATTRIBUTE_PREFIX, CustomerService.CUSTOMER_ID_READ_AT_ATTRIBUTE_PREFIX)) {
+            String attribute = "sessionAttr:" + prefix + "demo@example.com";
+            Assertions.assertTrue(
+                    hash.keySet().stream().anyMatch(key -> attribute.equals(new String(key, StandardCharsets.UTF_8))),
+                    "the session should hold " + attribute
+            );
+        }
 
         Set<String> classes = new TreeSet<>();
-        sessionHash(NAMESPACE, sessionId).values().forEach(value -> classes.addAll(serializedClasses(value)));
+        hash.values().forEach(value -> classes.addAll(serializedClasses(value)));
 
         Assertions.assertEquals(
                 new TreeSet<>(SESSION_FORMAT),

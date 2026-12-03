@@ -111,6 +111,18 @@ trying to authenticate the user."); keep that logger as it is, since it reports 
 whose transaction fails that way retries the record as a transient failure for up to
 `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
+A login, a signup or an admin's new staff login that finds every password-hash thread busy and their queue full
+(section 16, "Request threads: virtual threads") answers the same `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and
+logs one WARN line of its own: from `ApiExceptionHandler` for `POST /signup`, `POST /admin/merchants` and
+`POST /admin/riders` ("Password hashing busy, answered 503: POST /signup:
+io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException: ...", with the matched route template), and from
+`AppConfig` for the login ("... POST /login: ..."). The password was not judged and nothing was written. A signup
+creates no account. A login gets no session, counts no failed attempt and makes no update at all, with a right or a
+wrong password, for a known and an unknown email, and for a locked or disabled account too: Spring Security checks
+such an account's password as well before it refuses the login, and the refused check ends the login first. On an
+application that starts into a burst of logins the first login gets it too, whatever its email: Spring Security
+hashes a dummy password at its first login, before it looks the account up.
+
 A catalog read whose cache miss fails to load from the database (no pooled connection, a timeout) also logs that
 failure once at WARN, however many requests waited on the load: Caffeine's "Exception thrown during asynchronous load"
 (logger `com.github.benmanes.caffeine.cache.LocalAsyncCache`) with the stack trace (docs/correctness.md "Catalog
@@ -144,7 +156,7 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, Kafka cl
 | `onlineorder_events_stale_skipped_total{consumer,event_type}` | Events a consumer skipped because it already applied a later event of the same order |
 | `onlineorder_outbox_relay_seconds` | Time from relay start until the publisher has the Kafka acknowledgement or the failure |
 | `onlineorder_dead_letter_stored_total`, `onlineorder_dead_letter_events{replay_status}`, `onlineorder_dead_letter_replay_total` | Dead letters |
-| `onlineorder_checkout_requests_total{result}` | Checkout results |
+| `onlineorder_checkout_requests_total{result}` | Checkout results: a `success` is counted once the checkout has committed, a `failure` when it throws, before its rollback |
 | `onlineorder_partitions_future{table}`, `onlineorder_partitions_count{table}`, `onlineorder_partitions_oldest_age_seconds{table}`, `onlineorder_partitions_default_rows{table}` | Monthly partitions (section 9): partitions past the current month, all range partitions, how far back the oldest starts, rows in the default partition (up to 10,001). Read from the catalog at most every 30 s; NaN on H2 |
 | `onlineorder_partitions_created_total{table}`, `onlineorder_partitions_dropped_total{table}`, `onlineorder_partitions_maintenance_failures_total{table}` | Partition maintenance job |
 | `onlineorder_ids_worker_id`, `onlineorder_ids_clock_backward_total{outcome}`, `onlineorder_ids_lease_lost_total` | Snowflake order numbers (section 9): the worker id in use (-1 without a lease), clock steps back waited out or refused, leases taken over |
@@ -353,6 +365,10 @@ What it shows:
   second, and Redis commands begin to exceed their 500 ms timeout, which fails 0.2-0.6% of the requests. Scale out
   on CPU before that (the HPA does), not on memory.
 
+Profile `pod` of `load-tests/bench/compose.yml` (`MODE=pod` of `load-tests/bench/run.sh`; section 16, "Request
+threads: virtual threads") runs an image of the application in a container of that shape, without native memory
+tracking.
+
 **Runbook: out of memory, high CPU, a deadlock.**
 
 - Out of memory: the JVM writes its heap, gzip-compressed, to `/dumps/java_pid1.hprof.gz` (it is PID 1 in the
@@ -387,7 +403,9 @@ What it shows:
   running a virtual thread. Such a dump lists platform threads only. Requests run on virtual threads (section 16,
   "Request threads: virtual threads"), so a busy request shows as a busy carrier, `ForkJoinPool-1-worker-N` with
   "Carrying virtual thread #<id>", without the request's frames; the JSON dump of `jcmd` below has every thread's
-  stack, the virtual ones included (look the id up as `tid`).
+  stack, the virtual ones included (look the id up as `tid`). Password hashing is the exception: a login's check and
+  a signup's hash show as a busy platform thread `password-hash-N`, with their frames, while the request's virtual
+  thread waits parked.
 
   ```sh
   kubectl -n <ns> exec <pod> -- kill -3 1
@@ -419,7 +437,9 @@ JSON's timestamps as UTC (docs/correctness.md "Timestamps and time zone"). Opera
 Rows written by a server in another zone keep that zone's wall-clock time; nothing converts them. The images already
 ran in UTC, so their deployments see no change. A backend whose JVM was not in UTC (`bootRun` on a laptop in another
 zone) left older rows that now read as shifted by its offset, deadlines and request windows included. Reset a local
-or demo database as AGENTS.md describes (recreate `onlineorder`, or delete the `onlineorder-pg16-local` volume).
+or demo database as AGENTS.md describes (recreate `onlineorder`, or delete the `onlineorder-pg16-local` volume), and
+sign in again afterwards: a session from before the reset keeps the customer id it remembers for up to 5 minutes
+after its last database read (section 6, "Sessions across a rollout or rollback").
 
 ```sh
 docker build -t onlineorder:local .
@@ -571,6 +591,17 @@ the rollout a user whose requests alternate between old and new pods is signed o
 the other namespace's keys expire after `SESSION_TIMEOUT` (30m). `RedisSessionFormatTests` fails when an upgrade
 changes the classes in a stored session; bump the namespace version then (details in
 `docs/spring-boot-4-migration.md`, "Sessions across releases").
+
+A session also remembers its login's customer id (`CustomerService.getCustomerIdByEmail`; docs/correctness.md
+"Security and Abuse Controls"): two `java.lang.Long` attributes per login,
+`io.github.luc1ferxx.foodbank.service.CustomerService.CUSTOMER_ID:<email>` (the id) and
+`...CustomerService.CUSTOMER_ID_READ_AT:<email>` (the epoch milliseconds of its database read). They add no class to
+a stored session (`RedisSessionFormatTests`), so the namespace stays `v2`, and pods of the previous release ignore
+them. A session answers from that id without asking the database for up to 5 minutes after its last database read,
+plus however far the clock of the pod that read runs ahead of the answering pod's. So after restoring the database
+from a backup or recreating it, or after changing a login's email or deleting a customer by hand, keep the
+application stopped for 5 minutes or delete the session keys (`onlineorder:session:v2:*` in Redis) before it serves
+requests again; otherwise a session can be served as the customer that now holds its old id.
 
 State on 2026-10-16: the image scan found 45 fixable HIGH/CRITICAL findings with Spring Boot 3.5.6, pgjdbc 42.7.7
 and the `17.0.20_8` base image; Spring Boot 3.5.16 and patch overrides brought that down to two accepted
@@ -1208,20 +1239,23 @@ read-only; the lazy proxy defers the physical connection to the first statement,
 
 - **Replica**: a read-only transaction declared by application code, `@Transactional(readOnly = true)` on a service
   method or `ReadOnlyTransactions.read(...)`. These are deliberately chosen read paths: catalog loads behind the cache
-  (cache misses only; a hit opens no transaction), `GET /orders`, `GET /orders/{id}/history`, `GET /notifications`,
-  the merchant inbox (`GET /merchant/orders`), the rider's deliveries (`GET /rider/deliveries`), the admin lists
-  (`/admin/audit-log`, `/admin/merchants`, `/admin/riders`, `/admin/deliveries`) and the after-sales reads
-  (`GET /after-sales/cases`, `/after-sales/cases/{caseId}`, `/merchant/after-sales`, `/admin/after-sales`,
-  `/admin/after-sales/{caseId}`, `/admin/refunds`; section 12). The merchant's and rider's active check runs before the
-  read-only part, outside it, so a deactivation takes effect on the next request whatever the lag.
+  (cache misses only; a hit opens no transaction), `GET /cart` (the cart, its lines and their menu items in one
+  transaction), `GET /orders`, `GET /orders/{id}/history`, `GET /notifications`, the merchant inbox
+  (`GET /merchant/orders`), the rider's deliveries (`GET /rider/deliveries`), the admin lists (`/admin/audit-log`,
+  `/admin/merchants`, `/admin/riders`, `/admin/deliveries`) and the after-sales reads (`GET /after-sales/cases`,
+  `/after-sales/cases/{caseId}`, `/merchant/after-sales`, `/admin/after-sales`, `/admin/after-sales/{caseId}`,
+  `/admin/refunds`; section 12). The merchant's and rider's active check runs before the read-only part, outside it,
+  so a deactivation takes effect on the next request whatever the lag.
 - **Primary**: everything else. Write transactions and everything in them: row locks (`FOR UPDATE`), idempotency
   checks, outbox claims and publishing, consumers, the deadline poller, DLT replay. Statements outside a transaction:
-  login (`JdbcUserDetailsManager`), the customer lookup every controller does, the health check, the outbox metrics.
-  Spring Data's implicit read-only transactions around CRUD finders called outside a transaction (`findById`,
-  `existsById`, `findAll*`, `count`): the router recognises them by transaction name, so a stray finder in write-path
-  code never reads a lagging replica. Flyway migrates the primary over its own unpooled connections. Spring Session
-  lives in Redis and never touches the database. The failed-outbox list (`GET /admin/outbox/events/failed`) and the
-  dead-letter replay stay on the primary too: they are the tools to repair exactly that state.
+  login (`JdbcUserDetailsManager`), the customer lookup by email (a session's request does it when the session holds
+  no customer id yet or the id it remembers is 5 minutes old, `CustomerService.getCustomerIdByEmail`; `GET /me` and
+  the opening of a push stream do it every time), the health check, the outbox metrics. Spring Data's implicit
+  read-only transactions around CRUD finders called outside a transaction (`findById`, `existsById`, `findAll*`,
+  `count`): the router recognises them by transaction name, so a stray finder in write-path code never reads a
+  lagging replica. Flyway migrates the primary over its own unpooled connections. Spring Session lives in Redis and
+  never touches the database. The failed-outbox list (`GET /admin/outbox/events/failed`) and the dead-letter replay
+  stay on the primary too: they are the tools to repair exactly that state.
 
 Why locks, idempotency and claims never go to a replica: a standby cannot take row locks or write at all, and a
 decision taken on data up to `max-lag` old (is this idempotency key used? is this order still `PAID`? is this outbox
@@ -1234,13 +1268,13 @@ read-only transaction, on the primary as on a standby) instead of silently readi
 After a request commits a write transaction (`ReadYourWritesTracker`, a `TransactionExecutionListener`), the time is
 stored in the HTTP session and on the request. For `sticky-window` after that, the session's read-only transactions
 use the primary. The session lives in Redis, so the window holds on every pod. Writes outside an HTTP request
-(consumers, pollers) have no session; reads by other users are eventually consistent, at most `max-lag` behind (see
-the lag guard). Keep `sticky-window` above `max-lag`, with a margin for clock differences between pods (the window is
-measured on the wall clock of two pods); the application logs a warning at start-up when it is not. If the session
-cannot be read (Redis down or hung), the request's reads use the primary after that one failed lookup, and a write
-whose window cannot be stored still succeeds. During such an outage requests with a session cookie fail in Spring MVC
-anyway (it looks the session up for flash attributes on every request), with or without replicas; requests without
-one never touch Redis for routing.
+(consumers, pollers) have no session; reads by other sessions (other users, or the same user signed in elsewhere) are
+eventually consistent, at most `max-lag` behind (see the lag guard). Keep `sticky-window` above `max-lag`, with a
+margin for clock differences between pods (the window is measured on the wall clock of two pods); the application
+logs a warning at start-up when it is not. If the session cannot be read (Redis down or hung), the request's reads
+use the primary after that one failed lookup, and a write whose window cannot be stored still succeeds. During such
+an outage requests with a session cookie fail in Spring MVC anyway (it looks the session up for flash attributes on
+every request), with or without replicas; requests without one never touch Redis for routing.
 
 Reads do not go backwards within a request: its first replica-eligible read picks a replica and the request keeps
 it; if that replica drops out, or a read of the request had to use the primary, the rest of the request reads the
@@ -1877,7 +1911,11 @@ before the after-sales release (section 12) added its two listeners. A consumer 
 primary pool (`onlineorder-db`) while it handles a record. The same pool serves the shared scheduler
 (`TASK_SCHEDULING_POOL_SIZE`, 4 threads: outbox publisher, cleanup, partition maintenance), the fulfilment deadline
 poller and the after-sales poller (one transaction at a time each; the refund gateway call holds no connection) and
-every HTTP request.
+every HTTP request. A request for its login's own data (the cart, a checkout, the order and notification lists, the
+consoles) borrows no connection to find its customer while the session remembers the customer id: the database is
+asked for it on the session's first such request and again once that read is 5 minutes old (docs/correctness.md
+"Security and Abuse Controls"). The three reads of `GET /cart` (the cart, its lines and their menu items) share one
+connection.
 
 | | `DATABASE_POOL_MAX_SIZE` per pod | Consumer threads per pod | Pods |
 | --- | --- | --- | --- |
@@ -1905,7 +1943,8 @@ cancelled and refunded every paid order and the order, merchant and after-sales 
 listeners and the DLT listener stayed idle. Each run: 90 s at a fixed number of VUs, fresh users, the actuator
 scraped every second; "inbox p95" is the time from the payment to the merchant inbox row (`merchant_orders`), which
 shows whether the consumers keep up. The 100-VU runs (about 285 req/s) left the pool idle in all three
-configurations and are not listed.
+configurations and are not listed. In that build every cart, checkout and order-list request began with a customer
+lookup on a connection of its own; the customer id in the session (above) came later.
 
 | VUs | Pool / concurrency | req/s | p95 / p99 ms | Errors | Pending avg / max | Acquire p99 | Timeouts | Inbox p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1970,10 +2009,11 @@ Tomcat handles the requests of the application port (8080) on virtual threads, `
 (`VirtualThreadsConfig`: a `TomcatProtocolHandlerCustomizer` that gives Tomcat a `VirtualThreadExecutor`, as Spring
 Boot's own customizer would). Everything else keeps its platform threads: the `@Scheduled` jobs on the shared
 `scheduling-` pool, the Kafka listener containers, the application's own executors (pollers, push and replica-lag
-threads, refund gateway) and the management server on its own port (`MANAGEMENT_SERVER_PORT`, 8081 on Kubernetes:
-probes and scrapes), whose child context does not apply the customizer. `spring.threads.virtual.enabled` stays unset
-because it would also replace the 4-thread scheduler with a `SimpleAsyncTaskScheduler`, which runs every fixed-delay
-job on its one scheduler thread, so the hourly cleanup would hold up the outbox publisher again.
+threads, refund gateway, the password-hash threads below) and the management server on its own port
+(`MANAGEMENT_SERVER_PORT`, 8081 on Kubernetes: probes and scrapes), whose child context does not apply the
+customizer. `spring.threads.virtual.enabled` stays unset because it would also replace the 4-thread scheduler with a
+`SimpleAsyncTaskScheduler`, which runs every fixed-delay job on its one scheduler thread, so the hourly cleanup would
+hold up the outbox publisher again.
 
 `WEB_VIRTUAL_THREADS_ENABLED=false` (`app.web.virtual-threads.enabled`, read at startup) is the kill switch: requests
 go back to Tomcat's own pool, and `SERVER_TOMCAT_THREADS_MAX` (200) and `SERVER_TOMCAT_THREADS_MIN_SPARE` (10), which
@@ -1984,17 +2024,31 @@ open push streams included); the rate limits are per-client buckets on logins, s
 Every DB-bound request in progress waits on the pool at once, and one that gets no connection within
 `DATABASE_POOL_CONNECTION_TIMEOUT_MS` (2000) answers `503`: `hikaricp_connections_pending` can grow past what 200
 threads allowed, and `OnlineOrderHikariPendingSustained` and `OnlineOrderHikariConnectionTimeouts` fire as before.
+Password hashing alone has a cap of its own (below): a login, a signup or a staff provisioning beyond it answers `503`
+at once.
 
 The virtual threads run on carrier threads, as many as the JVM sees CPUs: the CPU limit rounded up (the CPU request
-does not count), so 2 in the Kubernetes pods. JDK 21 does not time-slice virtual threads, so a CPU-heavy request, such
-as the BCrypt check of a login or a signup, keeps its carrier until it ends. A virtual thread that blocks while it
-holds a monitor stays on its carrier too (pinned). Three request paths did that and no longer do:
+does not count), so 2 in the Kubernetes pods. JDK 21 does not time-slice virtual threads, so request code that
+computes for long keeps its carrier until it ends. A virtual thread that blocks while it holds a monitor stays on its
+carrier too (pinned). Three request paths did that and no longer do:
 
 - `SnowflakeIdGenerator` (a checkout's order number; it sleeps out a backward clock step of up to
   `APP_IDS_MAX_CLOCK_BACKWARD`, 50ms) and `PartitionMetricsBinder` (the partition gauges' queries, when a scrape
   reaches 8080) take a `ReentrantLock` instead of `synchronized`.
 - `TwoLevelCache.get` loads a catalog miss (the Redis read, then the database) outside Caffeine's map lock, into a
   future the other callers of the key wait on (docs/correctness.md "Catalog Caching").
+
+Password hashing is kept off the carriers. A BCrypt hash or check is CPU work that would keep its carrier for its
+whole length, so the `PasswordEncoder` bean (`OffCarrierPasswordEncoder`) runs every hash and check on platform
+threads of its own, `password-hash-N`, while the request's virtual thread waits parked in `Future.get`, which frees
+its carrier: a login's check, a signup's hash and the hash of a new staff login. The threads are as many as the JVM
+sees CPUs, started on demand and ended after 60 s idle. 32 more passwords per thread wait in their queue, so a pod
+takes 33 per CPU at a time, 66 with 2 CPUs. One more is refused at once: the login, the signup or the staff
+provisioning answers `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and logs "Password hashing busy, answered 503:
+..." (section 1), and no account is written and no failed attempt counted. A login and a signup hold no pooled
+connection while they wait for a thread (the signup hashes before its transaction begins, and the login's check runs
+in none); an admin's staff provisioning hashes inside its transaction and holds one. `load-tests/stock-race.js`,
+whose buyers all sign in at the same moment, repeats a sign-in that got this `503`.
 
 What still pins: Tomcat 11.0.27 waits with `Object.wait` inside `synchronized` when a request body has not fully
 arrived as the application reads it, or when the socket's send buffer is full because the client reads slowly, and
@@ -2009,9 +2063,13 @@ timeout; a hung Redis ends it at the first. `changeSessionId()` would keep Redis
 `RedisSessionRepository` then renames the key at commit with a plain `RENAME`, which fails the second of two logins
 sent with the same cookie.
 
-Measured on 2026-12-01, one run per row: the order flow (`load-tests/order-flow.js`) against (a) master on Java 17,
-(b) this branch on Java 21 with `WEB_VIRTUAL_THREADS_ENABLED=false` and (c) the same build with virtual threads. Each
-run had a fresh PostgreSQL (on tmpfs), Redis and Kafka in a compose project of its own, the demo seed, a 1 GB heap,
+Measured on 2026-12-01, before password hashing moved to the password-hash threads and before the session remembered
+the customer id: in these runs a login's BCrypt check ran on its request thread, in (c) on a carrier that it kept
+until it ended, and every cart, checkout and order-list request began with a customer lookup on a connection of its
+own. One run per row: the order flow (`load-tests/order-flow.js`, its default closed loop with a login in every
+iteration: `LOGIN=always`, no `RATE`) against (a) master on Java 17, (b) the Java 21 branch with
+`WEB_VIRTUAL_THREADS_ENABLED=false` and (c) the same build with virtual threads. Each run had a fresh PostgreSQL (on
+tmpfs), Redis and Kafka in a compose project of its own, the demo seed, a 1 GB heap,
 `SECURITY_RATE_LIMIT_ENABLED=false`, `FULFILMENT_ACCEPT_TIMEOUT=30s`, `CLEANUP_INITIAL_DELAY_MS=900000`, Micrometer's
 long-task timer for requests (`management.metrics.observations.include-active-long-task-timer=true`, off by default)
 and a 60 s warm-up at 100 VUs, then a 20 s ramp and 90 s at the VUs below. The numbers cover the last 80 s, except
@@ -2055,9 +2113,79 @@ for one of the 30 connections: requests, plus the Kafka consumers, pollers and s
   measurement); commons-logging (3); `SecureRandom` under `UUID.randomUUID` (3); Spring's annotation cache (1); and
   the `ConcurrentHashMap` bin where `TwoLevelCache.get` installs its future (1).
 
-One run per row on a laptop: differences of a few percent are noise. A pod's 2 carriers were not measured; there a
-login's BCrypt check holds one of the two until it finishes. Virtual threads stay on;
-`WEB_VIRTUAL_THREADS_ENABLED=false` switches back where the DB-bound requests' tail matters more.
+One run per row on a laptop: differences of a few percent are noise. The JVM of these runs had 15 carriers, so they
+do not show a pod's 2. Virtual threads stay on; `WEB_VIRTUAL_THREADS_ENABLED=false` switches back where the DB-bound
+requests' tail matters more.
+
+`load-tests/bench/run.sh <label>` takes such a run (usage in its header): a compose project of its own
+(`load-tests/bench/compose.yml`: PostgreSQL on tmpfs, Redis and Kafka), the settings and the warm-up, ramp and
+plateau above, and the run's files in the git-ignored `load-tests/bench/runs/<label>/`. `MODE=host JAR=<jar>` runs the
+JVM on the host with a 1 GB heap, as for the rows above but without the long-task timer. `MODE=pod IMAGE=<image>`
+runs it as one container with a base pod's limits (2 CPUs, so 2 carriers, and 1Gi), a pool of 30 and the actuator on
+its own port, after a warm-up at 30 VUs. `LOGIN=once` lets a virtual user keep its session where the default,
+`always`, signs in at the start of every iteration (a new session, which reads its customer once), `RATE` starts
+iterations at a fixed rate in place of the closed loop, and `WEB_VIRTUAL_THREADS_ENABLED=false` gives the other side
+of the comparison. `python3 load-tests/bench/summarize.py <run directories>` prints one row per run over the same
+last 80 s; "In progress", "Platform threads (max)" and the average "Waiting" are not among its columns.
+
+Measured again on 2026-12-03 with that script, on the same laptop: the build before the password-hash threads and the
+remembered customer id (`dd644c7`) against the build with both (`d55136c`, which also reads the cart lines once per
+checkout and stores the idempotency result before it takes stock). The two builds of a pair ran one after the other,
+each on a new stack. The numbers cover the plateau's last 80 s, the inbox delay every paid order of the run. No
+request failed in any of these runs, and none waited the 2 s for a connection. "Connections borrowed" counts every
+borrow from the pool, those of the Kafka consumers and the pollers included.
+
+In one container with a pod's limits (`MODE=pod`: 2 CPUs, so 2 carriers and, after the change, 2 password-hash
+threads):
+
+| Load | Build | req/s | p50 / p95 / p99 (ms) | Login (ms) | Every other request (ms) | p99 menus / cart / checkout / orders (ms) | App CPUs | Connections borrowed per s | Inbox delay p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 50 VUs, a login in every iteration | before | 131 | 4 / 172 / 331 | 70 / 241 / 380 | 3 / 155 / 319 | 310 / 305 / 382 / 295 | 1.29 | 506 | 0.49 s |
+| the same, a second run | before | 132 | 4 / 151 / 238 | 68 / 213 / 294 | 3 / 133 / 228 | 204 / 229 / 231 / 233 | 1.31 | 505 | 0.50 s |
+| the same | after | 141 | 2 / 74 / 135 | 59 / 145 / 196 | 1.6 / 5.3 / 24 | 25 / 24 / 20 / 17 | 1.41 | 473 | 0.50 s |
+| 28 iterations/s on kept sessions (`VUS=150 RATE=28 LOGIN=once`) | before | 169 | 1.8 / 4.5 / 7.4 | none sent | 1.8 / 4.5 / 7.4 | 4.7 / 6.5 / 10.9 / 5.9 | 0.51 | 697 | 0.50 s |
+| the same | after | 168 | 1.7 / 4.6 / 7.4 | none sent | 1.7 / 4.6 / 7.4 | 4.8 / 6.0 / 11.3 / 5.6 | 0.47 | 577 | 0.50 s |
+
+On the host JVM with the laptop's 15 CPUs (`MODE=host VUS=500`, a login in every iteration), two pairs. The CPU was
+fully busy (the JVM used 10.5-11.1 cores, k6 and the containers the rest) and about 28 of the 30 connections were in
+use:
+
+| Pair | Build | req/s | p50 / p95 / p99 (ms) | Login (ms) | p99 menus (ms) | p99 cart / checkout / orders (ms) | Waiting (avg / max) | Connections borrowed per s | Inbox delay p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | before | 1,095 | 79 / 334 / 545 | 190 / 502 / 720 | 86 | 507 / 550 / 510 | 65 / 171 | 2,714 | 7.0 s |
+| 1 | after | 1,081 | 75 / 405 / 635 | 317 / 666 / 792 | 117 | 359 / 358 / 307 | 51 / 136 | 1,861 | 44.9 s |
+| 2 | before | 1,138 | 72 / 267 / 414 | 171 / 396 / 552 | 72 | 369 / 410 / 375 | 57 / 139 | 2,809 | 5.6 s |
+| 2 | after | 1,170 | 61 / 233 / 329 | 194 / 342 / 423 | 93 | 232 / 257 / 210 | 40 / 165 | 2,098 | 41.7 s |
+
+- With 2 carriers, the logins' BCrypt checks were what every other request waited for. About 19 logins a second at
+  some 50 ms of hashing each kept one of the two carriers busy on average, and both whenever two logins overlapped.
+  With the checks on the password-hash threads, every request but the login went from a p95 of 133-155 ms to 5 ms and
+  from a p99 of 228-319 ms to 24 ms. The logins got faster too (p95 213-241 to 145 ms), and the 50 users sent 7% more
+  requests. The container was not out of CPU in either build (1.3-1.4 of 2). One "after" run stands against two
+  "before" runs: a first "after" run was cut by the laptop going to sleep and is left out.
+- On kept sessions nothing waited in either build, so the latencies are the same. The remembered customer id shows as
+  work not done: 697 to 577 connections borrowed a second (17% fewer, about one for each signed-in request: an
+  iteration's two cart adds on average, its checkout and its order list), the application's CPU from 0.51 to 0.47 of a
+  core and PostgreSQL's from 0.25 to 0.23. That is room on the pool, not a faster answer at this load. (The same sleep
+  interrupted the warm-up of this pair's "before" run; its plateau ran after the laptop woke.)
+- At 500 VUs on the busy laptop the change moved the waiting and did not remove it; the throughput did not change.
+  Both pairs agree on four things. The DB-bound requests' p99 fell by 29-44%: each borrows one connection fewer, the
+  pool lent 25-31% fewer in all, and Hikari's acquire p99 fell by one histogram bucket (358 to 246 ms, 246 to 157 ms).
+  The cached menus' p99 rose by 29-37%. The login's median rose (190 to 317 ms, 171 to 194 ms). And a paid order
+  reached the merchant inbox in 42-45 s (p95) instead of 5.6-7.0 s. The pairs disagree on the login's tail, and with
+  it on the p95 and p99 of all requests (worse in pair 1, better in pair 2).
+- The inbox delay is the cost to know. At this load the BCrypt checks alone took about 8 of the JVM's 11 cores (some
+  160 a second at about 50 ms each, estimated from the CPU per request with and without logins). Before, hashing and
+  request code shared the 15 carriers, which capped what the request side took from the Kafka consumers, the pollers
+  and the outbox publisher on their platform threads. After, 15 password-hash threads and 15 carriers compete with
+  them. In both pairs the accept-timeout poller fired 11-14 deadlines a second on the plateau instead of 20-23, and
+  30-40 once k6 had stopped; no consumer group rebalanced. The CPU per thread was not recorded, so this cause is
+  inferred from the thread counts, not measured. The container runs, which had CPU to spare, show no such delay (0.5 s
+  in both builds). Fewer password-hash threads than CPUs would leave the background more room and make logins wait
+  longer; that was not measured.
+- The "before" rows of this day are slower than row (c) of 2026-12-01 at the same 500 VUs (cart p99 369-507 ms against
+  287 ms), so rows compare only within a pair. 700 VUs, and the container with the switch off, were not measured
+  again.
 
 How to see it:
 
@@ -2066,8 +2194,8 @@ How to see it:
   it in "Platform threads and virtual-thread pinning". JDK 21 reports neither an `Object.wait` nor a wait to enter a
   monitor there; JFR's `jdk.JavaMonitorWait` and `jdk.JavaMonitorEnter` record those.
 - A thread dump with the virtual threads: `jcmd 1 Thread.dump_to_file -format=json -overwrite /dumps/threads.json`
-  (section 3). `Thread.print`,
-  `jstack` and `kill -3` list platform threads only.
+  (section 3). `Thread.print`, `jstack` and `kill -3` list platform threads only, the `password-hash-N` threads among
+  them: a password being hashed shows there, and its request as a parked virtual thread in the JSON dump.
 
 With the switch on, `tomcat_threads_config_max_threads`, `tomcat_threads_busy_threads` and
 `tomcat_threads_current_threads` read -1 for 8080, where Tomcat has no pool of its own, and `jvm_threads_*` count
