@@ -1,7 +1,6 @@
 package io.github.luc1ferxx.foodbank.controller;
 
 
-import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.model.OrderNotificationDto;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.OrderNotificationService;
@@ -35,7 +34,7 @@ public class NotificationController {
             Principal principal,
             @RequestParam(defaultValue = "50") int limit
     ) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        return orderNotificationService.getNotificationsByCustomerId(customer.id(), limit);
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        return orderNotificationService.getNotificationsByCustomerId(customerId, limit);
     }
 }

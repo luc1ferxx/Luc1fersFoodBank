@@ -1,7 +1,6 @@
 package io.github.luc1ferxx.foodbank.controller;
 
 
-import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.model.PaymentCheckoutBody;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
@@ -35,7 +34,7 @@ public class PaymentController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody(required = false) PaymentCheckoutBody body
     ) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        return paymentService.payAndCheckout(customer.id(), idempotencyKey, body);
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        return paymentService.payAndCheckout(customerId, idempotencyKey, body);
     }
 }

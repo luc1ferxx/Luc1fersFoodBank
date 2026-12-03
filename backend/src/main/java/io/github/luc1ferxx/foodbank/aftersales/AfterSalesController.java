@@ -109,6 +109,6 @@ public class AfterSalesController {
 
 
     private Long customerId(Principal principal) {
-        return customerService.getCustomerByEmail(principal.getName()).id();
+        return customerService.getCustomerIdByEmail(principal.getName());
     }
 }

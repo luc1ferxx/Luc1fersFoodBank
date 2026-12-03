@@ -1,7 +1,6 @@
 package io.github.luc1ferxx.foodbank.push;
 
 
-import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.fulfilment.dispatch.RiderEntity;
 import io.github.luc1ferxx.foodbank.fulfilment.dispatch.RiderService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantAccountEntity;
@@ -69,8 +68,7 @@ public class PushStreamService {
      * @throws PushStreamRefusedException when the stream is not opened
      */
     public SseEmitter open(Authentication authentication) {
-        CustomerEntity customer = customerService.getCustomerByEmail(authentication.getName());
-        long customerId = customer.id();
+        long customerId = customerService.getCustomerIdByEmail(authentication.getName());
         Set<String> roles = roles(authentication);
         Set<PushRecipient> recipients = new LinkedHashSet<>();
         recipients.add(PushRecipient.customer(customerId));

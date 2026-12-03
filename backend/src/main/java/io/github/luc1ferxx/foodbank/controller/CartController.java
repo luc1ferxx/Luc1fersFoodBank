@@ -1,7 +1,6 @@
 package io.github.luc1ferxx.foodbank.controller;
 
 
-import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.model.AddToCartBody;
 import io.github.luc1ferxx.foodbank.model.CartDto;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
@@ -42,15 +41,15 @@ public class CartController {
 
     @GetMapping("/cart")
     public CartDto getCart(Principal principal) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        return cartService.getCart(customer.id());
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        return cartService.getCart(customerId);
     }
 
 
     @PostMapping("/cart")
     public void addToCart(Principal principal, @Valid @RequestBody AddToCartBody body) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        cartService.addMenuItemToCart(customer.id(), body.menuId());
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        cartService.addMenuItemToCart(customerId, body.menuId());
     }
 
 
@@ -60,8 +59,8 @@ public class CartController {
     @DeleteMapping("/cart")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void clearCart(Principal principal) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        cartService.clearCart(customer.id());
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        cartService.clearCart(customerId);
     }
 
 
@@ -71,8 +70,8 @@ public class CartController {
             @PathVariable("orderItemId") Long orderItemId,
             @Valid @RequestBody UpdateCartItemBody body
     ) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        cartService.updateOrderItemQuantity(customer.id(), orderItemId, body.quantity());
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        cartService.updateOrderItemQuantity(customerId, orderItemId, body.quantity());
     }
 
 
@@ -81,8 +80,8 @@ public class CartController {
             Principal principal,
             @PathVariable("orderItemId") Long orderItemId
     ) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        cartService.updateOrderItemQuantity(customer.id(), orderItemId, 0);
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        cartService.updateOrderItemQuantity(customerId, orderItemId, 0);
     }
 
 
@@ -95,7 +94,7 @@ public class CartController {
             Principal principal,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
     ) {
-        CustomerEntity customer = customerService.getCustomerByEmail(principal.getName());
-        return cartService.checkoutWithIdempotency(customer.id(), "PLACED", idempotencyKey);
+        Long customerId = customerService.getCustomerIdByEmail(principal.getName());
+        return cartService.checkoutWithIdempotency(customerId, "PLACED", idempotencyKey);
     }
 }
