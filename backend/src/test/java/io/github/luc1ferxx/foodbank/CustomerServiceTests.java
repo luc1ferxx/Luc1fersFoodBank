@@ -30,8 +30,11 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Collections;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 
 
 @ExtendWith(MockitoExtension.class)
@@ -56,6 +59,12 @@ class CustomerServiceTests {
     private PlatformTransactionManager transactionManager;
 
     private CustomerService customerService;
+
+    /**
+     * How long a session answers with the customer id it remembers. Stated here and not read from the service, whose
+     * Javadoc names the 5 minutes: a limit that moves away from them fails here.
+     */
+    private static final long FIVE_MINUTES = Duration.ofMinutes(5).toMillis();
 
 
     @BeforeEach
@@ -193,6 +202,7 @@ class CustomerServiceTests {
         MockHttpSession session = new MockHttpSession();
         bind(requestWith(session));
         Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+        long before = System.currentTimeMillis();
 
         Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("User@Example.com"));
         // The session's next request, possibly on another instance.
@@ -200,8 +210,91 @@ class CustomerServiceTests {
         Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
 
         Mockito.verify(customerRepository, Mockito.times(1)).findByEmail("user@example.com");
-        Assertions.assertEquals(List.of(attribute("user@example.com")), Collections.list(session.getAttributeNames()));
+        Assertions.assertEquals(
+                Set.of(attribute("user@example.com"), readAtAttribute("user@example.com")),
+                Set.copyOf(Collections.list(session.getAttributeNames()))
+        );
         Assertions.assertEquals(7L, session.getAttribute(attribute("user@example.com")));
+        assertReadAtBetween(before, System.currentTimeMillis(), session, "the first request's read");
+    }
+
+
+    /**
+     * Less than 5 minutes away in either direction: the clock of the pod that wrote the time may run ahead of this
+     * one's.
+     */
+    @Test
+    void getCustomerIdByEmail_shouldAnswerFromTheSessionWhileItsIdWasReadLessThanFiveMinutesAway() {
+        long now = System.currentTimeMillis();
+        long oneMinute = Duration.ofMinutes(1).toMillis();
+        for (long readAt : new long[] {now - FIVE_MINUTES + oneMinute, now + FIVE_MINUTES - oneMinute}) {
+            MockHttpSession session = new MockHttpSession();
+            session.setAttribute(attribute("user@example.com"), 7L);
+            session.setAttribute(readAtAttribute("user@example.com"), readAt);
+            bind(requestWith(session));
+
+            Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+
+            Assertions.assertEquals(readAt, session.getAttribute(readAtAttribute("user@example.com")));
+        }
+        Mockito.verifyNoInteractions(customerRepository);
+    }
+
+
+    /**
+     * The session's answer is taken only from a {@code Long} id with a {@code Long} time less than 5 minutes away.
+     * Every other session reads the customer and stores the id and the time of this read.
+     */
+    @Test
+    void getCustomerIdByEmail_shouldReadTheCustomerAgainWhenWhatTheSessionRemembersIsNotTrusted() {
+        long now = System.currentTimeMillis();
+        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+        Map<String, Object[]> untrusted = new LinkedHashMap<>();
+        untrusted.put("an id read 5 minutes ago", new Object[] {9L, now - FIVE_MINUTES});
+        untrusted.put("an id read an hour ago", new Object[] {9L, now - 12 * FIVE_MINUTES});
+        // No session of production has an id without its time; a test's may.
+        untrusted.put("an id without a time", new Object[] {9L, null});
+        untrusted.put("a time that is not a Long", new Object[] {9L, (double) now});
+        // Written by a pod whose clock runs an hour ahead of this one's.
+        untrusted.put("a time an hour ahead", new Object[] {9L, now + 12 * FIVE_MINUTES});
+        untrusted.put("a time whose distance overflows a long", new Object[] {9L, Long.MIN_VALUE});
+        untrusted.put("an id that is not a Long", new Object[] {9, now});
+        untrusted.put("a time without an id", new Object[] {null, now});
+
+        untrusted.forEach((remembered, attributes) -> {
+            MockHttpSession session = new MockHttpSession();
+            session.setAttribute(attribute("user@example.com"), attributes[0]);
+            session.setAttribute(readAtAttribute("user@example.com"), attributes[1]);
+            bind(requestWith(session));
+            long before = System.currentTimeMillis();
+
+            Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"), remembered);
+
+            Assertions.assertEquals(7L, session.getAttribute(attribute("user@example.com")), remembered);
+            assertReadAtBetween(before, System.currentTimeMillis(), session, remembered);
+        });
+        Mockito.verify(customerRepository, Mockito.times(untrusted.size())).findByEmail("user@example.com");
+    }
+
+
+    /**
+     * The customer is gone from the database (restored or recreated under the session): once the id is 5 minutes old
+     * the session's requests are answered as before the session remembered anything.
+     */
+    @Test
+    void getCustomerIdByEmail_whenTheRememberedIdIsFiveMinutesOldAndTheCustomerIsGone_shouldBeNotFound() {
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute(attribute("user@example.com"), 9L);
+        session.setAttribute(readAtAttribute("user@example.com"), System.currentTimeMillis() - FIVE_MINUTES);
+        bind(requestWith(session));
+
+        for (int request = 0; request < 2; request++) {
+            Assertions.assertThrows(ResourceNotFoundException.class, () ->
+                    customerService.getCustomerIdByEmail("user@example.com")
+            );
+        }
+
+        Mockito.verify(customerRepository, Mockito.times(2)).findByEmail("user@example.com");
     }
 
 
@@ -223,19 +316,6 @@ class CustomerServiceTests {
 
         Assertions.assertEquals(7L, session.getAttribute(attribute("first@example.com")));
         Assertions.assertEquals(8L, session.getAttribute(attribute("second@example.com")));
-    }
-
-
-    @Test
-    void getCustomerIdByEmail_shouldIgnoreAndReplaceAnAttributeThatIsNotALong() {
-        MockHttpSession session = new MockHttpSession();
-        session.setAttribute(attribute("user@example.com"), 9);
-        bind(requestWith(session));
-        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
-
-        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
-
-        Assertions.assertEquals(7L, session.getAttribute(attribute("user@example.com")));
     }
 
 
@@ -273,6 +353,9 @@ class CustomerServiceTests {
 
         Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
         Mockito.verify(invalidatedLater).setAttribute(attribute("user@example.com"), 7L);
+        // The id is written first: a time written without it would vouch for the id the session held before.
+        Mockito.verify(invalidatedLater, Mockito.never())
+                .setAttribute(Mockito.eq(readAtAttribute("user@example.com")), Mockito.any());
     }
 
 
@@ -303,6 +386,21 @@ class CustomerServiceTests {
 
     private static String attribute(String email) {
         return CustomerService.CUSTOMER_ID_ATTRIBUTE_PREFIX + email;
+    }
+
+
+    private static String readAtAttribute(String email) {
+        return CustomerService.CUSTOMER_ID_READ_AT_ATTRIBUTE_PREFIX + email;
+    }
+
+
+    /**
+     * The session holds, as a {@code Long}, a time of user@example.com's read between the two clock readings.
+     */
+    private static void assertReadAtBetween(long from, long to, HttpSession session, String message) {
+        long readAt = Assertions.assertInstanceOf(
+                Long.class, session.getAttribute(readAtAttribute("user@example.com")), message);
+        Assertions.assertTrue(from <= readAt && readAt <= to, message + ": " + from + " <= " + readAt + " <= " + to);
     }
 
 

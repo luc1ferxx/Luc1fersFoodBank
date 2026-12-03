@@ -24,6 +24,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.LocalDateTime;
 
 
@@ -143,29 +144,55 @@ public class CustomerService {
      */
     public static final String CUSTOMER_ID_ATTRIBUTE_PREFIX = CustomerService.class.getName() + ".CUSTOMER_ID:";
 
+    /**
+     * Followed by the lower-cased email: the session attribute with the time, in epoch milliseconds, of the database
+     * read that the id next to it comes from.
+     */
+    public static final String CUSTOMER_ID_READ_AT_ATTRIBUTE_PREFIX =
+            CustomerService.class.getName() + ".CUSTOMER_ID_READ_AT:";
 
     /**
-     * The id of the customer with this email. The current request's session remembers it once a request has read it,
-     * so the session's later requests take no pooled connection for it. Without a session (none is created for this),
-     * outside an HTTP request, or when the session cannot be read or written (invalidated meanwhile, the session store
-     * down), every call is {@link #getCustomerByEmail}.
+     * How long a session answers with the id it remembers before it asks the database again.
+     */
+    private static final long CUSTOMER_ID_MAX_AGE_MILLIS = Duration.ofMinutes(5).toMillis();
+
+
+    /**
+     * The id of the customer with this email. The current request's session remembers it for 5 minutes after a
+     * request has read it, so a session takes one pooled connection for it every 5 minutes instead of one per request.
+     * Without a session (none is created for this), outside an HTTP request, or when the session cannot be read or
+     * written (invalidated meanwhile, the session store down), every call is {@link #getCustomerByEmail}.
      *
-     * <p>The session attribute is named after the email: a second login sent with the same session cookie inherits the
-     * first login's attributes (sessionFixation().migrateSession() in AppConfig) and must not inherit its id. The
-     * value is a {@code Long}, which every release can read: pods of two releases share the sessions.
+     * <p>The session keeps two attributes named after the email, the id and the time of the database read it comes
+     * from: a second login sent with the same session cookie inherits the first login's attributes
+     * (sessionFixation().migrateSession() in AppConfig) and must not inherit its id. Both values are {@code Long}s,
+     * which every release can read: pods of two releases share the sessions. The time is the clock of the pod that
+     * wrote it. An id is trusted while its time is less than 5 minutes from this pod's clock, in either direction, so
+     * what the writer's clock runs ahead of the reader's adds to the 5 minutes.
      *
-     * <p>Nothing in the application changes a login's email or deletes a customer. Whoever does that in the database,
-     * or restores or recreates a database so that an id belongs to another login (the h2 profile's database is new at
-     * every start, while the sessions stay in Redis), must clear the sessions too.
+     * <p>The 5 minutes are there because a session with an open tab never expires, while its id can stop being its
+     * login's. Nothing in the application changes a login's email or deletes a customer, but a database can be
+     * restored or recreated under live sessions (the h2 profile's database is new at every start, while the sessions
+     * stay in Redis), and an id can belong to another login then. Such a session keeps its old answer for at most
+     * 5 minutes after its last read and then gets the database's, a 404 included. Whoever restores or recreates a
+     * database, or changes an email or deletes a customer in it, must still clear the sessions (or keep the
+     * application stopped for 5 minutes) when that window matters.
      *
-     * @throws ResourceNotFoundException when no customer has this email; nothing is remembered then
+     * @throws ResourceNotFoundException when no customer has this email; the session is left as it was
      */
     public Long getCustomerIdByEmail(String email) {
-        String attribute = CUSTOMER_ID_ATTRIBUTE_PREFIX + email.toLowerCase();
+        String idAttribute = CUSTOMER_ID_ATTRIBUTE_PREFIX + email.toLowerCase();
+        String readAtAttribute = CUSTOMER_ID_READ_AT_ATTRIBUTE_PREFIX + email.toLowerCase();
         HttpSession session = existingSession();
+        // Before the database read, so the id is never older than the time stored with it says.
+        long now = System.currentTimeMillis();
         try {
-            if (session != null && session.getAttribute(attribute) instanceof Long remembered) {
-                // shortcut: never read from the database again, until a path changes an email or deletes a customer.
+            if (session != null
+                    && session.getAttribute(idAttribute) instanceof Long remembered
+                    && session.getAttribute(readAtAttribute) instanceof Long readAt
+                    && Math.abs(now - readAt) < CUSTOMER_ID_MAX_AGE_MILLIS) {
+                // shortcut: not checked against the database for 5 minutes, so a restored or recreated database is
+                // answered from the session that long; a path that changes an email or deletes a customer must drop it.
                 return remembered;
             }
         } catch (RuntimeException unreadable) {
@@ -175,7 +202,9 @@ public class CustomerService {
         Long customerId = getCustomerByEmail(email).id();
         try {
             if (session != null) {
-                session.setAttribute(attribute, customerId);
+                // The time last: an id whose time was not written is read again, and no new time vouches for an old id.
+                session.setAttribute(idAttribute, customerId);
+                session.setAttribute(readAtAttribute, now);
             }
         } catch (RuntimeException unwritable) {
             // The request has its answer; the session's next request looks the id up again.
