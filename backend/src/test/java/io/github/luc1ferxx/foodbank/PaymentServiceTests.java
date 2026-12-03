@@ -55,13 +55,16 @@ public class PaymentServiceTests {
                 LocalDateTime.of(2026, 4, 4, 12, 0),
                 List.of()
         );
-        Mockito.when(cartService.checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString(), Mockito.anyString()))
+        Mockito.when(cartService.checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString()))
                 .thenReturn(paidOrder);
 
         OrderDto result = paymentService.payAndCheckout(1L, "key-1", body);
 
         Assertions.assertEquals("PAID", result.status());
-        Mockito.verify(cartService).checkoutWithIdempotency(Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"), Mockito.anyString(), Mockito.anyString());
+        // SHA-256 of "1|Luc1fer Buyer|4242|12/30". A retry may reach another release, so the fingerprint must not change.
+        Mockito.verify(cartService).checkoutWithIdempotency(
+                Mockito.eq(1L), Mockito.eq("PAID"), Mockito.eq("key-1"),
+                Mockito.eq("8c15faf727cb615067c94e7a2c928a289bc03134f8eff85fc6ccb4b36fe74f32"));
     }
 
 

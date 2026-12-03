@@ -46,16 +46,7 @@ public class PaymentService {
             metricsService.recordCheckoutFailure(ex.getClass().getSimpleName());
             throw ex;
         }
-        String cardNumber = normalizeDigits(body.cardNumber());
-        return cartService.checkoutWithIdempotency(
-                customerId,
-                "PAID",
-                idempotencyKey,
-                buildRequestHash(customerId, body, cardNumber.substring(cardNumber.length() - 4)),
-                // The previous release's, over the whole number, so that a replay of a checkout it completed still gets
-                // its order. Remove it once no record of that release can be left (CLEANUP_IDEMPOTENCY_RETENTION, 3d).
-                buildRequestHash(customerId, body, cardNumber)
-        );
+        return cartService.checkoutWithIdempotency(customerId, "PAID", idempotencyKey, buildRequestHash(customerId, body));
     }
 
 
@@ -98,15 +89,16 @@ public class PaymentService {
 
 
     /**
-     * The request's idempotency fingerprint with {@code cardDigits} of the card. The one the checkout stores takes only
-     * the last four: it keeps a hash of it for days (idempotency_requests.request_hash), and an unkeyed hash of a whole
-     * card number with a known BIN and Luhn digit gives the number back to anyone who tries the rest.
+     * The request's idempotency fingerprint. It takes only the card's last four digits: the checkout keeps a hash of it
+     * for days (idempotency_requests.request_hash), and an unkeyed hash of a whole card number with a known BIN and
+     * Luhn digit gives the number back to anyone who tries the rest.
      */
-    private String buildRequestHash(Long customerId, PaymentCheckoutBody body, String cardDigits) {
+    private String buildRequestHash(Long customerId, PaymentCheckoutBody body) {
+        String cardNumber = normalizeDigits(body.cardNumber());
         String normalizedPayload = String.join("|",
                 String.valueOf(customerId),
                 body.cardholderName().trim(),
-                cardDigits,
+                cardNumber.substring(cardNumber.length() - 4),
                 body.expiry().trim()
         );
 

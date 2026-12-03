@@ -228,22 +228,6 @@ public class CartService {
 
     @Transactional
     public OrderDto checkoutWithIdempotency(Long customerId, String status, String idempotencyKey, String requestHash) {
-        return checkoutWithIdempotency(customerId, status, idempotencyKey, requestHash, null);
-    }
-
-
-    /**
-     * {@code previousRequestHash}, unless null, is the fingerprint the previous release computed for the same request:
-     * a checkout it completed returns its order to a replay that matches it. It is only compared, never stored.
-     */
-    @Transactional
-    public OrderDto checkoutWithIdempotency(
-            Long customerId,
-            String status,
-            String idempotencyKey,
-            String requestHash,
-            String previousRequestHash
-    ) {
         return recordCheckoutAttempt(customerId, status, () -> {
             String normalizedStatus = normalizeStatus(status);
             String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
@@ -277,10 +261,6 @@ public class CartService {
                 if (IDEMPOTENCY_STATUS_SUCCEEDED.equals(request.status()) && request.orderId() != null) {
                     String persistedOrderRequestHash = buildCheckoutRequestHashForOrder(cart.id(), requestHash, normalizedStatus, request.orderId());
                     if (request.requestHash().equals(persistedOrderRequestHash)) {
-                        return getRequiredOrderDto(request.orderId());
-                    }
-                    if (previousRequestHash != null && request.requestHash().equals(buildCheckoutRequestHashForOrder(
-                            cart.id(), previousRequestHash, normalizedStatus, request.orderId()))) {
                         return getRequiredOrderDto(request.orderId());
                     }
                 }
