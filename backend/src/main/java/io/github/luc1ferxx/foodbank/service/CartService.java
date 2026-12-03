@@ -247,7 +247,10 @@ public class CartService {
             String normalizedStatus = normalizeStatus(status);
             String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
             CartEntity cart = getRequiredLockedCart(customerId);
-            String effectiveRequestHash = buildCheckoutRequestHash(cart, requestHash, normalizedStatus);
+            // Read once, for the request hash and for the order: the cart row stays locked until the commit and every
+            // writer of its lines locks it first, so a second read could only return the same rows.
+            List<OrderItemEntity> cartItems = orderItemRepository.getAllByCartId(cart.id());
+            String effectiveRequestHash = buildCheckoutRequestHash(cart, cartItems, requestHash, normalizedStatus);
             LocalDateTime now = LocalDateTime.now();
             String scope = buildScope(normalizedStatus);
 
@@ -289,7 +292,7 @@ public class CartService {
                 return getRequiredOrderDto(request.orderId());
             }
 
-            OrderDto order = checkoutInternal(customerId, cart, normalizedStatus, normalizedKey);
+            OrderDto order = checkoutInternal(customerId, cart, cartItems, normalizedStatus, normalizedKey);
             idempotencyRequestRepository.markSucceeded(request.id(), IDEMPOTENCY_STATUS_SUCCEEDED, order.id(), LocalDateTime.now());
             return order;
         });
@@ -309,9 +312,16 @@ public class CartService {
      * <p>The order takes the stock of its limited items ({@link StockService}) whether it is created PAID or
      * PLACED, since an admin can mark a PLACED order paid. A short item fails the checkout with 409 OUT_OF_STOCK,
      * either early, before anything is written, or when the stock is taken, which rolls everything back.
+     *
+     * @param cartItems the cart's lines, read while the cart row was locked
      */
-    private OrderDto checkoutInternal(Long customerId, CartEntity cart, String status, String idempotencyKey) {
-        List<OrderItemEntity> cartItems = orderItemRepository.getAllByCartId(cart.id());
+    private OrderDto checkoutInternal(
+            Long customerId,
+            CartEntity cart,
+            List<OrderItemEntity> cartItems,
+            String status,
+            String idempotencyKey
+    ) {
         if (cartItems.isEmpty()) {
             throw new BadRequestException("Your cart is empty");
         }
@@ -568,11 +578,11 @@ public class CartService {
     }
 
 
-    private String buildCheckoutRequestHash(CartEntity cart, String requestHash, String status) {
-        List<CheckoutItemSnapshot> cartItems = orderItemRepository.getAllByCartId(cart.id()).stream()
+    private String buildCheckoutRequestHash(CartEntity cart, List<OrderItemEntity> cartItems, String requestHash, String status) {
+        List<CheckoutItemSnapshot> itemSnapshots = cartItems.stream()
                 .map(cartItem -> new CheckoutItemSnapshot(cartItem.menuItemId(), cartItem.quantity(), cartItem.price()))
                 .toList();
-        return buildCheckoutRequestHash(cart.id(), requestHash, status, cartItems);
+        return buildCheckoutRequestHash(cart.id(), requestHash, status, itemSnapshots);
     }
 
 

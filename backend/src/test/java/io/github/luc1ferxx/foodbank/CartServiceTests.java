@@ -585,6 +585,53 @@ public class CartServiceTests {
     }
 
 
+    /**
+     * One read of the cart's lines serves the request hash and the order: the cart row is locked by then and every
+     * writer of its lines locks it first. The hash stays the one earlier releases stored for this cart, since their
+     * records must keep matching: the lines by menu item id, whatever order they were read in.
+     */
+    @Test
+    void checkout_shouldReadTheCartLinesOnce_andStoreTheRequestHashOfThoseLines() {
+        long customerId = 1L;
+        long cartId = 2L;
+        CartEntity cartEntity = new CartEntity(cartId, customerId, amount("19.00"), "USD");
+        OrderItemEntity fries = new OrderItemEntity(5L, 7L, cartId, amount("4.50"), 2, "USD");
+        OrderItemEntity burger = new OrderItemEntity(6L, 3L, cartId, amount("10.00"), 1, "USD");
+
+        Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
+        Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of(fries, burger));
+        Mockito.when(menuItemRepository.findAllById(List.of(7L, 3L))).thenReturn(List.of(
+                new MenuItemEntity(7L, 9L, "Fries", "", amount("4.50"), "", "USD"),
+                new MenuItemEntity(3L, 9L, "Burger", "", amount("10.00"), "", "USD")
+        ));
+        Mockito.when(orderRepository.save(Mockito.any(OrderEntity.class)))
+                .thenAnswer(invocation -> {
+                    OrderEntity order = invocation.getArgument(0);
+                    return new OrderEntity(4L, order.customerId(), order.total(), order.status(),
+                            order.createdAt(), order.restaurantId(), order.cancelReason());
+                });
+        Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        stubFirstIdempotentAttempt(customerId, "key-1");
+
+        OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", "key-1", "hash-1");
+
+        Mockito.verify(idempotencyRequestInitializer).insertIfAbsent(
+                Mockito.eq(customerId),
+                Mockito.eq("checkout:paid"),
+                Mockito.eq("key-1"),
+                Mockito.eq(hashCheckoutRequest(cartEntity, "hash-1", "PAID", burger, fries)),
+                Mockito.eq("PROCESSING"),
+                Mockito.any(LocalDateTime.class),
+                Mockito.any(LocalDateTime.class)
+        );
+        // The order is made of the lines the hash was built from, in the order they were read.
+        Assertions.assertEquals(List.of(7L, 3L), order.items().stream().map(item -> item.menuItemId()).toList());
+        Assertions.assertEquals(new BigDecimal("19.00"), order.totalPrice());
+        Mockito.verify(orderItemRepository, Mockito.times(1)).getAllByCartId(cartId);
+    }
+
+
     @Test
     void checkoutWithIdempotency_whenRequestAlreadySucceeded_shouldReuseExistingOrder() {
         long customerId = 1L;
