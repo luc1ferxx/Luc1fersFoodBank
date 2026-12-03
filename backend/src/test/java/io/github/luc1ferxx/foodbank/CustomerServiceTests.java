@@ -11,12 +11,14 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.UserDetailsManager;
+import org.springframework.transaction.PlatformTransactionManager;
 
 
 import java.math.BigDecimal;
@@ -37,6 +39,12 @@ class CustomerServiceTests {
     @Mock
     private PasswordEncoder passwordEncoder;
 
+    /**
+     * Begins, commits and rolls back nothing: the service's TransactionTemplate runs its work inline.
+     */
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
     private CustomerService customerService;
 
 
@@ -47,7 +55,8 @@ class CustomerServiceTests {
                 cartRepository,
                 customerRepository,
                 passwordEncoder,
-                userDetailsManager
+                userDetailsManager,
+                transactionManager
         );
     }
 
@@ -78,6 +87,12 @@ class CustomerServiceTests {
         ));
         Mockito.verify(customerRepository).updateNameByEmail("user@example.com", "Ada", "Lovelace");
         Mockito.verify(cartRepository).save(new CartEntity(null, 7L, new BigDecimal("0.00"), "USD"));
+        // The hash waits for a password-hash thread: it is done before the transaction, and its connection, begin.
+        InOrder order = Mockito.inOrder(passwordEncoder, transactionManager, userDetailsManager);
+        order.verify(passwordEncoder).encode("password");
+        order.verify(transactionManager).getTransaction(Mockito.any());
+        order.verify(userDetailsManager).createUser(Mockito.any());
+        order.verify(transactionManager).commit(Mockito.any());
     }
 
 
@@ -92,6 +107,8 @@ class CustomerServiceTests {
         );
 
         Mockito.verifyNoInteractions(cartRepository);
+        Mockito.verify(transactionManager).rollback(Mockito.any());
+        Mockito.verify(transactionManager, Mockito.never()).commit(Mockito.any());
     }
 
 

@@ -14,7 +14,9 @@ import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.dao.DataIntegrityViolationException;
 
 
@@ -38,42 +40,52 @@ public class CustomerService {
     private final CustomerRepository customerRepository;
     private final PasswordEncoder passwordEncoder;
     private final UserDetailsManager userDetailsManager;
+    private final TransactionTemplate transactionTemplate;
 
 
     public CustomerService(
             CartRepository cartRepository,
             CustomerRepository customerRepository,
             PasswordEncoder passwordEncoder,
-            UserDetailsManager userDetailsManager) {
+            UserDetailsManager userDetailsManager,
+            PlatformTransactionManager transactionManager) {
         this.cartRepository = cartRepository;
         this.customerRepository = customerRepository;
         this.passwordEncoder = passwordEncoder;
         this.userDetailsManager = userDetailsManager;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
 
-    @Transactional
+    /**
+     * Hashes the password before its transaction begins, not inside it: the hash waits for a password-hash thread
+     * (OffCarrierPasswordEncoder), behind up to about 2 s of other hashes, and a transaction would keep a pooled
+     * connection all that time.
+     */
     public void signUp(String email, String password, String firstName, String lastName) {
-        email = email.toLowerCase();
+        String normalizedEmail = email.toLowerCase();
         UserDetails user = User.builder()
-                .username(email)
+                .username(normalizedEmail)
                 .password(encodePassword(password))
                 .roles("USER")
                 .build();
-        try {
-            userDetailsManager.createUser(user);
-        } catch (DataIntegrityViolationException ex) {
-            // Only the login's insert can find the email taken: a failure after it is not answered as one.
-            throw new ConflictException("Email already exists");
-        }
-        customerRepository.updateNameByEmail(email, firstName, lastName);
+        transactionTemplate.executeWithoutResult(status -> {
+            try {
+                userDetailsManager.createUser(user);
+            } catch (DataIntegrityViolationException ex) {
+                // Only the login's insert can find the email taken: a failure after it is not answered as one.
+                throw new ConflictException("Email already exists");
+            }
+            customerRepository.updateNameByEmail(normalizedEmail, firstName, lastName);
 
-        CustomerEntity savedCustomer = customerRepository.findByEmail(email);
-        if (savedCustomer == null) {
-            throw new ConflictException("Unable to create customer profile");
-        }
-        Money emptyTotal = Money.zero(Money.LEGACY_CURRENCY);
-        cartRepository.save(new CartEntity(null, savedCustomer.id(), emptyTotal.amount(), emptyTotal.currencyCode()));
+            CustomerEntity savedCustomer = customerRepository.findByEmail(normalizedEmail);
+            if (savedCustomer == null) {
+                throw new ConflictException("Unable to create customer profile");
+            }
+            Money emptyTotal = Money.zero(Money.LEGACY_CURRENCY);
+            cartRepository.save(
+                    new CartEntity(null, savedCustomer.id(), emptyTotal.amount(), emptyTotal.currencyCode()));
+        });
     }
 
 
