@@ -198,6 +198,7 @@ class ReadReplicaRoutingIntegrationTests {
 
         assertServedByTheReplica(get("/restaurants/menu"));
         assertServedByTheReplica(get("/restaurant/" + firstRestaurantId() + "/menu"));
+        assertServedByTheReplica(get("/cart").session(admin));
         assertServedByTheReplica(get("/orders").session(admin));
         assertServedByTheReplica(get("/notifications").session(admin));
         assertServedByTheReplica(get("/admin/audit-log").session(admin));
