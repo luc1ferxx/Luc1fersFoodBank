@@ -154,6 +154,12 @@ public class CartService {
     }
 
 
+    /**
+     * The customer's cart with its lines (GET /cart). One read-only transaction, so the three reads (the cart, its
+     * lines, their menu items) share one pooled connection instead of borrowing one each; a replica read when replicas
+     * are configured, except within the customer's read-your-writes window after their own cart change or checkout.
+     */
+    @Transactional(readOnly = true)
     public CartDto getCart(Long customerId) {
         CartEntity cart = getRequiredCart(customerId);
         return buildCartDto(cart);

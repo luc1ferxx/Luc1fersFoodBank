@@ -41,6 +41,13 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 
 import java.math.BigDecimal;
@@ -429,6 +436,41 @@ public class CartServiceTests {
         Assertions.assertEquals("USD", cartDto.currency());
         Assertions.assertEquals(orderItems.size(), cartDto.orderItems().size());
         Assertions.assertEquals("USD", cartDto.orderItems().get(1).currency());
+    }
+
+
+    /**
+     * GET /cart behind the interceptor Spring puts in front of the service: one read-only transaction begins before the
+     * cart is read and commits after the menu items are, so the three reads share its connection. Without it the
+     * repositories would borrow a pooled connection each.
+     */
+    @Test
+    void getCart_shouldReadTheCartItsLinesAndTheirMenuItemsInOneReadOnlyTransaction() {
+        long customerId = 1L;
+        long cartId = 3L;
+        PlatformTransactionManager transactionManager = Mockito.mock(PlatformTransactionManager.class);
+        ProxyFactory proxyFactory = new ProxyFactory(cartService);
+        proxyFactory.addAdvice(new TransactionInterceptor(
+                (TransactionManager) transactionManager, new AnnotationTransactionAttributeSource()));
+        CartService transactionalCartService = (CartService) proxyFactory.getProxy();
+
+        Mockito.when(transactionManager.getTransaction(Mockito.any())).thenReturn(new SimpleTransactionStatus());
+        Mockito.when(cartRepository.getByCustomerId(customerId))
+                .thenReturn(new CartEntity(cartId, customerId, amount("1.0"), "USD"));
+        Mockito.when(orderItemRepository.getAllByCartId(cartId))
+                .thenReturn(List.of(new OrderItemEntity(1L, 1L, cartId, amount("1.0"), 1, "USD")));
+        Mockito.when(menuItemRepository.findAllById(List.of(1L)))
+                .thenReturn(List.of(new MenuItemEntity(1L, 1L, "Name1", "", amount("1.0"), "", "USD")));
+
+        Assertions.assertEquals(1, transactionalCartService.getCart(customerId).orderItems().size());
+
+        InOrder inOrder = Mockito.inOrder(transactionManager, cartRepository, orderItemRepository, menuItemRepository);
+        inOrder.verify(transactionManager).getTransaction(Mockito.argThat(TransactionDefinition::isReadOnly));
+        inOrder.verify(cartRepository).getByCustomerId(customerId);
+        inOrder.verify(orderItemRepository).getAllByCartId(cartId);
+        inOrder.verify(menuItemRepository).findAllById(List.of(1L));
+        inOrder.verify(transactionManager).commit(Mockito.any());
+        Mockito.verifyNoMoreInteractions(transactionManager);
     }
 
 
