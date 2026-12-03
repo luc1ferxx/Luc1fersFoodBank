@@ -54,3 +54,7 @@ backend/bin/
 backend/data/
 # processResources leaves public/ out of the jar and embeds frontend/build instead (backend/build.gradle).
 backend/src/main/resources/public/
+
+### Load tests ###
+# One directory per measured run of load-tests/bench/run.sh.
+load-tests/bench/runs/
