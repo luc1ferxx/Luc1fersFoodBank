@@ -33,6 +33,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -49,9 +50,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * The login and the signup around the password encoder bean (OffCarrierPasswordEncoder, whose own tests cover its
  * threads and its queue). A test makes the bean refuse a hash or a check as the encoder does while every
  * password-hash thread is taken: the login is answered like one that found the database busy (LoginPoolTimeoutTests),
- * 503 with Retry-After and no session, and counts no failed attempt, whatever the email and the password; the signup
- * gets the same 503 and writes nothing. A signup also hashes before its transaction begins. Nothing here needs
- * Docker: Kafka and the background jobs are off, and sessions live in the MockMvc session instead of Redis.
+ * 503 with Retry-After and no session, and counts no failed attempt, whatever the email and the password, a locked
+ * or a disabled account's too; the signup gets the same 503 and writes nothing. A signup also hashes before its
+ * transaction begins. Nothing here needs Docker: Kafka and the background jobs are off, and sessions live in the
+ * MockMvc session instead of Redis.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +
@@ -134,6 +136,41 @@ class PasswordHashingIntegrationTests {
                 output.getOut().contains("Password hashing busy, answered 503: POST /login"), output.getOut());
         Assertions.assertFalse(output.getOut().contains("Database busy"), output.getOut());
         login(member, PASSWORD).andExpect(status().isOk());
+    }
+
+
+    /**
+     * A locked and a disabled account get that same 503, a right and a wrong password alike: a 401 would tell them
+     * from every other account while hashing is busy. It holds because Spring Security 7 checks the password of an
+     * account it is about to refuse as well, so that it answers no faster, and swallows only an
+     * AuthenticationException of that check. Their rows stay as they were, and once a hash thread is free both are
+     * refused as before.
+     */
+    @Test
+    void aLockedOrDisabledLogin_whileHashingIsBusy_shouldGetTheSame503AndChangeNothing() throws Exception {
+        String locked = signUp("hash-locked-");
+        String disabled = signUp("hash-disabled-");
+        jdbcTemplate.update("UPDATE customers SET failed_login_attempts = 5, locked_until = ? WHERE email = ?",
+                LocalDateTime.now().plusMinutes(15), locked);
+        jdbcTemplate.update("UPDATE customers SET enabled = FALSE WHERE email = ?", disabled);
+        Map<String, Object> lockedRow = row(locked);
+        Map<String, Object> disabledRow = row(disabled);
+        Mockito.doThrow(busy()).when(passwordEncoder).matches(Mockito.any(), Mockito.any());
+
+        for (String account : List.of(locked, disabled)) {
+            for (String password : List.of(PASSWORD, "wrong")) {
+                assertBusy(login(account, password), password);
+            }
+        }
+
+        Assertions.assertEquals(lockedRow, row(locked));
+        Assertions.assertEquals(disabledRow, row(disabled));
+        assertNoFailedAttemptCounted();
+        // Both were accounts the login refuses, not ordinary ones: their right password is a 401 once it is checked.
+        Mockito.doCallRealMethod().when(passwordEncoder).matches(Mockito.any(), Mockito.any());
+        for (String account : List.of(locked, disabled)) {
+            login(account, PASSWORD).andExpect(status().isUnauthorized());
+        }
     }
 
 
@@ -353,5 +390,13 @@ class PasswordHashingIntegrationTests {
 
     private String storedHash(String email) {
         return jdbcTemplate.queryForObject("SELECT password FROM customers WHERE email = ?", String.class, email);
+    }
+
+
+    /**
+     * @return every column of the account, updated_at included, which any update of the row moves
+     */
+    private Map<String, Object> row(String email) {
+        return jdbcTemplate.queryForMap("SELECT * FROM customers WHERE email = ?", email);
     }
 }
