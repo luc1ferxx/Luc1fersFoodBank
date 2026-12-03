@@ -4,9 +4,13 @@ package io.github.luc1ferxx.foodbank;
 import io.github.luc1ferxx.foodbank.entity.CartEntity;
 import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
+import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.repository.CartRepository;
 import io.github.luc1ferxx.foodbank.repository.CustomerRepository;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,12 +20,18 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 
 import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.List;
 
 
 @ExtendWith(MockitoExtension.class)
@@ -169,6 +179,148 @@ class CustomerServiceTests {
         Mockito.verify(userDetailsManager, Mockito.times(1)).createUser(Mockito.any());
         Mockito.verify(customerRepository, Mockito.never())
                 .updateNameByEmail(Mockito.anyString(), Mockito.any(), Mockito.any());
+    }
+
+
+    @AfterEach
+    void unbindRequest() {
+        RequestContextHolder.resetRequestAttributes();
+    }
+
+
+    @Test
+    void getCustomerIdByEmail_shouldReadTheCustomerOnceAndThenAnswerFromTheSession() {
+        MockHttpSession session = new MockHttpSession();
+        bind(requestWith(session));
+        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("User@Example.com"));
+        // The session's next request, possibly on another instance.
+        bind(requestWith(session));
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+
+        Mockito.verify(customerRepository, Mockito.times(1)).findByEmail("user@example.com");
+        Assertions.assertEquals(List.of(attribute("user@example.com")), Collections.list(session.getAttributeNames()));
+        Assertions.assertEquals(7L, session.getAttribute(attribute("user@example.com")));
+    }
+
+
+    /**
+     * A second login sent with the same session cookie inherits the first login's attributes (AppConfig migrates the
+     * session), its remembered id among them.
+     */
+    @Test
+    void getCustomerIdByEmail_shouldNotAnswerALoginWithTheIdAnotherLoginLeftInTheSession() {
+        MockHttpSession session = new MockHttpSession();
+        bind(requestWith(session));
+        Mockito.when(customerRepository.findByEmail("first@example.com")).thenReturn(customer(7L, "first@example.com"));
+        Mockito.when(customerRepository.findByEmail("second@example.com"))
+                .thenReturn(customer(8L, "second@example.com"));
+
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("first@example.com"));
+        Assertions.assertEquals(8L, customerService.getCustomerIdByEmail("second@example.com"));
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("first@example.com"));
+
+        Assertions.assertEquals(7L, session.getAttribute(attribute("first@example.com")));
+        Assertions.assertEquals(8L, session.getAttribute(attribute("second@example.com")));
+    }
+
+
+    @Test
+    void getCustomerIdByEmail_shouldIgnoreAndReplaceAnAttributeThatIsNotALong() {
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute(attribute("user@example.com"), 9);
+        bind(requestWith(session));
+        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+
+        Assertions.assertEquals(7L, session.getAttribute(attribute("user@example.com")));
+    }
+
+
+    @Test
+    void getCustomerIdByEmail_withoutARequestOrASession_shouldLookTheCustomerUpAndCreateNoSession() {
+        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+
+        // No request on the thread: a Kafka listener, a poller.
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+        MockHttpServletRequest sessionless = new MockHttpServletRequest();
+        bind(sessionless);
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+
+        Mockito.verify(customerRepository, Mockito.times(2)).findByEmail("user@example.com");
+        Assertions.assertNull(sessionless.getSession(false));
+    }
+
+
+    @Test
+    void getCustomerIdByEmail_whenTheSessionWasInvalidated_shouldLookTheCustomerUp() {
+        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+        // A logout in another request of the session, before this request reads the attribute.
+        HttpSession invalidated = Mockito.mock(HttpSession.class);
+        Mockito.when(invalidated.getAttribute(Mockito.anyString())).thenThrow(new IllegalStateException("invalidated"));
+        bind(requestWith(invalidated));
+
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+        Mockito.verify(invalidated, Mockito.never()).setAttribute(Mockito.anyString(), Mockito.any());
+
+        // The same between the read and the write.
+        HttpSession invalidatedLater = Mockito.mock(HttpSession.class);
+        Mockito.doThrow(new IllegalStateException("invalidated"))
+                .when(invalidatedLater).setAttribute(Mockito.anyString(), Mockito.any());
+        bind(requestWith(invalidatedLater));
+
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+        Mockito.verify(invalidatedLater).setAttribute(attribute("user@example.com"), 7L);
+    }
+
+
+    @Test
+    void getCustomerIdByEmail_whenTheSessionStoreFails_shouldLookTheCustomerUp() {
+        Mockito.when(customerRepository.findByEmail("user@example.com")).thenReturn(customer(7L, "user@example.com"));
+        // Spring Session looks the session up in Redis on getSession(false); Redis is down or hung.
+        HttpServletRequest request = Mockito.spy(new MockHttpServletRequest());
+        Mockito.doThrow(new RuntimeException("Redis command timed out")).when(request).getSession(false);
+        bind(request);
+
+        Assertions.assertEquals(7L, customerService.getCustomerIdByEmail("user@example.com"));
+    }
+
+
+    @Test
+    void getCustomerIdByEmail_whenNoCustomerHasTheEmail_shouldBeNotFoundAndRememberNothing() {
+        MockHttpSession session = new MockHttpSession();
+        bind(requestWith(session));
+
+        Assertions.assertThrows(ResourceNotFoundException.class, () ->
+                customerService.getCustomerIdByEmail("nobody@example.com")
+        );
+
+        Assertions.assertFalse(session.getAttributeNames().hasMoreElements());
+    }
+
+
+    private static String attribute(String email) {
+        return CustomerService.CUSTOMER_ID_ATTRIBUTE_PREFIX + email;
+    }
+
+
+    private static CustomerEntity customer(Long id, String email) {
+        return new CustomerEntity(
+                id, email, "password", true, "Ada", "Lovelace", "ACTIVE", true, 0, null, null, null, null);
+    }
+
+
+    private static MockHttpServletRequest requestWith(HttpSession session) {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setSession(session);
+        return request;
+    }
+
+
+    private static void bind(HttpServletRequest request) {
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
     }
 
 
