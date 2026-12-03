@@ -1,3 +1,29 @@
+// Order flow: an iteration signs in (LOGIN below: every time, or once per VU), lists the restaurants, reads one menu,
+// adds 1-3 of its items to the cart, pays (POST /payments/checkout) and lists the orders, pausing 0.1-0.5 s between
+// the steps and 0.2-1 s at the end. setup() signs up USER_COUNT users and VU n acts as user n, so no two VUs share a
+// cart.
+//
+// Prerequisites: a backend with a menu (the demo seed: FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo) and
+// SECURITY_RATE_LIMIT_ENABLED=false (the signup and login buckets per IP and payment-checkout per user refuse the run
+// otherwise). load-tests/bench/run.sh runs it on a throwaway stack of its own and keeps the run's numbers.
+//
+//   k6 run load-tests/order-flow.js
+//
+// Options (defaults): BASE_URL (http://localhost:8080), MANAGEMENT_URL (BASE_URL; the actuator's address, for the
+// health check in setup), VUS (50), DURATION (30s), USER_COUNT (50, never fewer; VUS may not exceed it), USER_PASSWORD
+// (LoadTest123!), USER_PREFIX (loadtest-<start time>), and two switches for what the run models. Their defaults are
+// the run the published numbers came from (docs/operations.md "Threads and the database pool").
+//
+// LOGIN=always (default) or once. always: every iteration starts with a login, since k6 empties a VU's cookie jar
+//   after each iteration, so every checkout also pays for a BCrypt check and the latencies mix password hashing with
+//   the DB-bound requests. once: a VU keeps its session (noCookiesReset); it signs in on its first iteration and
+//   again after a 401.
+// RATE=<iterations per second, a whole number> (default: unset). Unset: a closed loop of VUS users for DURATION. Each
+//   user waits for its answers, so the run sends less when the server slows down, and its p99 understates what users
+//   arriving at a steady rate would see. Set: iterations start at that rate for DURATION whatever the server does
+//   (constant-arrival-rate), on at most VUS users at a time; k6 counts a start that found every user busy in
+//   dropped_iterations. k6 takes the users in turn, so with LOGIN=once the first VUS iterations are the ones that
+//   sign in: VUS logins within VUS / RATE seconds.
 import http from 'k6/http';
 import { check, group, sleep } from 'k6';
 import { Rate } from 'k6/metrics';
@@ -10,14 +36,33 @@ const DURATION = __ENV.DURATION || '30s';
 const USER_COUNT = Math.max(parsePositiveInt(__ENV.USER_COUNT || '50', 'USER_COUNT'), 50);
 const USER_PASSWORD = __ENV.USER_PASSWORD || 'LoadTest123!';
 const USER_PREFIX = __ENV.USER_PREFIX || `loadtest-${Date.now()}`;
+const LOGIN = __ENV.LOGIN || 'always';
+// Iterations started per second; 0 (unset) is the closed loop.
+const RATE = __ENV.RATE ? parsePositiveInt(__ENV.RATE, 'RATE') : 0;
 
+if (LOGIN !== 'always' && LOGIN !== 'once') {
+  throw new Error(`LOGIN must be always or once, got: ${LOGIN}`);
+}
 if (VU_COUNT > USER_COUNT) {
   throw new Error(`VUS (${VU_COUNT}) must be <= USER_COUNT (${USER_COUNT}) to avoid measuring same-user cart lock contention as system throughput.`);
 }
 
 export const options = {
-  vus: VU_COUNT,
-  duration: DURATION,
+  ...(RATE
+    ? {
+        scenarios: {
+          arrivals: {
+            executor: 'constant-arrival-rate',
+            rate: RATE,
+            timeUnit: '1s',
+            duration: DURATION,
+            preAllocatedVUs: VU_COUNT,
+            maxVUs: VU_COUNT,
+          },
+        },
+      }
+    : { vus: VU_COUNT, duration: DURATION }),
+  noCookiesReset: LOGIN === 'once',
   summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   thresholds: {
     checks: ['rate>0.95'],
@@ -27,6 +72,17 @@ export const options = {
 };
 
 export const checkoutSuccessRate = new Rate('checkout_success_rate');
+
+// Each VU has its own copy: whether its session cookie is still good. Only LOGIN=once reads it.
+let signedIn = false;
+
+// A 401 means the session is gone: the VU signs in again at its next iteration.
+function authed(response) {
+  if (response.status === 401) {
+    signedIn = false;
+  }
+  return response;
+}
 
 function parsePositiveInt(value, name) {
   const parsed = Number.parseInt(value, 10);
@@ -64,9 +120,9 @@ function parseJson(response) {
 }
 
 function emptyCart() {
-  const cart = parseJson(http.get(`${BASE_URL}/cart`, { tags: { name: 'GET /cart' } })) || {};
+  const cart = parseJson(authed(http.get(`${BASE_URL}/cart`, { tags: { name: 'GET /cart' } }))) || {};
   for (const item of cart.order_items || []) {
-    http.del(`${BASE_URL}/cart/items/${item.order_item_id}`, null, { tags: { name: 'DELETE /cart/items/{id}' } });
+    authed(http.del(`${BASE_URL}/cart/items/${item.order_item_id}`, null, { tags: { name: 'DELETE /cart/items/{id}' } }));
   }
 }
 
@@ -113,18 +169,21 @@ export function setup() {
 export default function (data) {
   const user = data.users[(__VU - 1) % data.users.length];
 
-  group('01 login', () => {
-    const payload = `username=${encodeURIComponent(user.email)}&password=${encodeURIComponent(user.password)}`;
-    const response = http.post(`${BASE_URL}/login`, payload, {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      tags: { name: 'POST /login' },
+  if (LOGIN === 'always' || !signedIn) {
+    group('01 login', () => {
+      const payload = `username=${encodeURIComponent(user.email)}&password=${encodeURIComponent(user.password)}`;
+      const response = http.post(`${BASE_URL}/login`, payload, {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        tags: { name: 'POST /login' },
+      });
+      signedIn = response.status === 200;
+      check(response, {
+        'login status 200': (r) => r.status === 200,
+      });
     });
-    check(response, {
-      'login status 200': (r) => r.status === 200,
-    });
-  });
 
-  think();
+    think();
+  }
 
   let restaurants = [];
   group('02 list restaurants', () => {
@@ -169,20 +228,20 @@ export default function (data) {
 
     for (let i = 0; i < itemCount; i += 1) {
       const menuItem = menu[(start + i) % menu.length];
-      let response = http.post(
+      let response = authed(http.post(
         `${BASE_URL}/cart`,
         JSON.stringify({ menu_id: menuItem.id }),
         { ...jsonHeaders(), tags: { name: 'POST /cart' } }
-      );
+      ));
       if (response.status === 409) {
         // A cart holds one restaurant's items; a failed checkout in an earlier iteration can leave another
         // restaurant's items behind. Empty the cart and add the item again.
         emptyCart();
-        response = http.post(
+        response = authed(http.post(
           `${BASE_URL}/cart`,
           JSON.stringify({ menu_id: menuItem.id }),
           { ...jsonHeaders(), tags: { name: 'POST /cart' } }
-        );
+        ));
       }
       check(response, {
         'add cart item status 2xx': (r) => r.status >= 200 && r.status < 300,
@@ -201,14 +260,14 @@ export default function (data) {
       cvv: '123',
     };
 
-    const response = http.post(
+    const response = authed(http.post(
       `${BASE_URL}/payments/checkout`,
       JSON.stringify(payment),
       {
         ...jsonHeaders({ 'Idempotency-Key': idempotencyKey }),
         tags: { name: 'POST /payments/checkout' },
       }
-    );
+    ));
     const order = parseJson(response) || {};
     checkoutSucceeded = response.status === 200 && !!order.id && order.status === 'PAID';
 
@@ -222,7 +281,7 @@ export default function (data) {
   think();
 
   group('06 list orders', () => {
-    const response = http.get(`${BASE_URL}/orders`, { tags: { name: 'GET /orders' } });
+    const response = authed(http.get(`${BASE_URL}/orders`, { tags: { name: 'GET /orders' } }));
     const orders = parseJson(response) || [];
     check(response, {
       'orders status 200': (r) => r.status === 200,
