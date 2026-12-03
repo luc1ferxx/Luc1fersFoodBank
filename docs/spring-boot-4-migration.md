@@ -210,9 +210,10 @@ Cost: everyone signs in once after the upgrade (and again after a rollback); dur
 requests alternate between old and new pods is signed out each time they switch. Old `onlineorder:session:*` keys
 expire on their own; nothing needs flushing.
 
-`RedisSessionFormatTests` pins every class (with its `serialVersionUID`) in a stored login session. When a
-dependency upgrade changes that set, the test fails: bump the suffix (`:v3`) in `application.yml` and the test, then
-update the set.
+`RedisSessionFormatTests` pins every class (with its `serialVersionUID`) in a stored login session that has made a
+request for the login's own data, so with the customer id it remembers and the time of that read (two
+`java.lang.Long`s, a class the set already held). When a dependency upgrade changes that set, the test fails: bump
+the suffix (`:v3`) in `application.yml` and the test, then update the set.
 
 ### Other differences
 
