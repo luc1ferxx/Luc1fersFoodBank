@@ -48,6 +48,8 @@ import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 
 import java.math.BigDecimal;
@@ -341,7 +343,8 @@ public class CartServiceTests {
 
     /**
      * Both checkouts, with and without payment, check the stock before anything is written and take it as the last
-     * step, after the order event and the emptied cart, so the menu items' rows stay locked only until the commit.
+     * step, after the order event, the emptied cart and the idempotency record's mark, so the menu items' rows stay
+     * locked only until the commit: nothing that reaches the database follows the take.
      */
     @ParameterizedTest
     @ValueSource(strings = {"PLACED", "PAID"})
@@ -368,16 +371,54 @@ public class CartServiceTests {
         Assertions.assertEquals(status,
                 cartService.checkoutWithIdempotency(customerId, status, "checkout-key").status());
 
-        InOrder steps = Mockito.inOrder(stockService, orderRepository, orderEventOutboxService, orderItemRepository,
-                cartRepository);
+        InOrder steps = Mockito.inOrder(stockService, cartRepository, idempotencyRequestRepository,
+                idempotencyRequestInitializer, menuItemRepository, orderItemRepository, orderRepository,
+                orderHistoryItemRepository, orderEventOutboxService, orderStatusHistoryService, orderPaymentRepository);
         steps.verify(stockService).requireInStock(List.of(cartItem), Map.of(menuItemId, menuItem));
         steps.verify(orderRepository).save(Mockito.any(OrderEntity.class));
         steps.verify(orderEventOutboxService).enqueueOrderEvent(Mockito.any(), Mockito.anyList(),
                 Mockito.eq("checkout-key"), Mockito.any());
         steps.verify(orderItemRepository).deleteByCartId(cartId);
         steps.verify(cartRepository).updateTotal(cartId, amount("0.00"), "USD");
+        steps.verify(idempotencyRequestRepository).markSucceeded(
+                Mockito.eq(10L), Mockito.eq("SUCCEEDED"), Mockito.eq(4L), Mockito.any(LocalDateTime.class));
         steps.verify(stockService).reserve(4L, List.of(cartItem), Map.of(menuItemId, menuItem));
+        steps.verifyNoMoreInteractions();
         Mockito.verifyNoMoreInteractions(stockService);
+    }
+
+
+    /**
+     * The success is counted and logged once the checkout's transaction has committed: not while it still holds the
+     * stock rows it took, and never for a checkout that does not commit.
+     */
+    @Test
+    void checkout_shouldCountItsSuccessAfterTheCommit() {
+        long customerId = 1L;
+        long cartId = 2L;
+        long menuItemId = 3L;
+        CartEntity cartEntity = new CartEntity(cartId, customerId, amount("10.00"), "USD");
+        OrderItemEntity cartItem = new OrderItemEntity(5L, menuItemId, cartId, amount("10.00"), 1, "USD");
+        MenuItemEntity menuItem = new MenuItemEntity(menuItemId, 9L, "Burger", "", amount("10.00"), "", "USD");
+
+        Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
+        Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of(cartItem));
+        Mockito.when(menuItemRepository.findAllById(List.of(menuItemId))).thenReturn(List.of(menuItem));
+        Mockito.when(orderRepository.save(Mockito.any(OrderEntity.class)))
+                .thenReturn(new OrderEntity(4L, customerId, usd("10.00"), "PAID", LocalDateTime.of(2026, 4, 4, 12, 0)));
+        Mockito.when(orderHistoryItemRepository.saveAll(Mockito.anyIterable())).thenReturn(List.of());
+        stubFirstIdempotentAttempt(customerId, "checkout-key");
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            cartService.checkoutWithIdempotency(customerId, "PAID", "checkout-key");
+
+            Mockito.verifyNoInteractions(metricsService);
+            TransactionSynchronizationUtils.invokeAfterCommit(TransactionSynchronizationManager.getSynchronizations());
+            Mockito.verify(metricsService).recordCheckoutSuccess("PAID");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
 

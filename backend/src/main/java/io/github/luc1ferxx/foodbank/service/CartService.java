@@ -11,6 +11,7 @@ import io.github.luc1ferxx.foodbank.entity.OrderPaymentEntity;
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
+import io.github.luc1ferxx.foodbank.fulfilment.AfterCommit;
 import io.github.luc1ferxx.foodbank.model.CartDto;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
@@ -292,9 +293,7 @@ public class CartService {
                 return getRequiredOrderDto(request.orderId());
             }
 
-            OrderDto order = checkoutInternal(customerId, cart, cartItems, normalizedStatus, normalizedKey);
-            idempotencyRequestRepository.markSucceeded(request.id(), IDEMPOTENCY_STATUS_SUCCEEDED, order.id(), LocalDateTime.now());
-            return order;
+            return checkoutInternal(customerId, cart, cartItems, normalizedStatus, normalizedKey, request.id());
         });
     }
 
@@ -313,14 +312,20 @@ public class CartService {
      * PLACED, since an admin can mark a PLACED order paid. A short item fails the checkout with 409 OUT_OF_STOCK,
      * either early, before anything is written, or when the stock is taken, which rolls everything back.
      *
-     * @param cartItems the cart's lines, read while the cart row was locked
+     * <p>The stock is taken last, after the idempotency record is marked succeeded with the new order: a limited
+     * item's row stays locked from its take to the commit, and every statement in between would make the item's other
+     * buyers wait longer. A short item rolls the mark back with the rest.
+     *
+     * @param cartItems            the cart's lines, read while the cart row was locked
+     * @param idempotencyRequestId the checkout's idempotency record, locked by the caller
      */
     private OrderDto checkoutInternal(
             Long customerId,
             CartEntity cart,
             List<OrderItemEntity> cartItems,
             String status,
-            String idempotencyKey
+            String idempotencyKey,
+            Long idempotencyRequestId
     ) {
         if (cartItems.isEmpty()) {
             throw new BadRequestException("Your cart is empty");
@@ -382,6 +387,8 @@ public class CartService {
         orderItemRepository.deleteByCartId(cart.id());
         Money emptyTotal = Money.zero(total.currency());
         cartRepository.updateTotal(cart.id(), emptyTotal.amount(), emptyTotal.currencyCode());
+        idempotencyRequestRepository.markSucceeded(
+                idempotencyRequestId, IDEMPOTENCY_STATUS_SUCCEEDED, savedOrder.id(), LocalDateTime.now());
         // Last: every checkout of a limited item waits for its row, which then stays locked only until the commit.
         stockService.reserve(savedOrder.id(), cartItems, menuItemsById);
 
@@ -431,14 +438,17 @@ public class CartService {
     private OrderDto recordCheckoutAttempt(Long customerId, String requestedStatus, Supplier<OrderDto> action) {
         try {
             OrderDto order = action.get();
-            metricsService.recordCheckoutSuccess(order.status());
-            LOGGER.info(
-                    "Checkout completed: customer_id={}, order_id={}, status={}, total_price={}",
-                    customerId,
-                    order.id(),
-                    order.status(),
-                    order.totalPrice()
-            );
+            // After the commit: it releases the stock rows the checkout took, and until it the checkout can still fail.
+            AfterCommit.run(() -> {
+                metricsService.recordCheckoutSuccess(order.status());
+                LOGGER.info(
+                        "Checkout completed: customer_id={}, order_id={}, status={}, total_price={}",
+                        customerId,
+                        order.id(),
+                        order.status(),
+                        order.totalPrice()
+                );
+            });
             return order;
         } catch (RuntimeException ex) {
             metricsService.recordCheckoutFailure(ex.getClass().getSimpleName());
