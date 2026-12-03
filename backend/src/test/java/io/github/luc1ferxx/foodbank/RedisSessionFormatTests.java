@@ -151,14 +151,18 @@ class RedisSessionFormatTests {
     @Test
     void storedSession_shouldKeepTheFormatOfItsNamespaceVersion() {
         String sessionId = loginAndGetSessionId();
-        // The session's first request for the login's own data adds the customer id it remembers from then on.
+        // The session's first request for the login's own data adds the customer id it remembers for the next 5
+        // minutes, and the time it read it.
         Assertions.assertEquals(HttpStatus.OK, get("/cart", sessionId).getStatus());
         Map<byte[], byte[]> hash = sessionHash(NAMESPACE, sessionId);
-        String customerId = "sessionAttr:" + CustomerService.CUSTOMER_ID_ATTRIBUTE_PREFIX + "demo@example.com";
-        Assertions.assertTrue(
-                hash.keySet().stream().anyMatch(key -> customerId.equals(new String(key, StandardCharsets.UTF_8))),
-                "the session should hold " + customerId
-        );
+        for (String prefix : List.of(
+                CustomerService.CUSTOMER_ID_ATTRIBUTE_PREFIX, CustomerService.CUSTOMER_ID_READ_AT_ATTRIBUTE_PREFIX)) {
+            String attribute = "sessionAttr:" + prefix + "demo@example.com";
+            Assertions.assertTrue(
+                    hash.keySet().stream().anyMatch(key -> attribute.equals(new String(key, StandardCharsets.UTF_8))),
+                    "the session should hold " + attribute
+            );
+        }
 
         Set<String> classes = new TreeSet<>();
         hash.values().forEach(value -> classes.addAll(serializedClasses(value)));
