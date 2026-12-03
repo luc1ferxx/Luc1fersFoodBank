@@ -1,0 +1,106 @@
+# Throwaway stack for one measured run of load-tests/order-flow.js; load-tests/bench/run.sh starts it and removes it
+# again. PostgreSQL, Redis and Kafka are on host ports of their own, bound to localhost, so it runs next to
+# backend/docker-compose.yml (5433, 6379, 9092), and nothing is persisted. PostgreSQL keeps its data on tmpfs and Redis
+# saves nothing, like load-tests/catalog-bench.compose.yml, whose PostgreSQL and Redis the published order-flow rows
+# ran on (docs/operations.md "Threads and the database pool"): with the data on a disk every commit waits for it, and a
+# row no longer compares with those. 45433 and 46379 are that stack's ports too, so only one of the two runs at a time.
+#
+# Profile "pod" adds the application as one container with the shape of a pod of deploy/k8s/base (run.sh MODE=pod;
+# without the profile the JVM runs on the host, MODE=host). Its image is built from a jar:
+#
+#   (cd backend && ./gradlew bootJar -x buildFrontend -x syncFrontendBuild --no-daemon)
+#   docker build -t onlineorder-bench:<name> backend
+name: onlineorder-order-bench
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: onlineorder
+      POSTGRES_PASSWORD: secret
+    ports:
+      - "127.0.0.1:45433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d onlineorder"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    command: redis-server --save "" --appendonly no
+    ports:
+      - "127.0.0.1:46379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # backend/docker-compose.yml's broker with two listeners, each advertised under the address its clients know it by:
+  # HOST for the JVM on the host (49092 inside and outside) and PLAINTEXT for the app container. No volume: the log
+  # stays in the container layer.
+  kafka:
+    image: apache/kafka-native:3.9.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,HOST://:49092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:49092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "127.0.0.1:49092:49092"
+    healthcheck:
+      # The native image has bash but no Kafka CLI tools.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/49092"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  # One pod of deploy/k8s/base/deployment.yaml: its limits (2 CPUs, 1Gi and, as on a node, no swap), a read-only root
+  # and a writable /tmp of 256 MB. The pod's /tmp is an emptyDir on disk, so the tmpfs here is not noexec, its default,
+  # and what it holds (a few MiB of GC log) counts towards the memory limit. The JVM flags are the image's JAVA_OPTS.
+  # /dumps is not mounted: an OutOfMemoryError ends the JVM without a heap dump.
+  app:
+    profiles: ["pod"]
+    image: ${APP_IMAGE:-onlineorder:local}
+    cpus: 2
+    mem_limit: 1g
+    memswap_limit: 1g
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,exec
+    environment:
+      # From the base ConfigMap (deploy/k8s/base/kustomization.yaml), what changes the measurement: the pool size, and
+      # the actuator on its own port, where run.sh's scrape every second takes neither of the two carrier threads and
+      # needs no session. Left out: trace export (there is no collector here), which a pod pays for on top.
+      DATABASE_POOL_MAX_SIZE: "30"
+      MANAGEMENT_SERVER_PORT: "8081"
+      DATABASE_URL: jdbc:postgresql://db:5432/onlineorder
+      REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # The run's own settings, the same as run.sh gives the JVM on the host.
+      FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/demo
+      SECURITY_RATE_LIMIT_ENABLED: "false"
+      FULFILMENT_ACCEPT_TIMEOUT: 30s
+      CLEANUP_INITIAL_DELAY_MS: "900000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18081:8081"

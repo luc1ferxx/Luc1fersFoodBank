@@ -186,7 +186,8 @@ jobs:
         run: |
           images=$( { grep -hE '^FROM ' Dockerfile backend/Dockerfile | awk '{print $2}';
                       grep -hE '^[[:space:]]*image:[[:space:]]*[a-z]' backend/docker-compose.yml \
-                        deploy/observability/docker-compose.yml load-tests/catalog-bench.compose.yml | awk '{print $2}'; } \
+                        deploy/observability/docker-compose.yml load-tests/catalog-bench.compose.yml \
+                        load-tests/bench/compose.yml | awk '{print $2}'; } \
                     | grep -v '\$' | sort -u )
           missing=0
           for image in $images; do
