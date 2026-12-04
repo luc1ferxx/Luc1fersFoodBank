@@ -563,7 +563,14 @@ from a cache that a test run filled, so every shard runs `resolveCiDependencies`
 tests: the task downloads the packaged jar's classpath (`org.jetbrains:annotations` is 13.0 there and 17.0.0 on the test
 classpath), JaCoCo's report libraries and the SpotBugs engine with its SLF4J provider, and a job that resolves another
 configuration which no test run resolves adds it to that task. Checked on a new Gradle home: after a shard's command,
-`bootJar`, `jacocoTestReport` and `spotbugsMain` pass with `--offline`, and without the task all three fail there. The
+`bootJar`, `jacocoTestReport` and `spotbugsMain` pass with `--offline`, and without the task all three fail there.
+`--offline` hides one more request, though: the dependency-management plugin emulated the POMs' exclusions by fetching
+every POM again as a file, which a shard's cache held only for the modules of its own classpaths, so online those jobs
+still asked Maven Central for three POMs (`annotations-13.0`, `asm-9.8`, `commons-io-2.22.0`) on every run, and a
+`429` there once kept `package-backend` waiting 4.5 minutes. `applyMavenExclusions = false` (`backend/build.gradle`)
+turns that off; Gradle applies the exclusions itself, and every configuration resolves to the same components and
+files. Check such a change online with `--info`: no "Cached resource" or "Downloading" line may follow a shard's
+command. The
 key is the hash of `backend/*.gradle` and the wrapper properties; when they change, `restore-keys` brings back the
 newest earlier cache of the branch or of the default branch, so a job downloads only what changed (on `master` the first
 run after such a merge falls back to master's previous cache). A cache is restored only by a step with the same path
