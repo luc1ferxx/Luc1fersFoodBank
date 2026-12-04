@@ -33,11 +33,13 @@ jobs:
 
   # The test classes are split over several runners (-PtestShard=i/N, backend/build.gradle); each shard uploads its
   # results and its JaCoCo data, and backend-coverage merges the data for the coverage gate. SpotBugs runs on its own.
-  # Only these shards save the Gradle dependency cache: setup-java saves it once per key, from the first job that
-  # finishes, and a job that never resolves the test classpath (SpotBugs is the fastest) would save one without the
-  # test dependencies, which every shard then downloads from Maven Central on every run. So each other job that sets
-  # `cache: gradle`, here and in codeql.yml, restores it with `cache-read-only: true`, and the shards run
-  # resolveCiDependencies (backend/build.gradle) before the tests, which downloads what only those jobs resolve.
+  # Only these shards save the Gradle dependency cache (actions/cache); every other Gradle job, here and in codeql.yml,
+  # restores it with actions/cache/restore. A cache is saved once per key, by the first job that finishes, so one saved
+  # by a job that never resolves the test classpath would make every shard download it from Maven Central on every
+  # run; and the shards run resolveCiDependencies (backend/build.gradle) before the tests, so the cache also holds
+  # what only the other jobs resolve. The key is the hash of the build files; when they change, restore-keys brings
+  # back the previous cache and only what changed is downloaded. backend/gradle.properties gives Gradle's retry of a
+  # 429 about a minute.
   backend-test:
     runs-on: ubuntu-latest
     strategy:
@@ -55,7 +57,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ci-gradle-${{ runner.os }}-
       - run: chmod +x gradlew
       # Testcontainers needs the runner's Docker.
       - name: Tests (shard ${{ matrix.shard }} of ${{ env.SHARDS }})
@@ -92,8 +100,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
-          cache-read-only: true # the test shards save it (see backend-test)
+      - uses: actions/cache/restore@v6 # the test shards save it (see backend-test)
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ci-gradle-${{ runner.os }}-
       - run: chmod +x gradlew
       - name: Download the shards' coverage data
         uses: actions/download-artifact@v8
@@ -140,8 +153,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
-          cache-read-only: true # the test shards save it (see backend-test)
+      - uses: actions/cache/restore@v6 # the test shards save it (see backend-test)
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ci-gradle-${{ runner.os }}-
       - run: chmod +x gradlew
       - name: SpotBugs
         run: ./gradlew spotbugsMain -x buildFrontend -x syncFrontendBuild --no-daemon
@@ -244,8 +262,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
-          cache-read-only: true # the test shards save it (see backend-test)
+      - uses: actions/cache/restore@v6 # the test shards save it (see backend-test)
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ci-gradle-${{ runner.os }}-
       - uses: actions/setup-node@v7
         with:
           node-version: 24

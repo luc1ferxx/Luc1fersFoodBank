@@ -40,6 +40,14 @@ jobs:
         # GHCR repository names must be lowercase.
         run: echo "name=ghcr.io/${OWNER,,}/onlineorder" >> "$GITHUB_OUTPUT"
 
+      # The jar CI's package-backend job built from this commit, so the image build runs no Gradle and downloads no
+      # dependency (a build from source inside Docker would fetch them all from Maven Central, which can answer 429).
+      - name: Jar from CI
+        uses: actions/download-artifact@v8
+        with:
+          name: onlineorder-bootjar
+          path: backend/build/libs
+
       - uses: docker/setup-buildx-action@v4
 
       - id: meta
@@ -55,8 +63,8 @@ jobs:
       - name: Build image for scanning
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: ./Dockerfile
+          context: backend
+          file: backend/Dockerfile
           load: true
           push: false
           tags: ${{ steps.image.outputs.name }}:scan
@@ -115,13 +123,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same Dockerfile and build cache as the scanned image, so every layer comes from the cache.
+      # Same Dockerfile, jar and build cache as the scanned image, so every layer comes from the cache.
       - name: Push image
         id: push
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: ./Dockerfile
+          context: backend
+          file: backend/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

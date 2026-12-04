@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1.7
 
 # Image from a jar built beforehand on the host: cd backend && ./gradlew bootJar, then docker build backend.
-# The root Dockerfile builds from source and is the one CI and the release use; this one shares its runtime:
-# the project's Java 21 on a pinned JRE base, Spring Boot layers, a non-root user and container-aware JVM flags.
+# The release builds its image from this file, with the jar CI built. The root Dockerfile builds from source on the
+# same runtime: the project's Java 21 on a pinned JRE base, Spring Boot layers, a non-root user and container-aware
+# JVM flags.
 # For another architecture than the host's, pass it to the build: docker build --platform linux/amd64 backend
 
 # --- 1. Spring Boot layer extraction ---

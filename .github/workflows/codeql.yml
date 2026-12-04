@@ -37,10 +37,17 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
-          # Restore only: this job compiles the main classes, and a cache it saved would lack the test dependencies
-          # that ci.yml's test shards need (see backend-test there).
-          cache-read-only: true
+
+      # Restore only: ci.yml's test shards save this cache (see backend-test there); one saved here would lack the
+      # test dependencies.
+      - uses: actions/cache/restore@v6
+        if: matrix.language == 'java-kotlin'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ci-gradle-${{ runner.os }}-
 
       - uses: github/codeql-action/init@v4
         with:
