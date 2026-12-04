@@ -553,7 +553,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
   startup).
 - `frontend-build`: `npm ci`, `npm run typecheck` (strict TypeScript), `npm run lint`, `npm test`, `npm run build`.
 
-The Gradle dependency cache (`~/.gradle/caches` and `~/.gradle/wrapper`) is kept with `actions/cache`, and only the
+The Gradle dependency cache (`~/.gradle/caches`) is kept with `actions/cache`, and only the
 `backend-test` shards save it. A cache is saved once per key, from the first job that finishes. A job that does not
 resolve the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard
 would then download them from Maven Central on every run, which answers `429` now and then. So every other Gradle job,
@@ -566,12 +566,16 @@ configuration which no test run resolves adds it to that task. Checked on a new 
 `bootJar`, `jacocoTestReport` and `spotbugsMain` pass with `--offline`, and without the task all three fail there. The
 key is the hash of `backend/*.gradle` and the wrapper properties; when they change, `restore-keys` brings back the
 newest earlier cache of the branch or of the default branch, so a job downloads only what changed (on `master` the first
-run after such a merge falls back to master's previous cache). The release's image packages the jar `package-backend`
-built and runs no Gradle (section 6). `backend/gradle.properties` raises Gradle's retry of a download that got a `429`
-from 3 attempts within 3 s to 6 attempts within about a minute (`org.gradle.internal.repository.max.tentatives` and
-`.initial.backoff`, internal properties of Gradle; after a Gradle upgrade, check they still apply against a server that
-answers `429`, as done for 9.9.2). A job that fails within a minute on `429` or "Could not resolve" from
-`repo.maven.apache.org` ran no test: rerun the failed job.
+run after such a merge falls back to master's previous cache). A cache is restored only by a step with the same path
+list, written the same way, so the path is `/home/runner/.gradle/caches`, as `setup-java` wrote it, and a second
+restore key, `setup-java-Linux-x64-gradle-`, brings back the caches `setup-java` saved before this layout (the first
+run of the new layout started with no cache, and two of its jobs failed on `429`); drop that key once master has a
+`ci-gradle-` cache. The Gradle distribution is not cached: the wrapper downloads it from `services.gradle.org`. The
+release's image packages the jar `package-backend` built and runs no Gradle (section 6). `backend/gradle.properties`
+raises Gradle's retry of a download that got a `429` from 3 attempts within 3 s to 8 attempts within about four
+minutes (`org.gradle.internal.repository.max.tentatives` and `.initial.backoff`, internal properties of Gradle; after a
+Gradle upgrade, check they still apply against a server that answers `429`, as done for 9.9.2). A job that fails within
+five minutes on `429` or "Could not resolve" from `repo.maven.apache.org` ran no test: rerun the failed job.
 
 Other workflows:
 

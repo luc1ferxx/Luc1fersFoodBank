@@ -43,11 +43,11 @@ jobs:
       - uses: actions/cache/restore@v6
         if: matrix.language == 'java-kotlin'
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
+          path: /home/runner/.gradle/caches
           key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: ci-gradle-${{ runner.os }}-
+          restore-keys: |
+            ci-gradle-${{ runner.os }}-
+            setup-java-Linux-x64-gradle-
 
       - uses: github/codeql-action/init@v4
         with:
