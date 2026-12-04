@@ -528,7 +528,8 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 
 `.github/workflows/ci.yml` (push to main/master, pull requests, and called by the release):
 
-- `backend-test`: 4 shards, each `./gradlew test -PtestShard=i/4 -x buildFrontend -x syncFrontendBuild --no-daemon`
+- `backend-test`: 4 shards, each
+  `./gradlew resolveCiDependencies test -PtestShard=i/4 -x buildFrontend -x syncFrontendBuild --no-daemon`
   on its own runner (a round-robin slice of the test classes, `backend/build.gradle`; the classes also run in 2 JVMs
   per runner). Testcontainers suites run on the runner's Docker. JUnit XML and the HTML test report of each shard are
   uploaded as `backend-test-reports-<shard>`, also on failure, and its JaCoCo file as `backend-jacoco-<shard>`.
@@ -555,9 +556,15 @@ saves it once per key, a hash of the Gradle build files, from the first job that
 the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard would
 then download them from Maven Central on every run, which answers `429` now and then. So every other job that sets
 `cache: gradle`, in `ci.yml` and in `codeql.yml`, restores it with `cache-read-only: true`, and a new job needs that
-line too. What only those jobs resolve (the SpotBugs engine, JaCoCo's report libraries) is not in the cache and is
-downloaded by them each time. A job that fails within a minute on `429` or "Could not resolve" from
-`repo.maven.apache.org` ran no test: rerun the failed job.
+line too. What only those jobs resolve would be missing from a cache that a test run filled, so every shard runs
+`resolveCiDependencies` (`backend/build.gradle`) before its tests: the task downloads the packaged jar's classpath
+(`org.jetbrains:annotations` is 13.0 there and 17.0.0 on the test classpath), JaCoCo's report libraries and the
+SpotBugs engine with its SLF4J provider, and a job that resolves another configuration which no test run resolves
+adds it to that task. Checked on a new Gradle home: after a shard's command, `bootJar`, `jacocoTestReport` and
+`spotbugsMain` pass with `--offline`, and without the task all three fail there. Two downloads remain: after a change
+to the Gradle build files the key is new, and every job downloads what it needs until a shard has saved the new
+cache; and the release's image build runs Gradle inside Docker without this cache. A job that fails within a minute
+on `429` or "Could not resolve" from `repo.maven.apache.org` ran no test: rerun the failed job.
 
 Other workflows:
 
