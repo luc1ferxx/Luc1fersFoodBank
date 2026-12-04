@@ -284,3 +284,17 @@ tasks.withType(com.github.spotbugs.snom.SpotBugsTask).configureEach {
         }
     }
 }
+
+
+// CI's Gradle dependency cache is saved by a test shard and only restored by the other jobs (.github/workflows/ci.yml,
+// backend-test), so the shards run this task before the tests. It downloads what those jobs resolve and a test run
+// does not: the packaged jar's classpath (bootJar; one module's version differs from the tests'), JaCoCo's report
+// libraries (jacocoTestReport) and the SpotBugs engine with its SLF4J provider (spotbugsMain). A job that resolves
+// another configuration which no test run resolves adds it here.
+tasks.register('resolveCiDependencies') {
+    def classpaths = files(configurations.runtimeClasspath, configurations.jacocoAnt, configurations.spotbugs,
+            configurations.spotbugsSlf4j)
+    doLast {
+        logger.lifecycle("Resolved ${classpaths.files.size()} files for CI's restore-only jobs")
+    }
+}

@@ -36,7 +36,8 @@ jobs:
   # Only these shards save the Gradle dependency cache: setup-java saves it once per key, from the first job that
   # finishes, and a job that never resolves the test classpath (SpotBugs is the fastest) would save one without the
   # test dependencies, which every shard then downloads from Maven Central on every run. So each other job that sets
-  # `cache: gradle`, here and in codeql.yml, restores it with `cache-read-only: true`.
+  # `cache: gradle`, here and in codeql.yml, restores it with `cache-read-only: true`, and the shards run
+  # resolveCiDependencies (backend/build.gradle) before the tests, which downloads what only those jobs resolve.
   backend-test:
     runs-on: ubuntu-latest
     strategy:
@@ -59,7 +60,7 @@ jobs:
       # Testcontainers needs the runner's Docker.
       - name: Tests (shard ${{ matrix.shard }} of ${{ env.SHARDS }})
         run: >-
-          ./gradlew test -PtestShard=${{ matrix.shard }}/${{ env.SHARDS }}
+          ./gradlew resolveCiDependencies test -PtestShard=${{ matrix.shard }}/${{ env.SHARDS }}
           -x buildFrontend -x syncFrontendBuild --no-daemon
       - name: Upload test reports
         if: always()
