@@ -574,10 +574,8 @@ command. The
 key is the hash of `backend/*.gradle` and the wrapper properties; when they change, `restore-keys` brings back the
 newest earlier cache of the branch or of the default branch, so a job downloads only what changed (on `master` the first
 run after such a merge falls back to master's previous cache). A cache is restored only by a step with the same path
-list, written the same way, so the path is `/home/runner/.gradle/caches`, as `setup-java` wrote it, and a second
-restore key, `setup-java-Linux-x64-gradle-`, brings back the caches `setup-java` saved before this layout (the first
-run of the new layout started with no cache, and two of its jobs failed on `429`); drop that key once master has a
-`ci-gradle-` cache. The Gradle distribution is not cached: the wrapper downloads it from `services.gradle.org`. The
+list, written the same way, so every step names `/home/runner/.gradle/caches` exactly (the path `setup-java` used, so
+the first run of this layout could restore its caches; another spelling starts with no cache). The Gradle distribution is not cached: the wrapper downloads it from `services.gradle.org`. The
 release's image packages the jar `package-backend` built and runs no Gradle (section 6). `backend/gradle.properties`
 raises Gradle's retry of a download that got a `429` from 3 attempts within 3 s to 8 attempts within about four
 minutes (`org.gradle.internal.repository.max.tentatives` and `.initial.backoff`, internal properties of Gradle; after a

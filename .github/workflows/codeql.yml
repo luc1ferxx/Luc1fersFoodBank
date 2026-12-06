@@ -47,7 +47,6 @@ jobs:
           key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ci-gradle-${{ runner.os }}-
-            setup-java-Linux-x64-gradle-
 
       - uses: github/codeql-action/init@v4
         with:
