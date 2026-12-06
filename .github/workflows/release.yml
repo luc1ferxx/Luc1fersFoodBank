@@ -68,8 +68,6 @@ jobs:
           load: true
           push: false
           tags: ${{ steps.image.outputs.name }}:scan
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       # Fails the release on HIGH or CRITICAL vulnerabilities that have a fix available. Accepted exceptions go in
       # .trivyignore with a reason and an expiry date.
@@ -77,6 +75,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.75.0
+          cache: "false"
           image-ref: ${{ steps.image.outputs.name }}:scan
           scanners: vuln
           severity: HIGH,CRITICAL
@@ -90,6 +89,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.75.0
+          cache: "false"
           image-ref: ${{ steps.image.outputs.name }}:scan
           scanners: vuln
           severity: HIGH,CRITICAL
@@ -123,7 +123,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same Dockerfile, jar and build cache as the scanned image, so every layer comes from the cache.
+      # Same builder, Dockerfile and jar as the scanned image, so every layer comes from the builder's own cache. The
+      # release saves no Actions cache (no cache-to here, cache: false on Trivy): a tag's caches can be restored only by
+      # that tag, so each release left about 2 GB that no later run could use.
       - name: Push image
         id: push
         uses: docker/build-push-action@v7
@@ -133,7 +135,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
           sbom: true
           provenance: mode=max
 

@@ -606,7 +606,9 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
    same commit (artifact `onlineorder-bootjar`), so it runs no Gradle and downloads no dependency, runs Trivy
    (`HIGH,CRITICAL`, fixable only, exit code 1; accepted exceptions go in `.trivyignore` with a reason and `exp:` date),
    uploads SARIF, writes an SPDX SBOM artifact, then pushes `ghcr.io/<owner>/onlineorder` (tag, semver, sha, `latest` on
-   the default branch) with SBOM and provenance attestations from the build cache.
+   the default branch) with SBOM and provenance attestations, its layers from the scan build in the same builder. The
+   release saves no Actions cache (Docker layers or Trivy's database): caches saved under a tag can be restored only by
+   that tag, so they took about 2 GB per release of the repository's 10 GB and served no later run.
 3. `deploy-staging` (environment `staging`): runs only when the repository variable `DEPLOY_ENABLED` is `true`
    (Settings > Secrets and variables > Actions > Variables). A job that names an environment records a deployment on
    GitHub when it starts, whether or not it applies anything, so without a cluster the job must not start and the
