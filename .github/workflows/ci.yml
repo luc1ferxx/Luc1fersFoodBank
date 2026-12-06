@@ -38,9 +38,8 @@ jobs:
   # by a job that never resolves the test classpath would make every shard download it from Maven Central on every
   # run; and the shards run resolveCiDependencies (backend/build.gradle) before the tests, so the cache also holds
   # what only the other jobs resolve. The key is the hash of the build files; when they change, restore-keys brings
-  # back the previous cache and only what changed is downloaded. The path is written the way setup-java wrote it
-  # (absolute, ~/.gradle/caches alone): a cache matches only the same path list, so the second restore key can bring
-  # back the caches setup-java saved before (shortcut: drop that key once master has a ci-gradle- cache).
+  # back the previous cache and only what changed is downloaded. A cache matches only the same path list, written the
+  # same way, so every step names /home/runner/.gradle/caches exactly; another spelling starts with no cache.
   # backend/gradle.properties gives Gradle's retry of a 429 about four minutes.
   backend-test:
     runs-on: ubuntu-latest
@@ -65,7 +64,6 @@ jobs:
           key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ci-gradle-${{ runner.os }}-
-            setup-java-Linux-x64-gradle-
       - run: chmod +x gradlew
       # Testcontainers needs the runner's Docker.
       - name: Tests (shard ${{ matrix.shard }} of ${{ env.SHARDS }})
@@ -108,7 +106,6 @@ jobs:
           key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ci-gradle-${{ runner.os }}-
-            setup-java-Linux-x64-gradle-
       - run: chmod +x gradlew
       - name: Download the shards' coverage data
         uses: actions/download-artifact@v8
@@ -161,7 +158,6 @@ jobs:
           key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ci-gradle-${{ runner.os }}-
-            setup-java-Linux-x64-gradle-
       - run: chmod +x gradlew
       - name: SpotBugs
         run: ./gradlew spotbugsMain -x buildFrontend -x syncFrontendBuild --no-daemon
@@ -270,7 +266,6 @@ jobs:
           key: ci-gradle-${{ runner.os }}-${{ hashFiles('backend/*.gradle', 'backend/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ci-gradle-${{ runner.os }}-
-            setup-java-Linux-x64-gradle-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
