@@ -723,6 +723,12 @@ describe("after-sales", () => {
     expect(backend.callsTo("GET", "/after-sales/cases")[0]?.signal?.aborted).toBe(true);
   });
 
+  // usePolling arms its interval in an effect, which can run a task after the render a waitFor
+  // saw, so advancing the fake clock at once could find no interval. Three are armed then: the
+  // notifications poll, the case's countdown clock (useNow) and the overview poll. vi.waitFor
+  // polls on real timers; Testing Library's waitFor would add a fake interval of its own.
+  const overviewPollingArmed = () => vi.waitFor(() => expect(vi.getTimerCount()).toBe(3));
+
   it("polls a refund in progress and stops once it is refunded", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = installFakeBackend({ user: demoUser });
@@ -748,6 +754,7 @@ describe("after-sales", () => {
     expect(within(request).getByText("Refund of $6.39: Pending")).toBeInTheDocument();
     expect(overviewReads()).toBe(1);
 
+    await overviewPollingArmed();
     act(() => {
       vi.advanceTimersByTime(AFTER_SALES_POLL_MS);
     });
@@ -807,6 +814,7 @@ describe("after-sales", () => {
       last_error: "Gateway timeout",
       next_attempt_at: null,
     });
+    await overviewPollingArmed();
     act(() => {
       vi.advanceTimersByTime(AFTER_SALES_POLL_MS);
     });
@@ -838,6 +846,7 @@ describe("after-sales", () => {
     );
     expect(within(request).queryByRole("status")).toBeNull();
     expect(overviewReads()).toBe(3);
+    await overviewPollingArmed();
     act(() => {
       vi.advanceTimersByTime(AFTER_SALES_POLL_MS);
     });

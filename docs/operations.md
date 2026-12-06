@@ -9,7 +9,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | Dashboards and alert rules | `deploy/observability/grafana/dashboards/`, `deploy/observability/prometheus/alerts.yml` |
 | Kubernetes | `deploy/k8s/` (kustomize base + `staging` and `prod` overlays) |
 | Read replicas (read/write splitting) | `backend/src/main/java/io/github/luc1ferxx/foodbank/datasource/`, section 11 |
-| Image, heap dumps, runbook for out of memory, high CPU and deadlocks | `Dockerfile`, section 3 |
+| Image, heap dumps, runbook for out of memory, high CPU and deadlocks | `backend/Dockerfile`, `Dockerfile`, section 3 |
 | Time zone (the server runs in UTC) | `OnlineOrderApplication.main`, section 3 |
 | CI and CD | `.github/workflows/`, `.trivyignore` |
 | Event contracts, per-aggregate order | section 8 |
@@ -322,7 +322,9 @@ Rate limiter failing open (`OnlineOrderRateLimiterFailingOpen`, docs/correctness
 
 ## 3. Container image
 
-The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
+The release publishes the image of `backend/Dockerfile`, built from the jar CI built (section 6); the
+root `Dockerfile` builds the same runtime from source, and no workflow builds it, so build it once locally after
+changing it. The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
 `npm run build`), the jar in `gradle:9.9.3-jdk21-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
 `eclipse-temurin:21.0.13.1_2-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0
@@ -330,9 +332,9 @@ stage's build output is embedded instead), extracts Spring Boot layers with `-Dj
 -XX:HeapDumpGzipLevel=1 -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to change them). Ports: 8080
 application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
 
-`backend/Dockerfile` packages a jar built beforehand (`cd backend && ./gradlew bootJar`, then `docker build backend`)
-on the same pinned Java 21 runtime, layered and non-root. Use `docker build --platform linux/amd64 backend` to build
-for another architecture.
+`backend/Dockerfile` packages a jar built beforehand (`cd backend && ./gradlew bootJar`, then `docker build backend`) on
+the same pinned Java 21 runtime, layered and non-root. The release builds its image this way, from the jar CI built
+(section 6). Use `docker build --platform linux/amd64 backend` to build for another architecture.
 
 **Collector and memory.** Left alone, the JVM picks its collector by the size of the container: with less than
 1792 MB of memory, or a single CPU, it takes Serial, otherwise G1. The base and staging pods (1Gi) would have run
@@ -551,20 +553,36 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
   startup).
 - `frontend-build`: `npm ci`, `npm run typecheck` (strict TypeScript), `npm run lint`, `npm test`, `npm run build`.
 
-Only the `backend-test` shards save the Gradle dependency cache (`cache: gradle` of `actions/setup-java`). The action
-saves it once per key, a hash of the Gradle build files, from the first job that finishes. A job that does not resolve
-the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard would
-then download them from Maven Central on every run, which answers `429` now and then. So every other job that sets
-`cache: gradle`, in `ci.yml` and in `codeql.yml`, restores it with `cache-read-only: true`, and a new job needs that
-line too. What only those jobs resolve would be missing from a cache that a test run filled, so every shard runs
-`resolveCiDependencies` (`backend/build.gradle`) before its tests: the task downloads the packaged jar's classpath
-(`org.jetbrains:annotations` is 13.0 there and 17.0.0 on the test classpath), JaCoCo's report libraries and the
-SpotBugs engine with its SLF4J provider, and a job that resolves another configuration which no test run resolves
-adds it to that task. Checked on a new Gradle home: after a shard's command, `bootJar`, `jacocoTestReport` and
-`spotbugsMain` pass with `--offline`, and without the task all three fail there. Two downloads remain: after a change
-to the Gradle build files the key is new, and every job downloads what it needs until a shard has saved the new
-cache; and the release's image build runs Gradle inside Docker without this cache. A job that fails within a minute
-on `429` or "Could not resolve" from `repo.maven.apache.org` ran no test: rerun the failed job.
+The Gradle dependency cache (`~/.gradle/caches`) is kept with `actions/cache`, and only the
+`backend-test` shards save it. A cache is saved once per key, from the first job that finishes. A job that does not
+resolve the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard
+would then download them from Maven Central on every run, which answers `429` now and then. So every other Gradle job,
+in `ci.yml` and in `codeql.yml`, restores it with `actions/cache/restore`, and a new job does the same (the dependency
+graph job of `dependency-review.yml` keeps the cache of `gradle/actions`). What only those jobs resolve would be missing
+from a cache that a test run filled, so every shard runs `resolveCiDependencies` (`backend/build.gradle`) before its
+tests: the task downloads the packaged jar's classpath (`org.jetbrains:annotations` is 13.0 there and 17.0.0 on the test
+classpath), JaCoCo's report libraries and the SpotBugs engine with its SLF4J provider, and a job that resolves another
+configuration which no test run resolves adds it to that task. Checked on a new Gradle home: after a shard's command,
+`bootJar`, `jacocoTestReport` and `spotbugsMain` pass with `--offline`, and without the task all three fail there.
+`--offline` hides one more request, though: the dependency-management plugin emulated the POMs' exclusions by fetching
+every POM again as a file, which a shard's cache held only for the modules of its own classpaths, so online those jobs
+still asked Maven Central for three POMs (`annotations-13.0`, `asm-9.8`, `commons-io-2.22.0`) on every run, and a
+`429` there once kept `package-backend` waiting 4.5 minutes. `applyMavenExclusions = false` (`backend/build.gradle`)
+turns that off; Gradle applies the exclusions itself, and every configuration resolves to the same components and
+files. Check such a change online with `--info`: no "Cached resource" or "Downloading" line may follow a shard's
+command. The
+key is the hash of `backend/*.gradle` and the wrapper properties; when they change, `restore-keys` brings back the
+newest earlier cache of the branch or of the default branch, so a job downloads only what changed (on `master` the first
+run after such a merge falls back to master's previous cache). A cache is restored only by a step with the same path
+list, written the same way, so the path is `/home/runner/.gradle/caches`, as `setup-java` wrote it, and a second
+restore key, `setup-java-Linux-x64-gradle-`, brings back the caches `setup-java` saved before this layout (the first
+run of the new layout started with no cache, and two of its jobs failed on `429`); drop that key once master has a
+`ci-gradle-` cache. The Gradle distribution is not cached: the wrapper downloads it from `services.gradle.org`. The
+release's image packages the jar `package-backend` built and runs no Gradle (section 6). `backend/gradle.properties`
+raises Gradle's retry of a download that got a `429` from 3 attempts within 3 s to 8 attempts within about four
+minutes (`org.gradle.internal.repository.max.tentatives` and `.initial.backoff`, internal properties of Gradle; after a
+Gradle upgrade, check they still apply against a server that answers `429`, as done for 9.9.2). A job that fails within
+five minutes on `429` or "Could not resolve" from `repo.maven.apache.org` ran no test: rerun the failed job.
 
 Other workflows:
 
@@ -584,10 +602,13 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
 `.github/workflows/release.yml` on a `v*` tag or manual run:
 
 1. `ci`: the whole CI workflow.
-2. `publish-image`: builds the image, runs Trivy (`HIGH,CRITICAL`, fixable only, exit code 1; accepted exceptions go
-   in `.trivyignore` with a reason and `exp:` date), uploads SARIF, writes an SPDX SBOM artifact, then pushes
-   `ghcr.io/<owner>/onlineorder` (tag, semver, sha, `latest` on the default branch) with SBOM and provenance
-   attestations from the build cache.
+2. `publish-image`: builds the image from `backend/Dockerfile` with the jar CI's `package-backend` job built from the
+   same commit (artifact `onlineorder-bootjar`), so it runs no Gradle and downloads no dependency, runs Trivy
+   (`HIGH,CRITICAL`, fixable only, exit code 1; accepted exceptions go in `.trivyignore` with a reason and `exp:` date),
+   uploads SARIF, writes an SPDX SBOM artifact, then pushes `ghcr.io/<owner>/onlineorder` (tag, semver, sha, `latest` on
+   the default branch) with SBOM and provenance attestations, its layers from the scan build in the same builder. The
+   release saves no Actions cache (Docker layers or Trivy's database): caches saved under a tag can be restored only by
+   that tag, so they took about 2 GB per release of the repository's 10 GB and served no later run.
 3. `deploy-staging` (environment `staging`): runs only when the repository variable `DEPLOY_ENABLED` is `true`
    (Settings > Secrets and variables > Actions > Variables). A job that names an environment records a deployment on
    GitHub when it starts, whether or not it applies anything, so without a cluster the job must not start and the

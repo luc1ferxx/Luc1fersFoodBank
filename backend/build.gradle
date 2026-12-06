@@ -32,6 +32,12 @@ repositories {
 // entries went that way with Spring Boot 4.1.2, which manages exactly those versions.
 
 dependencyManagement {
+    // Gradle applies the exclusions in the dependencies' POMs itself. The plugin's own emulation of them resolved every
+    // POM again as a file, through 123 detached configurations, and in CI those POM files were not in the cache the
+    // test shards save, so bootJar and spotbugsMain asked Maven Central for some of them on every run (a 429 there
+    // kept package-backend waiting 4.5 minutes). Every configuration resolves to the same components and files
+    // without it.
+    applyMavenExclusions = false
     dependencies {
         // LZ4 codec of kafka-clients (CVE-2026-106451, fixed in 1.11.4); kafka-clients 4.4.0 still asks for 1.11.2.
         dependency 'at.yawk.lz4:lz4-java:1.14.1'

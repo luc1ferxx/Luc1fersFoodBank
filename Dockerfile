@@ -22,7 +22,7 @@ FROM gradle:9.9.3-jdk21-noble AS backend
 
 RUN install -d -o gradle -g gradle /workspace /workspace/backend /workspace/frontend
 WORKDIR /workspace/backend
-COPY --chown=gradle:gradle backend/settings.gradle backend/build.gradle ./
+COPY --chown=gradle:gradle backend/settings.gradle backend/build.gradle backend/gradle.properties ./
 COPY --chown=gradle:gradle backend/config config
 COPY --chown=gradle:gradle backend/src src
 # syncFrontendBuild copies ../frontend/build into the jar; the frontend stage already built it, so the npm-based
