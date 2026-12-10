@@ -528,7 +528,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 
 ## 5. CI gates
 
-`.github/workflows/ci.yml` (push to main/master, pull requests, and called by the release):
+`.github/workflows/ci.yml` (push to master, pull requests, and called by the release):
 
 - `backend-test`: 4 shards, each
   `./gradlew resolveCiDependencies test -PtestShard=i/4 -x buildFrontend -x syncFrontendBuild --no-daemon`
@@ -575,12 +575,32 @@ key is the hash of `backend/*.gradle` and the wrapper properties; when they chan
 newest earlier cache of the branch or of the default branch, so a job downloads only what changed (on `master` the first
 run after such a merge falls back to master's previous cache). A cache is restored only by a step with the same path
 list, written the same way, so every step names `/home/runner/.gradle/caches` exactly (the path `setup-java` used, so
-the first run of this layout could restore its caches; another spelling starts with no cache). The Gradle distribution is not cached: the wrapper downloads it from `services.gradle.org`. The
+the first run of this layout could restore its caches; another spelling starts with no cache). The Gradle distribution
+is not cached: the wrapper downloads it from `services.gradle.org` in every Gradle job of `ci.yml` and `codeql.yml`.
+`retries=5` and `retryBackOffMs=2000` in `backend/gradle/wrapper/gradle-wrapper.properties` give that download 6
+attempts with 2, 4, 8, 16 and 32 s between them, where one failed attempt used to fail the job. Keep each value a bare
+integer: the wrapper stops with a `NumberFormatException` on a space or a comment after it. The `wrapper` task keeps
+both lines (checked with 9.9.2). The
 release's image packages the jar `package-backend` built and runs no Gradle (section 6). `backend/gradle.properties`
 raises Gradle's retry of a download that got a `429` from 3 attempts within 3 s to 8 attempts within about four
 minutes (`org.gradle.internal.repository.max.tentatives` and `.initial.backoff`, internal properties of Gradle; after a
 Gradle upgrade, check they still apply against a server that answers `429`, as done for 9.9.2). A job that fails within
 five minutes on `429` or "Could not resolve" from `repo.maven.apache.org` ran no test: rerun the failed job.
+
+Every job of the four workflows has `timeout-minutes: 20`, and a new job gets the same line. The one exception is the
+release's `ci` job: a job that calls a workflow cannot carry the key, and the six jobs it starts have their own. The
+limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
+of it. No job has run longer than about 10 minutes and a test shard takes 2 to 5, so the limit only ends a hung job,
+which GitHub would otherwise let run for six hours. A job that hits the limit ends as cancelled, not as failed.
+
+The shards' JaCoCo files and the jar (`onlineorder-bootjar`) are kept for 30 days (`retention-days`; the reports for
+14, and the repository's default is 90). GitHub allows a re-run for 30 days, and "Re-run failed jobs" runs only the
+failed jobs and what depends on them, so it needs what the other jobs uploaded in the earlier attempt:
+`backend-coverage` merges the JaCoCo files of the shards that passed, and the release's `publish-image` takes the
+jar. Do not shorten the two. Without the jar `publish-image` fails at "Jar from CI". `backend-coverage` merges
+whatever it finds: with some files gone the gate fails on a lower number, not on a missing file, and with none left
+(no shard ran again) Gradle skips the report and the gate, so the job is green without a check (its summary says
+"No JaCoCo report was produced.").
 
 Other workflows:
 
@@ -603,10 +623,13 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
 2. `publish-image`: builds the image from `backend/Dockerfile` with the jar CI's `package-backend` job built from the
    same commit (artifact `onlineorder-bootjar`), so it runs no Gradle and downloads no dependency, runs Trivy
    (`HIGH,CRITICAL`, fixable only, exit code 1; accepted exceptions go in `.trivyignore` with a reason and `exp:` date),
-   uploads SARIF, writes an SPDX SBOM artifact, then pushes `ghcr.io/<owner>/onlineorder` (tag, semver, sha, `latest` on
-   the default branch) with SBOM and provenance attestations, its layers from the scan build in the same builder. The
-   release saves no Actions cache (Docker layers or Trivy's database): caches saved under a tag can be restored only by
-   that tag, so they took about 2 GB per release of the repository's 10 GB and served no later run.
+   uploads SARIF, writes an SPDX SBOM as an artifact of the run, then pushes `ghcr.io/<owner>/onlineorder` (tag, semver,
+   sha, `latest` on the default branch) with SBOM and provenance attestations, its layers from the scan build in the
+   same builder. The release saves no Actions cache (Docker layers or Trivy's database): caches saved under a tag can be
+   restored only by that tag, so they took about 2 GB per release of the repository's 10 GB and served no later run. The
+   SBOM step sets `upload-release-assets: false`: by default the action also attaches the file to the tag's GitHub
+   Release whenever that page exists (made before the run, or before a re-run of it), which the job's token may not do,
+   so the step would fail and nothing would be pushed.
 3. `deploy-staging` (environment `staging`): runs only when the repository variable `DEPLOY_ENABLED` is `true`
    (Settings > Secrets and variables > Actions > Variables). A job that names an environment records a deployment on
    GitHub when it starts, whether or not it applies anything, so without a cluster the job must not start and the

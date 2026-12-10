@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches:
-      - main
       - master
   pull_request:
   # The release workflow runs the same jobs before it publishes an image.
@@ -12,9 +11,13 @@ on:
 permissions:
   contents: read
 
+# Every job with steps, here and in the other workflows, has timeout-minutes: 20 (release.yml's ci job calls this file
+# and cannot carry the key). No job has run longer than about 10 minutes (a test shard takes 2 to 5), so the limit only
+# ends a hung job, which GitHub would otherwise let run for six hours.
 jobs:
   frontend-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
@@ -40,9 +43,11 @@ jobs:
   # what only the other jobs resolve. The key is the hash of the build files; when they change, restore-keys brings
   # back the previous cache and only what changed is downloaded. A cache matches only the same path list, written the
   # same way, so every step names /home/runner/.gradle/caches exactly; another spelling starts with no cache.
-  # backend/gradle.properties gives Gradle's retry of a 429 about four minutes.
+  # backend/gradle.properties gives Gradle's retry of a 429 about four minutes, and gradle-wrapper.properties lets the
+  # wrapper retry its own download of the Gradle distribution (retries, retryBackOffMs).
   backend-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -80,16 +85,21 @@ jobs:
             backend/build/reports/tests/test
           if-no-files-found: ignore
           retention-days: 14
+      # Kept for the 30 days in which GitHub allows a re-run: "Re-run failed jobs" does not run the shards that passed
+      # again, so backend-coverage needs their files from the earlier attempt. It merges whatever it finds: with some
+      # of them gone the gate would fail on a lower number, not on a missing file, and with none left Gradle skips the
+      # report and the gate, so the job would pass without a check.
       - name: Upload coverage data
         uses: actions/upload-artifact@v7
         with:
           name: backend-jacoco-${{ matrix.shard }}
           path: backend/build/jacoco/test.exec
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
 
   backend-coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: backend-test
     defaults:
       run:
@@ -143,6 +153,7 @@ jobs:
 
   backend-static:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -173,6 +184,7 @@ jobs:
   # Observability, Kubernetes and workflow configuration: the same checks as docs/operations.md.
   config-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Prometheus rules, rule tests and config
@@ -254,6 +266,7 @@ jobs:
   # Independent of the test jobs: the jar is only an artifact of the run, which is red anyway when a test fails.
   package-backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -279,7 +292,10 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew bootJar --no-daemon
+      # Read only by the release's publish-image job: in the same run, and again when "Re-run failed jobs" runs that
+      # job without this one. So it is kept for the 30 days in which GitHub allows a re-run, not the repository's 90.
       - uses: actions/upload-artifact@v7
         with:
           name: onlineorder-bootjar
           path: backend/build/libs/*.jar
+          retention-days: 30

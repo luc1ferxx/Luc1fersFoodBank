@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # No timeout-minutes on this job: one that calls a workflow cannot carry it, and ci.yml's jobs have their own.
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
@@ -23,6 +24,7 @@ jobs:
   publish-image:
     needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -109,6 +111,9 @@ jobs:
           sarif_file: trivy-results.sarif
           category: trivy-image
 
+      # The SBOM is an artifact of the run only. Left at its default, upload-release-assets would also attach it to the
+      # tag's GitHub Release whenever that page exists (made before the run, or before a re-run), which this job's
+      # token may not do: the step would fail and nothing would be pushed.
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -116,6 +121,7 @@ jobs:
           format: spdx-json
           output-file: onlineorder-sbom.spdx.json
           artifact-name: onlineorder-sbom.spdx.json
+          upload-release-assets: false
 
       - uses: docker/login-action@v4
         with:
@@ -151,6 +157,7 @@ jobs:
     needs: publish-image
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: staging
       url: https://staging.onlineorder.example.com
@@ -200,6 +207,7 @@ jobs:
     needs: [publish-image, deploy-staging]
     if: needs.deploy-staging.outputs.deployed == 'true' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: production
       url: https://onlineorder.example.com
