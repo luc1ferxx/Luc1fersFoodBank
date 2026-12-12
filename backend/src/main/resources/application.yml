@@ -25,6 +25,11 @@ server:
     # virtual threads: Tomcat then has no thread pool of its own there.
     mbeanregistry:
       enabled: true
+  # gzip for the static files WebConfig serves, most of a page view's bytes. The JSON API stays as it was. Tomcat
+  # compresses nothing under 2 KB, and nothing with a strong ETag (the catalog's).
+  compression:
+    enabled: true
+    mime-types: text/javascript,text/css,image/svg+xml
 
 spring:
   application:
@@ -132,6 +137,10 @@ spring:
         # Security 7 (FactorGrantedAuthority, unknown to Spring Boot 3.5). Bump it when RedisSessionFormatTests
         # reports a change. REDIS_SESSION_NAMESPACE replaces only the prefix.
         namespace: ${REDIS_SESSION_NAMESPACE:onlineorder:session}:v2
+  mvc:
+    # The event names the session id and the user, so publishing it read the session of every request with a session
+    # cookie, public reads included. Nothing listens for it. WebConfig removes the other such lookup.
+    publish-request-handled-events: false
   cache:
     type: redis
     redis:

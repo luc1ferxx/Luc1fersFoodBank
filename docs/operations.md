@@ -650,6 +650,12 @@ the other namespace's keys expire after `SESSION_TIMEOUT` (30m). `RedisSessionFo
 changes the classes in a stored session; bump the namespace version then (details in
 `docs/spring-boot-4-migration.md`, "Sessions across releases").
 
+`SESSION_TIMEOUT` counts from a session's last signed-in request and, with read replicas, from its last catalog read
+that missed the cache, which looks the session up for routing. Nothing else in the page, `/static/**` or the catalog
+reads the session (`WebConfig`), so they do not renew it: an open ordering page stays signed in through its
+notification read while Auto-refresh is on and its tab is visible, not through menu browsing, and not through the
+push stream, which renews it only when it connects and lives 30m (`PUSH_STREAM_TIMEOUT`) like the session.
+
 A session also remembers its login's customer id (`CustomerService.getCustomerIdByEmail`; docs/correctness.md
 "Security and Abuse Controls"): two `java.lang.Long` attributes per login,
 `io.github.luc1ferxx.foodbank.service.CustomerService.CUSTOMER_ID:<email>` (the id) and
@@ -1331,8 +1337,10 @@ eventually consistent, at most `max-lag` behind (see the lag guard). Keep `stick
 margin for clock differences between pods (the window is measured on the wall clock of two pods); the application
 logs a warning at start-up when it is not. If the session cannot be read (Redis down or hung), the request's reads
 use the primary after that one failed lookup, and a write whose window cannot be stored still succeeds. During such
-an outage requests with a session cookie fail in Spring MVC anyway (it looks the session up for flash attributes on
-every request), with or without replicas; requests without one never touch Redis for routing.
+an outage a signed-in user's public reads keep working: a catalog read that misses the cache waits for that one
+lookup and reads the primary (`ReadReplicaSessionStoreOutageTests`), and nothing else in a public read looks the
+session up (`WebConfig`). The user's other requests fail in the session filter, with or without replicas; requests
+without a session cookie never touch Redis for routing.
 
 Reads do not go backwards within a request: its first replica-eligible read picks a replica and the request keeps
 it; if that replica drops out, or a read of the request had to use the primary, the rest of the request reads the
@@ -1436,8 +1444,9 @@ Tests: `ReadReplicaRoutingIntegrationTests` (a real primary and streaming replic
 `PostgresReplicationContainers` from the same two files) proves which transactions read the replica, read-your-writes,
 the lagging, stopped and hung cases, that a replica whose replay stops right after a write gets no read once the
 write is `max-lag` old, next to a hung second replica, and that the merchant's read on a push signal sees a consumer's
-write that the paused replica lacks; `ReadReplicaSessionStoreOutageTests` keeps catalog reads on the
-replica with Redis hung; `FulfilmentReplicaRoutingContainerTests` runs the whole order flow with routing on;
+write that the paused replica lacks; `ReadReplicaSessionStoreOutageTests` keeps catalog reads without a
+session cookie on the replica with Redis hung, and answers a signed-in one from the primary after its one failed
+session lookup; `FulfilmentReplicaRoutingContainerTests` runs the whole order flow with routing on;
 `ReplicaTargetTests` (the deadline on a virtual clock, with check rounds up to 5s), `ReplicaRouterTests`,
 `ReplicaLagMonitorTests`, `WalPositionHistoryTests`, `ReadYourWritesTrackerTests` and
 `ReadWriteRoutingConfigurationTests` cover the parts.
