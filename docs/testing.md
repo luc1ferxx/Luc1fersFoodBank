@@ -92,7 +92,7 @@ The test suite covers:
   that break each rule); producer and consumer validation, including dead-lettering on the first attempt end to end
   (`ContainerizedOrderFlowTests`); two publishers with induced failures never publishing an aggregate's events out of
   order, a `FAILED` head blocking its aggregate until retried or abandoned, a backlog drained in one run, and
-  sequences under concurrent writers (`OutboxAggregateOrderingPostgresTests`, on H2 `OutboxSequenceAllocatorH2Tests`); the V9 backlog numbering and head index (`OutboxAggregateSequenceMigration*Tests`);
+  sequences under concurrent writers (`OutboxAggregateOrderingPostgresTests`, on H2 `OutboxSequenceAllocatorH2Tests`); the V9 backlog numbering and head index, and the claim probing it per candidate when the statistics predate the backlog (`OutboxAggregateSequenceMigration*Tests`); the outbox cleanup reading only the expired rows (`OutboxCleanupQueryPlanTests`);
   consumers skipping stale events (`StaleEventPostgresIntegrationTests`)
 - staff accounts: provisioning, `GET /me`, the role matrix, deactivation on the next request, dispatch to active
   on-duty riders only, and a rider never reaching another rider's delivery (`StaffAccountsPostgresIntegrationTests`)
