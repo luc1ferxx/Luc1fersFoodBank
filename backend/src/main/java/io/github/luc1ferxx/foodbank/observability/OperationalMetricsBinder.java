@@ -22,7 +22,6 @@ public class OperationalMetricsBinder implements MeterBinder {
     private static final String OUTBOX_STATUS_PENDING = OutboxStatus.PENDING.name();
     private static final String OUTBOX_STATUS_PROCESSING = OutboxStatus.PROCESSING.name();
     private static final String OUTBOX_STATUS_FAILED = OutboxStatus.FAILED.name();
-    private static final String OUTBOX_STATUS_PUBLISHED = OutboxStatus.PUBLISHED.name();
     private static final String OUTBOX_STATUS_ABANDONED = OutboxStatus.ABANDONED.name();
 
     private static final String REPLAY_STATUS_PENDING = "PENDING";
@@ -48,7 +47,8 @@ public class OperationalMetricsBinder implements MeterBinder {
         bindOutboxStatus(registry, OUTBOX_STATUS_PENDING, "pending");
         bindOutboxStatus(registry, OUTBOX_STATUS_PROCESSING, "processing");
         bindOutboxStatus(registry, OUTBOX_STATUS_FAILED, "failed");
-        bindOutboxStatus(registry, OUTBOX_STATUS_PUBLISHED, "published");
+        // No "published" series: it counted most of the table on every scrape (11-30 ms per 500,000 rows) for a
+        // number no dashboard or alert reads.
         bindOutboxStatus(registry, OUTBOX_STATUS_ABANDONED, "abandoned");
 
         Gauge.builder("onlineorder.outbox.backlog", this::countOutboxBacklog)

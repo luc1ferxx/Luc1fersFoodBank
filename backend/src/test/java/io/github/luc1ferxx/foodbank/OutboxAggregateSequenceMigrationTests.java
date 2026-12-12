@@ -1,9 +1,11 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.repository.OutboxEventRepository;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.jdbc.repository.query.Query;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -33,29 +35,34 @@ class OutboxAggregateSequenceMigrationTests {
     private static final String INDEX_NAME = "idx_outbox_events_unpublished_aggregate";
 
     /**
-     * The claim exactly as OutboxEventRepository.lockNextBatchReadyToPublish sends it.
+     * The claim as OutboxEventRepository.lockNextBatchReadyToPublish sends it, its named parameters (pending status,
+     * processing status, stale-before, batch size) as JDBC placeholders.
      */
-    private static final String CLAIM = """
-            SELECT *
-            FROM outbox_events e
-            WHERE (
-                    e.status = ?
-                 OR (
-                        e.status = ?
-                    AND e.updated_at <= ?
-                 )
-              )
-              AND NOT EXISTS (
-                    SELECT 1
-                    FROM outbox_events earlier
-                    WHERE earlier.aggregate_type = e.aggregate_type
-                      AND earlier.aggregate_id = e.aggregate_id
-                      AND earlier.aggregate_sequence < e.aggregate_sequence
-                      AND earlier.status IN ('PENDING', 'PROCESSING', 'FAILED')
-              )
-            ORDER BY e.id
-            LIMIT ?
-            FOR UPDATE SKIP LOCKED
+    private static final String CLAIM = repositoryQuery(
+            "lockNextBatchReadyToPublish", String.class, String.class, LocalDateTime.class, int.class);
+
+    /**
+     * 20k published events of 4k orders (5 each).
+     */
+    private static final String PUBLISHED_HISTORY = """
+            INSERT INTO outbox_events (aggregate_type, aggregate_id, aggregate_sequence, event_id, topic,
+                                       event_key, event_type, payload, status, attempts, created_at,
+                                       updated_at, published_at)
+            SELECT 'ORDER', (g - 1) / 5 + 1, (g - 1) % 5 + 1, 'evt-' || g, 'order-events',
+                   CAST((g - 1) / 5 + 1 AS TEXT), 'order.paid', '{}', 'PUBLISHED', 1, now(), now(), now()
+            FROM generate_series(1, 20000) g
+            """;
+
+    /**
+     * A backlog of 2 events (sequences 6 and 7) for each of the orders 4001 to 4000 + {@code %d}.
+     */
+    private static final String BACKLOG = """
+            INSERT INTO outbox_events (aggregate_type, aggregate_id, aggregate_sequence, event_id, topic,
+                                       event_key, event_type, payload, status, attempts, created_at,
+                                       updated_at)
+            SELECT 'ORDER', 4000 + (g - 1) / 2 + 1, 6 + (g - 1) %% 2, 'backlog-' || g, 'order-events',
+                   CAST(4000 + (g - 1) / 2 + 1 AS TEXT), 'order.paid', '{}', 'PENDING', 0, now(), now()
+            FROM generate_series(1, 2 * %d) g
             """;
 
     @Container
@@ -180,48 +187,20 @@ class OutboxAggregateSequenceMigrationTests {
 
         try (Connection connection = connect()) {
             try (Statement statement = connection.createStatement()) {
-                // 20k published events of 4k orders (5 each), then a backlog of 2 events for each of 200 orders.
-                statement.execute("""
-                        INSERT INTO outbox_events (aggregate_type, aggregate_id, aggregate_sequence, event_id, topic,
-                                                   event_key, event_type, payload, status, attempts, created_at,
-                                                   updated_at, published_at)
-                        SELECT 'ORDER', (g - 1) / 5 + 1, (g - 1) % 5 + 1, 'evt-' || g, 'order-events',
-                               CAST((g - 1) / 5 + 1 AS TEXT), 'order.paid', '{}', 'PUBLISHED', 1, now(), now(), now()
-                        FROM generate_series(1, 20000) g
-                        """);
-                statement.execute("""
-                        INSERT INTO outbox_events (aggregate_type, aggregate_id, aggregate_sequence, event_id, topic,
-                                                   event_key, event_type, payload, status, attempts, created_at,
-                                                   updated_at)
-                        SELECT 'ORDER', 4000 + (g - 1) / 2 + 1, 6 + (g - 1) % 2, 'backlog-' || g, 'order-events',
-                               CAST(4000 + (g - 1) / 2 + 1 AS TEXT), 'order.paid', '{}', 'PENDING', 0, now(), now()
-                        FROM generate_series(1, 400) g
-                        """);
+                statement.execute(PUBLISHED_HISTORY);
+                statement.execute(BACKLOG.formatted(200));
                 statement.execute("ANALYZE outbox_events");
             }
 
-            // Whatever join the planner picks for the backlog at hand, it reads only unpublished rows: never the 20k
-            // published ones through a sequential scan or the primary key.
+            // The claim reads only unpublished rows: never the 20k published ones through a sequential scan or the
+            // primary key. NOT EXISTS stays a probe of the head index per candidate (its literal statuses match the
+            // index predicate).
             String planText = explainClaim(connection);
             Assertions.assertFalse(planText.contains("Seq Scan on outbox_events"), planText);
             Assertions.assertFalse(planText.contains("outbox_events_pkey"), planText);
             Assertions.assertTrue(planText.contains("idx_outbox_events_unpublished_id"),
                     "the claim should walk the unpublished rows by id:\n" + planText);
-
-            // As a per-row probe (the plan for a backlog much larger than a batch), NOT EXISTS uses the head index: its
-            // literal statuses match the index predicate.
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("SET enable_hashjoin = off");
-                statement.execute("SET enable_mergejoin = off");
-            }
-            String probePlan = explainClaim(connection);
-            Assertions.assertTrue(probePlan.contains("Index Only Scan using " + INDEX_NAME)
-                            || probePlan.contains("Index Scan using " + INDEX_NAME),
-                    "NOT EXISTS should probe " + INDEX_NAME + ":\n" + probePlan);
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("RESET enable_hashjoin");
-                statement.execute("RESET enable_mergejoin");
-            }
+            assertProbesTheHeadIndexPerCandidate(planText);
 
             // Only the head of each of the 200 backlogged orders is claimable.
             List<String> claimed = new ArrayList<>();
@@ -264,6 +243,57 @@ class OutboxAggregateSequenceMigrationTests {
 
 
     /**
+     * The usual state of a busy outbox: its statistics were gathered while nothing was pending, and auto-analyze waits
+     * until a tenth of the table changed, so a backlog that builds up meanwhile is invisible to the planner. NOT EXISTS
+     * must still probe the head index per candidate (OFFSET 0 ROWS). As an anti-join the planner chose a nested loop that
+     * read every unpublished entry for each candidate: 3.5 s per claim behind 100,000 pending events.
+     */
+    @Test
+    void claim_shouldProbeTheHeadIndexPerCandidateWhenTheStatisticsPredateTheBacklog() throws SQLException {
+        Flyway flyway = flyway(null);
+        flyway.clean();
+        flyway.migrate();
+
+        try (Connection connection = connect()) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(PUBLISHED_HISTORY);
+                statement.execute("ANALYZE outbox_events");
+                statement.execute(BACKLOG.formatted(1000));
+            }
+
+            assertProbesTheHeadIndexPerCandidate(explainClaim(connection));
+
+            // The batch is the head of each of the first 500 backlogged orders.
+            List<String> claimed = new ArrayList<>();
+            connection.setAutoCommit(false);
+            try (PreparedStatement claim = connection.prepareStatement(CLAIM)) {
+                bindClaim(claim);
+                try (ResultSet result = claim.executeQuery()) {
+                    while (result.next()) {
+                        claimed.add(result.getLong("aggregate_id") + ":" + result.getLong("aggregate_sequence"));
+                    }
+                }
+            }
+            connection.rollback();
+            Assertions.assertEquals(500, claimed.size());
+            Assertions.assertEquals("4001:6", claimed.get(0));
+            Assertions.assertEquals("4500:6", claimed.get(499));
+            Assertions.assertTrue(claimed.stream().allMatch(row -> row.endsWith(":6")), claimed::toString);
+        }
+    }
+
+
+    private static void assertProbesTheHeadIndexPerCandidate(String planText) {
+        Assertions.assertFalse(planText.contains("Anti Join"), planText);
+        Assertions.assertTrue(planText.contains("SubPlan"), planText);
+        Assertions.assertTrue(planText.contains("Scan using " + INDEX_NAME), planText);
+        Assertions.assertTrue(planText.contains(
+                        "Index Cond: ((aggregate_type = e.aggregate_type) AND (aggregate_id = e.aggregate_id)"),
+                "each probe should look up the candidate's aggregate in " + INDEX_NAME + ":\n" + planText);
+    }
+
+
+    /**
      * OutboxEventRepository.countWithPendingSuccessor with the id list replaced by {@code %s}.
      */
     private static final String SUCCESSOR_CHECK = """
@@ -301,6 +331,18 @@ class OutboxAggregateSequenceMigrationTests {
         statement.setString(2, "PROCESSING");
         statement.setTimestamp(3, Timestamp.valueOf(LocalDateTime.now().minusSeconds(30)));
         statement.setInt(4, 500);
+    }
+
+
+    private static String repositoryQuery(String method, Class<?>... parameterTypes) {
+        try {
+            return OutboxEventRepository.class.getMethod(method, parameterTypes)
+                    .getAnnotation(Query.class)
+                    .value()
+                    .replaceAll(":\\w+", "?");
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
 

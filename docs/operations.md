@@ -149,7 +149,7 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, Kafka cl
 | Metric (Prometheus name) | Meaning |
 | --- | --- |
 | `onlineorder_outbox_oldest_pending_age_seconds` | Age of the oldest PENDING/PROCESSING outbox event, 0 when none. One index entry of the V3 partial index per scrape |
-| `onlineorder_outbox_backlog`, `onlineorder_outbox_events{status}`, `onlineorder_outbox_failed` | Outbox rows by status (`abandoned`: FAILED events an operator gave up on, section 8) |
+| `onlineorder_outbox_backlog`, `onlineorder_outbox_events{status}`, `onlineorder_outbox_failed` | Outbox rows by status: `pending`, `processing`, `failed` and `abandoned` (FAILED events an operator gave up on, section 8). There is no `published` series: counting the published rows read most of the table on every scrape |
 | `onlineorder_outbox_publish_total{result}` | Publisher results |
 | `onlineorder_outbox_blocked_aggregates`, `onlineorder_outbox_blocked_events` | Aggregates (orders, deliveries) whose later events wait behind a FAILED event of theirs, and those events (section 8) |
 | `onlineorder_events_schema_violations_total{side,topic,event_type}` | Events that broke their published schema: `producer` (transaction rolled back, a bug) or `consumer` (dead-lettered without retries) |
@@ -1007,6 +1007,35 @@ as stale: the aggregate has no outbox row left that is not `PUBLISHED`, no consu
 `consumer_aggregate_sequences`, no stored dead letter, and its last event is older than the longest of
 `app.cleanup.outbox-retention`, `app.cleanup.processed-event-retention` and `app.cleanup.dead-letter-retention`. There
 is no cleanup job for it yet; archive or partition it together with `orders` when that becomes necessary.
+
+**A large outbox table.** Published events stay for `app.cleanup.outbox-retention` (7 days), so the table is mostly
+`PUBLISHED` rows. Its regular queries were measured on 500,000 of them (PostgreSQL 16.15, payloads of about 600
+bytes, each statement prepared as the JDBC driver prepares it, three runs each; custom plans, which PostgreSQL's
+default `plan_cache_mode` used throughout, and the generic plans of the deletes gave the same picture), before and
+after this change. The cleanup was measured with the claim's 100,000 pending events still in the table, so the old
+delete read 600,000 rows:
+
+| Query | Before | After |
+| --- | --- | --- |
+| The claim of 200, statistics gathered while nothing was pending, behind 2,000 / 10,000 / 100,000 pending events | 51-59 / 226-234 / 3,539-3,546 ms | 0.34-0.40 / 0.34-0.41 / 0.41-0.52 ms |
+| The claim with nothing pending, or behind 100,000 after `ANALYZE` | 0.03-0.05 / 0.43-0.52 ms | 0.02-0.04 / 0.41-0.48 ms |
+| The hourly cleanup when an hour of events (1,489) expired | 66-79 ms | 1.6-2.3 ms |
+| The same cleanup right after another pod's run, nothing left to delete | 63-72 ms | 0.01-0.09 ms |
+| A cleanup batch of 5,000 (half the table expired) | 5.1-7.8 ms | 5.0-6.0 ms |
+| The `published` series of `onlineorder_outbox_events`, per scrape | 11-30 ms | removed |
+
+Auto-analyze refreshes a table's statistics once about a tenth of it changed, so after a quiet period the planner
+believes nothing is pending, and a backlog that builds up (a Kafka outage, a publisher that was down) stays invisible
+to it for a while. It then ran the claim's `NOT EXISTS` as a nested-loop anti-join that reads every unpublished index
+entry for each candidate: the larger the backlog, the slower each claim and the slower the backlog drained, until the
+next auto-analyze. `OFFSET 0 ROWS` at the end of the subquery keeps it a probe of the head index per candidate,
+whatever the statistics say (`OutboxAggregateSequenceMigrationTests`). The cleanup filters on `updated_at`, which the
+publisher writes with the same value as `published_at` and which `idx_outbox_events_status_updated_id` holds, instead
+of on `published_at` alone, which no index holds: every pod runs it hourly on its own schedule, and a run finds only
+what expired since the previous run on any pod, at most about an hour of events (`OutboxCleanupQueryPlanTests`).
+Leave PostgreSQL's `plan_cache_mode` at its default `auto`: the claim's statuses are parameters, so its generic plan
+cannot use the partial index over unpublished ids and reads the published rows (84-198 ms here), while `auto` planned
+it per execution in every state measured, from an idle outbox to one that was all pending.
 
 **Mirroring the schemas into a schema registry.** The application validates against the schemas it ships and needs no
 registry. To make them discoverable for other teams, publish each file under a subject per event type, for example

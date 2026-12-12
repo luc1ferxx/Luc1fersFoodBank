@@ -119,6 +119,13 @@ public interface OutboxEventRepository extends ListCrudRepository<OutboxEventEnt
      * <p>The statuses in the NOT EXISTS are literals so that PostgreSQL can prove the partial index
      * idx_outbox_events_unpublished_aggregate (V9_1) applies: each probe reads the aggregate's few unpublished index
      * entries. Rows without a sequence (published before V9) are never an earlier event of anything.
+     *
+     * <p>OFFSET 0 ROWS keeps the NOT EXISTS a subquery, which PostgreSQL runs as that probe once per candidate.
+     * Without it the planner may turn it into an anti-join, and when the table's statistics date from a moment with
+     * nothing pending (auto-analyze waits until a tenth of the table changed) it picks a nested loop that reads every
+     * unpublished entry for each candidate: on 500,000 published rows a claim took 51-59 ms behind 2,000 pending
+     * events, 226-234 ms behind 10,000 and 3.5 s behind 100,000, against 0.3-0.5 ms with the clause
+     * (docs/operations.md section 8). H2 accepts the standard spelling as well.
      */
     @Query("""
             SELECT *
@@ -137,6 +144,7 @@ public interface OutboxEventRepository extends ListCrudRepository<OutboxEventEnt
                       AND earlier.aggregate_id = e.aggregate_id
                       AND earlier.aggregate_sequence < e.aggregate_sequence
                       AND earlier.status IN ('PENDING', 'PROCESSING', 'FAILED')
+                    OFFSET 0 ROWS
               )
             ORDER BY e.id
             LIMIT :batchSize
@@ -367,6 +375,14 @@ public interface OutboxEventRepository extends ListCrudRepository<OutboxEventEnt
     long countWithPendingSuccessor(List<Long> publishedIds);
 
 
+    /**
+     * Deletes up to {@code batchSize} events of {@code status} published before {@code publishedBefore}. It filters and
+     * orders on updated_at, which the publisher writes with the same value as published_at and which
+     * idx_outbox_events_status_updated_id (V1) holds, so a run reads only the expired rows. No index holds published_at:
+     * filtered on it alone, every hourly run on every instance read the whole table once fewer rows than a batch had
+     * expired (63-79 ms on 600,000 rows, docs/operations.md section 8). published_at stays in the filter, so no row
+     * goes before its retention ends.
+     */
     @Modifying
     @Query("""
             DELETE FROM outbox_events
@@ -374,8 +390,9 @@ public interface OutboxEventRepository extends ListCrudRepository<OutboxEventEnt
                 SELECT id
                 FROM outbox_events
                 WHERE status = :status
+                  AND updated_at < :publishedBefore
                   AND published_at < :publishedBefore
-                ORDER BY id
+                ORDER BY updated_at, id
                 LIMIT :batchSize
             )
             """)

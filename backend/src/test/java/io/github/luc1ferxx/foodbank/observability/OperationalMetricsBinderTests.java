@@ -25,7 +25,6 @@ class OperationalMetricsBinderTests {
         Mockito.when(outboxEventRepository.countByStatus("PENDING")).thenReturn(4L);
         Mockito.when(outboxEventRepository.countByStatus("PROCESSING")).thenReturn(2L);
         Mockito.when(outboxEventRepository.countByStatus("FAILED")).thenReturn(3L);
-        Mockito.when(outboxEventRepository.countByStatus("PUBLISHED")).thenReturn(11L);
         Mockito.when(outboxEventRepository.countByStatuses("PENDING", "PROCESSING")).thenReturn(6L);
         Mockito.when(deadLetterEventRepository.countByReplayStatuses("PENDING", "REPLAYING", "REPLAY_FAILED", "REPLAYED")).thenReturn(6L);
         Mockito.when(deadLetterEventRepository.countByReplayStatus("PENDING")).thenReturn(2L);
@@ -38,7 +37,6 @@ class OperationalMetricsBinderTests {
         Assertions.assertEquals(4.0, meterRegistry.get("onlineorder.outbox.events").tag("status", "pending").gauge().value());
         Assertions.assertEquals(2.0, meterRegistry.get("onlineorder.outbox.events").tag("status", "processing").gauge().value());
         Assertions.assertEquals(3.0, meterRegistry.get("onlineorder.outbox.events").tag("status", "failed").gauge().value());
-        Assertions.assertEquals(11.0, meterRegistry.get("onlineorder.outbox.events").tag("status", "published").gauge().value());
         Assertions.assertEquals(6.0, meterRegistry.get("onlineorder.outbox.backlog").gauge().value());
         Assertions.assertEquals(3.0, meterRegistry.get("onlineorder.outbox.failed").gauge().value());
         Assertions.assertEquals(6.0, meterRegistry.get("onlineorder.dead_letter.total").gauge().value());
@@ -46,6 +44,14 @@ class OperationalMetricsBinderTests {
         Assertions.assertEquals(1.0, meterRegistry.get("onlineorder.dead_letter.events").tag("replay_status", "replaying").gauge().value());
         Assertions.assertEquals(1.0, meterRegistry.get("onlineorder.dead_letter.events").tag("replay_status", "replay_failed").gauge().value());
         Assertions.assertEquals(2.0, meterRegistry.get("onlineorder.dead_letter.events").tag("replay_status", "replayed").gauge().value());
+
+        // Published rows are most of the table, and nothing reads their count: no series, and measuring every meter
+        // never asks the repository for it.
+        meterRegistry.getMeters().forEach(meter -> {
+            Assertions.assertNotEquals("published", meter.getId().getTag("status"), meter.getId()::toString);
+            meter.measure().forEach(measurement -> measurement.getValue());
+        });
+        Mockito.verify(outboxEventRepository, Mockito.never()).countByStatus("PUBLISHED");
     }
 
 

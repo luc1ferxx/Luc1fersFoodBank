@@ -63,13 +63,14 @@ flowchart LR
 
 ## Measured
 
-On one 15-core laptop that also ran the Docker services and the load: k6, or a Chromium browser for the two rows of
-2026-12-11. Each row links to the run and its conditions. All rows but the two about request threads and the two of
-2026-12-11 predate the move to Java 21 (the load tests ran on Java 17 with Tomcat's 200 request threads) and were not
-repeated since. The first of the two about request threads was measured on 2026-12-01, before password hashing moved
-off the carrier threads and before the session remembered the customer id: in those runs a login's BCrypt check kept
-its carrier thread, and every cart, checkout and order-list request began with a customer lookup on a database
-connection of its own. The second, of 2026-12-03, compares the builds before and after those two changes.
+On one 15-core laptop that also ran the Docker services and the load: k6, a Chromium browser for the two browser rows
+of 2026-12-11, or psql for the outbox row of the same day. Each row links to the run and its conditions. All rows but
+the two about request threads and the three of 2026-12-11 predate the move to Java 21 (the load tests ran on Java 17
+with Tomcat's 200 request threads) and were not repeated since. The first of the two about request threads was
+measured on 2026-12-01, before password hashing moved off the carrier threads and before the session remembered the
+customer id: in those runs a login's BCrypt check kept its carrier thread, and every cart, checkout and order-list
+request began with a customer lookup on a database connection of its own. The second, of 2026-12-03, compares the
+builds before and after those two changes.
 
 | What | Result | Details |
 | --- | --- | --- |
@@ -83,6 +84,7 @@ connection of its own. The second, of 2026-12-03, compares the builds before and
 | Password hashing on its own threads and the customer id kept in the session, before vs after | one 2-CPU container, 50 VUs signing in every iteration (two runs before, one after): every request but the login p95 133-155 → 5 ms and p99 228-319 → 24 ms, logins p95 213-241 → 145 ms, 131 → 141 req/s; on kept sessions at 28 iterations/s nothing waited in either build (p99 7.4 ms) and the pool lent 17% fewer connections; 500 VUs on the laptop's 15 busy CPUs (two pairs): cart, checkout and order-list p99 down 29-44%, but menu p99 up 29-37%, the login median up, and a paid order reached the merchant inbox in 42-45 s (p95) instead of 5.6-7.0 s | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
 | Stock race: 400 buyers pay at the same instant for the last 100 units of one dish | exactly 100 paid, 300 got `409 OUT_OF_STOCK`, no other error and 0 left, in each of 3 runs; all 400 answered within 0.37 s | [Stock](docs/correctness.md#stock) |
 | Outbox claim query, 100k unpublished events behind 1M published ones | 115-225 ms → 0.1 ms with the partial index | [ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured) |
+| The outbox on 500,000 published rows, before vs after (PostgreSQL 16, 2026-12-11) | a claim of 200 while the table's statistics predate the backlog: 51-59 ms, 226-234 ms and 3.5 s behind 2,000, 10,000 and 100,000 pending events → 0.3-0.5 ms; the hourly cleanup on each pod, with 100,000 events still pending, 63-79 ms → 0.01-2.3 ms; the per-scrape count of published rows (11-30 ms) removed | [Event contracts and per-aggregate order](docs/operations.md#8-event-contracts-and-per-aggregate-order-v9-v9_2-v13-v14) |
 | One pod at the base limits (1Gi, 2 CPUs), G1 | at 30 VUs, 79 req/s of the order flow with GC pauses of 5 ms on average and 9 ms at most; saturated at about 120 req/s (100 VUs: p95 1.2 s, 0.18% failed, 696 MiB at peak) | [Container image](docs/operations.md#3-container-image) |
 
 ---
