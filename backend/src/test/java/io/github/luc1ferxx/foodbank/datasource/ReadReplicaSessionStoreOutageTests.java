@@ -42,11 +42,10 @@ import java.util.function.BooleanSupplier;
  * read-your-writes, must not make it need it.
  *
  * <p>A request without a session cookie has no session to look up, so its reads go to the replica at full speed. A
- * request with one (a signed-in user's) fails during such an outage in Spring MVC itself, with or without replicas:
- * the DispatcherServlet looks the session up for flash attributes before any controller runs. Routing's own handling of
- * a failing lookup (the request's reads use the primary after one attempt; a committed write is never turned into an
- * error) is covered by {@link ReadYourWritesTrackerTests}. The catalog cache is off here, so every request loads from
- * the database and is routed.
+ * request with one (a signed-in user's) looks it up once, for routing, and reads the primary when that fails; nothing
+ * else in a public read looks the session up (WebConfigIntegrationTests). Routing's own handling of a failing lookup
+ * (a committed write is never turned into an error either) is covered by {@link ReadYourWritesTrackerTests}. The catalog
+ * cache is off here, so every request loads from the database and is routed.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -134,6 +133,12 @@ class ReadReplicaSessionStoreOutageTests {
             Assertions.assertEquals(sticky, reads(ReplicaRouter.PRIMARY, ReplicaRouter.REASON_STICKY));
             // No Redis command at all: one timed-out lookup alone would take 500ms.
             Assertions.assertTrue(elapsed.compareTo(REDIS_TIMEOUT) < 0, "took " + elapsed.toMillis() + "ms");
+
+            // The signed-in user's read waits for the one lookup routing makes, then reads the primary.
+            EntityExchangeResult<List<Map<String, Object>>> signedIn = catalog(cookie);
+            Assertions.assertEquals(HttpStatus.OK, signedIn.getStatus());
+            Assertions.assertEquals(restaurants, signedIn.getResponseBody().size());
+            Assertions.assertEquals(sticky + restaurants + 1.0, reads(ReplicaRouter.PRIMARY, ReplicaRouter.REASON_STICKY));
         } finally {
             unpauseRedis();
         }

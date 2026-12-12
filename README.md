@@ -63,17 +63,19 @@ flowchart LR
 
 ## Measured
 
-On one 15-core laptop that also ran k6 and the Docker services. Each row links to the run and its conditions. All rows
-but the two about request threads predate the move to Java 21 (the load tests ran on Java 17 with Tomcat's 200
-request threads) and were not repeated since. The first of the two was measured on 2026-12-01, before password
-hashing moved off the carrier threads and before the session remembered the customer id: in those runs a login's
-BCrypt check kept its carrier thread, and every cart, checkout and order-list request began with a customer lookup
-on a database connection of its own. The second, of 2026-12-03, compares the builds before and after those two
-changes.
+On one 15-core laptop that also ran the Docker services and the load: k6, or a Chromium browser for the two rows of
+2026-12-11. Each row links to the run and its conditions. All rows but the two about request threads and the two of
+2026-12-11 predate the move to Java 21 (the load tests ran on Java 17 with Tomcat's 200 request threads) and were not
+repeated since. The first of the two about request threads was measured on 2026-12-01, before password hashing moved
+off the carrier threads and before the session remembered the customer id: in those runs a login's BCrypt check kept
+its carrier thread, and every cart, checkout and order-list request began with a customer lookup on a database
+connection of its own. The second, of 2026-12-03, compares the builds before and after those two changes.
 
 | What | Result | Details |
 | --- | --- | --- |
 | Catalog reads through the two-level cache, 50 VUs | 16.1k → 52.5k req/s, p99 9.2 → 2.8 ms; 4 of 5.0M reads reached PostgreSQL | [Catalog Caching](docs/correctness.md#catalog-caching) |
+| A guest's page view in a Chromium browser, before vs after caching and gzipping the frontend's files (2026-12-11) | first view 353 → 123 KB transferred (the JS bundle 298 → 89 KB); a repeat view 15 requests and 342 KB → 2 requests and 1.7 KB (4 requests and 2.3 KB once the catalog's 30 s have passed and it answers `304`) | [Catalog Caching](docs/correctness.md#catalog-caching) |
+| A signed-in browser's public reads (the page, its files, the catalog, a `404`), before vs after they stopped reading the session (2026-12-11) | 6 session commands to Redis each → 0, while `/me` and `/cart` keep their 4; with Redis paused, the JS bundle and a menu still in the L1 cache answer `200` in 2-3 ms instead of `500` after 2 s, and `/cart` fails after 0.5 s instead of 1.5 s | same |
 | Order flow (login, menus, cart, checkout, order list), 300 VUs | 820 req/s, p95 82 ms, p99 270 ms, no failed request | [Connections: listener threads and the pool](docs/operations.md#connections-listener-threads-and-the-pool) |
 | The same at 500 VUs | 1,120 req/s; the machine's CPU is the limit, with 20 or 30 database connections alike | same |
 | Consumer threads per listener, 500 VUs | a paid order reaches the merchant inbox in 2.2 s (p95) with 3 threads, in 44 s with 1 | same |
