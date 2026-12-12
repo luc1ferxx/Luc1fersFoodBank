@@ -57,11 +57,12 @@ outgoing Kafka records.
 - Relay spans carry `outbox.event_id`, `outbox.aggregate_type` and `outbox.aggregate_id`, so Tempo can find the trace
   of an order: `{ span.outbox.aggregate_id = "42" }`.
 - Redis: every Lettuce command is a `CLIENT` span (`db.system=redis`) of the request that issued it (new in Spring
-  Boot 4). An authenticated `GET /cart` exports 9 spans instead of 5: `exists`, `hgetall`, `hmset` and `pexpireat`
-  for the session; a catalog read that misses the local L1 adds the Redis cache read, a rate-limited request the
-  token-bucket script. Plan Tempo storage for that (staging samples everything, prod 10%). To drop them, set
-  `MANAGEMENT_OBSERVATIONS_ENABLE_LETTUCE=false`; that also removes the `lettuce_seconds` timer, which no
-  dashboard or alert reads (since Spring Boot 4.2 observations register no `*_active_seconds` long task timers).
+  Boot 4). An authenticated `GET /cart` exports 5 spans: its server span and `exists`, `hgetall`, `hmset` and
+  `pexpireat` for the session (Spring Security's per-request observations, four more spans, are off: "Metrics and the
+  management port" below); a catalog read that misses the local L1 adds the Redis cache read, a rate-limited request
+  the token-bucket script. Plan Tempo storage for that (staging samples everything, prod 10%). To drop them, set
+  `MANAGEMENT_OBSERVATIONS_ENABLE_LETTUCE=false`; that also removes the `lettuce_seconds` timer, which no dashboard
+  or alert reads (since Spring Boot 4.2 observations register no `*_active_seconds` long task timers).
 
 Sampling (`TRACING_SAMPLING_PROBABILITY`, default 0.1) decides which new traces are recorded; downstream spans
 follow the caller's decision. Trace ids exist for unsampled requests too. Spans are exported over OTLP/HTTP only when
@@ -129,6 +130,14 @@ failure once at WARN, however many requests waited on the load: Caffeine's "Exce
 Caching"). Apart from the login's (above) and a catalog miss's, the API's `503`s on a saturated pool leave no log line:
 `ApiExceptionHandler` answers them without one.
 
+A pod that starts while no Kafka broker accepts connections takes about 44 s to start: KafkaAdmin's topic set-up
+waits for its 30 s operation timeout, logs "Could not configure topics" once, and waits 10 s more while it closes its
+admin client. Meanwhile the Kafka admin client logs every rebootstrap at INFO, about 2,000 lines a second, so
+`org.apache.kafka.clients.admin.internals.AdminMetadataManager` logs at WARN only: such a start wrote 92,523 lines
+(39.7 MB) before its "Started" line and writes 511 (0.3 MB) now (measured on 2026-12-11 with a bootstrap address that
+refuses connections). After the start the consumers log about 125 lines a second until a broker answers,
+`NetworkClient`'s connection warnings and `Metadata`'s rebootstraps, as before.
+
 ### Metrics and the management port
 
 `MANAGEMENT_SERVER_PORT=8081` (set by the Kubernetes ConfigMap and the `app` profile of `deploy/observability`; the
@@ -144,7 +153,7 @@ everything but `health` and `info` needs `ROLE_ADMIN`, as before. The k6 script 
 `BASE_URL`; against a deployment with the management port, pass `MANAGEMENT_URL` too (for example
 `MANAGEMENT_URL=http://localhost:8081`).
 
-Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, Kafka client):
+Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, the Kafka consumer lag):
 
 | Metric (Prometheus name) | Meaning |
 | --- | --- |
@@ -168,6 +177,30 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, Kafka cl
 `http.server.requests` publishes a percentiles histogram bounded to 5ms-10s plus exact SLO buckets at 50ms, 100ms,
 250ms, 500ms, 1s and 2s. The latency objective reads the `le="0.5"` bucket. It and the dashboard's latency panels leave
 out `/events/stream`, whose requests stay open until the stream ends (section 13).
+
+**Meters and observations that are off.** Spring Boot binds every Kafka client meter of every consumer and producer:
+more than 100 per consumer on a pod that runs 30 consumers, and more per broker node, topic and partition. Only the
+consumer lag is read (the "Kafka consumer lag" panel and `OnlineOrderKafkaConsumerLag`), so
+`management.metrics.enable` keeps the `kafka.consumer.fetch.manager.records.lag` meters (`_lag`, `_lag_avg` and
+`_lag_max`) and turns every other `kafka.*` meter off. Spring Security observes every request's filter chain (before
+and after the servlet), the secured request and its authorization: four observations and four spans of a traced
+request that nothing reads. A `SecurityObservationSettings` bean (`AppConfig`) turns them off, so Spring Security
+does not install them, and keeps the authentication observation of logins. `management.observations.enable` would not
+do for them: Spring Security still opens the scope of an authorization observation turned off there, without a span,
+and the session read inside it then leaves the request's trace (`OutboxKafkaTraceContinuityTests` failed that way).
+Measured on 2026-12-11, the old settings restored by `-D` flags (for the CPU row, Spring Security's observations on a
+build without the bean):
+
+| | Old settings | Now |
+| --- | --- | --- |
+| A pod's series with a broker, two minutes after its start and a few orders | 5,093, 4,028 of them `kafka_` | 1,093, 99 of them `kafka_` |
+| That scrape: size, time | 1,125 KB, 14-20 ms | 200 KB, 8-11 ms |
+| CPU per request, 8 users reading the cart signed in and a cached menu (h2 profile, a JVM on the host given `-XX:ActiveProcessorCount=2`, six alternating 20 s rounds of about 190,000 requests each) | 179.7 µs, 9,293 requests/s, median 1.10 ms | 154.3 µs, 9,922 requests/s, median 1.02 ms |
+
+A panel or alert on another Kafka client meter adds its key to `management.metrics.enable` and a probe to
+`MetricsConfigurationTests`, which pins what passes. Nothing compares the dashboards and alerts with that list, so a
+forgotten key leaves the panel empty and the alert silent. A trace query on Spring Security's spans turns them back
+on in `AppConfig`.
 
 ## 2. Local observability stack
 
@@ -208,9 +241,10 @@ Prometheus scrapes the app's management port through file service discovery: `pr
 histograms carry exemplars that link to traces.
 
 Verified on 2026-10-16 with the app profile (Spring Boot 3.5): a checkout produced one trace in Tempo with the server
-span, security spans, `order-events outbox relay`, `order-events send` and `order-events receive` (`order-events
-process` since Spring Boot 4, which also adds the Redis command spans); Prometheus had all four targets up,
-the onlineorder metrics above, no rule errors and no firing alerts; every dashboard query evaluated.
+span, security spans (none since 2026-12-11, "Metrics and the management port"), `order-events outbox relay`,
+`order-events send` and `order-events receive` (`order-events process` since Spring Boot 4, which also adds the Redis
+command spans); Prometheus had all four targets up, the onlineorder metrics above, no rule errors and no firing
+alerts; every dashboard query evaluated.
 
 ### Dashboard
 

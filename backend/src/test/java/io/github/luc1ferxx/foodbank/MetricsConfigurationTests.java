@@ -1,6 +1,8 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,6 +44,9 @@ class MetricsConfigurationTests {
     @Autowired
     private RestTestClient restTestClient;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
 
     @Test
     void prometheusEndpoint_shouldExposePoolThreadAndLatencyHistogramMetrics() {
@@ -74,6 +79,13 @@ class MetricsConfigurationTests {
         // The login above, in Spring Security's authentication observation, tagged with the manager that checked the
         // password: AppConfig observes its ProviderManager, not the wrapper that records the login.
         assertSample(scrape, "spring_security_authentications_seconds_count\\{[^}]*authentication_method=\"ProviderManager\"");
+        // Its per-request observations are off (AppConfig): the login and the menu read above leave no series of
+        // the filter chain, the secured request or the authorization.
+        Assertions.assertFalse(
+                Pattern.compile("spring_security_(filterchains|http_secured_requests|authorizations)")
+                        .matcher(scrape).find(),
+                "Spring Security's per-request observations should be off"
+        );
 
         // The six SLO boundaries plus +Inf would satisfy the two samples above on their own; the
         // percentiles histogram is what adds the finer buckets that p95/p99 queries need.
@@ -87,6 +99,40 @@ class MetricsConfigurationTests {
                 menuBucketBoundaries > 7,
                 () -> "Expected percentiles-histogram buckets for http.server.requests, found " + menuBucketBoundaries
         );
+    }
+
+
+    @Test
+    void kafkaClientMeters_shouldBeOffExceptTheConsumerLag() {
+        // Kafka is off in the h2 profile: these stand in for a consumer's and a producer's meters, named as Spring
+        // Boot's Kafka client metrics name them. The lag panel and OnlineOrderKafkaConsumerLag read the first two; the
+        // lead, the lag's sibling, stays off, so the prefix let through stays the lag's own.
+        Gauge.builder("kafka.consumer.fetch.manager.records.lag.max", () -> 7).tag("client.id", "probe-0")
+                .register(meterRegistry);
+        Gauge.builder("kafka.consumer.fetch.manager.records.lag", () -> 7)
+                .tags("client.id", "probe-0", "topic", "probe", "partition", "0")
+                .register(meterRegistry);
+        Gauge.builder("kafka.consumer.fetch.manager.records.lead.min", () -> 1).tag("client.id", "probe-0")
+                .register(meterRegistry);
+        Gauge.builder("kafka.consumer.coordinator.assigned.partitions", () -> 1).tag("client.id", "probe-0")
+                .register(meterRegistry);
+        Gauge.builder("kafka.producer.record.send.rate", () -> 1).tag("client.id", "probe-producer")
+                .register(meterRegistry);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.add(HttpHeaders.COOKIE, login("demo@example.com", "demo123"));
+        String scrape = restTestClient.get()
+                .uri(url("/actuator/prometheus"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .exchange()
+                .returnResult(String.class)
+                .getResponseBody();
+        Assertions.assertNotNull(scrape);
+        assertSample(scrape, "kafka_consumer_fetch_manager_records_lag_max\\{[^}]*client_id=\"probe-0\"[^}]*} 7\\.0");
+        assertSample(scrape, "kafka_consumer_fetch_manager_records_lag\\{[^}]*partition=\"0\"[^}]*} 7\\.0");
+        Assertions.assertFalse(scrape.contains("kafka_consumer_fetch_manager_records_lead"), "the lead should be off");
+        Assertions.assertFalse(scrape.contains("kafka_consumer_coordinator"), "other consumer meters should be off");
+        Assertions.assertFalse(scrape.contains("kafka_producer"), "producer meters should be off");
     }
 
 
