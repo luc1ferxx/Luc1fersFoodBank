@@ -267,12 +267,15 @@ Metrics: `onlineorder.fulfilment.merchant.decisions{decision=accepted|rejected|t
 `onlineorder.fulfilment.dispatch.assignments{result=assigned|duplicate|cancelled|no_rider_attempt}`. `no_rider_attempt`
 counts attempts, not orders: with no active rider each listener retry and each DLT replay counts once more.
 
-Capacity: with Kafka on, the app runs 10 listener containers (the 6 fulfilment listeners, the 2 after-sales listeners
-on `after-sales-events`, notifications, the DLT). At the default concurrency of 3 that is 30 consumer threads, against 6
-before these modules. A thread holds a pooled connection only while it handles a record, but they share the
-30-connection pool with HTTP requests, the outbox publisher and the deadline and after-sales pollers, and every order
-event now costs one short transaction in each of the 4 groups on `order-events` instead of 1. The k6 order flow has not been rerun with these consumers yet; if it shows connection
-waits, lower `FULFILMENT_LISTENER_CONCURRENCY` before raising the pool.
+Capacity: with Kafka on, the app runs 10 listener containers (the 6 fulfilment listeners, the 2 after-sales listeners on
+`after-sales-events`, notifications, the DLT). At the default concurrency of 3 that is 30 consumer threads, against 6
+before these modules. A thread holds a pooled connection only while it handles a record, but they share the primary pool
+(30 connections by default, 18 or 20 on the Kubernetes pods) with HTTP requests, the outbox publisher and the deadline
+and after-sales pollers, and every order event now costs one short transaction in each of the 4 groups on `order-events`
+instead of 1. The k6 order flow, rerun with these consumers, had no connection timeout (docs/operations.md section 16,
+"Connections: listener threads and the pool"): if `OnlineOrderHikariConnectionTimeouts` fires, check the pod's CPU
+throttling first, then the pool, within the connection budget of docs/operations.md section 4, rather than lowering
+`FULFILMENT_LISTENER_CONCURRENCY`, which delays the merchant inbox.
 
 ## Timeouts: why a deadline table instead of a Kafka delay
 

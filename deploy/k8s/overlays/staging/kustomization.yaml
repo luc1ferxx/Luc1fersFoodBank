@@ -25,7 +25,9 @@ configMapGenerator:
       - APP_ENV=staging
       - DATABASE_URL=jdbc:postgresql://postgres.staging.example.internal:5432/onlineorder?sslmode=require
       # One streaming replica takes the read-only endpoints (docs/operations.md "Read replicas"). Remove the line to
-      # send every statement to the primary.
+      # send every statement to the primary. With it each pod holds 18 + 1 connections to the primary (the replica lag
+      # monitor's) and 20 + 1 to the replica, and a rolling update at 2 pods briefly has 4 holding them: 76 on the
+      # primary and 84 on the replica, the one to watch (docs/operations.md section 4, "Connection budget").
       - DATABASE_REPLICA_URLS=jdbc:postgresql://postgres-replica.staging.example.internal:5432/onlineorder?sslmode=require
       - REDIS_HOST=redis.staging.example.internal
       - KAFKA_BOOTSTRAP_SERVERS=kafka.staging.example.internal:9092

@@ -65,7 +65,7 @@ flowchart LR
 
 On one 15-core laptop that also ran the Docker services and the load: k6, a Chromium browser for the two browser rows
 of 2026-12-11, or psql for the outbox row of the same day. Each row links to the run and its conditions. All rows but
-the two about request threads and the four of 2026-12-11 predate the move to Java 21 (the load tests ran on Java 17
+the two about request threads and the six of 2026-12-11 predate the move to Java 21 (the load tests ran on Java 17
 with Tomcat's 200 request threads) and were not repeated since. The first of the two about request threads was
 measured on 2026-12-01, before password hashing moved off the carrier threads and before the session remembered the
 customer id: in those runs a login's BCrypt check kept its carrier thread, and every cart, checkout and order-list
@@ -86,7 +86,9 @@ builds before and after those two changes.
 | Outbox claim query, 100k unpublished events behind 1M published ones | 115-225 ms → 0.1 ms with the partial index | [ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured) |
 | The outbox on 500,000 published rows, before vs after (PostgreSQL 16, 2026-12-11) | a claim of 200 while the table's statistics predate the backlog: 51-59 ms, 226-234 ms and 3.5 s behind 2,000, 10,000 and 100,000 pending events → 0.3-0.5 ms; the hourly cleanup on each pod, with 100,000 events still pending, 63-79 ms → 0.01-2.3 ms; the per-scrape count of published rows (11-30 ms) removed | [Event contracts and per-aggregate order](docs/operations.md#8-event-contracts-and-per-aggregate-order-v9-v9_2-v13-v14) |
 | A pod's monitoring overhead, before vs after (2026-12-11) | series with a broker 5,093 → 1,093 (Kafka client meters 4,028 → 99), scrape 1,125 → 200 KB; CPU per request of a signed-in loop 180 → 154 µs (9,293 → 9,922 requests/s); a start with no broker 92,523 → 511 log lines | [Metrics and the management port](docs/operations.md#metrics-and-the-management-port) |
-| One pod at the base limits (1Gi, 2 CPUs), G1 | at 30 VUs, 79 req/s of the order flow with GC pauses of 5 ms on average and 9 ms at most; saturated at about 120 req/s (100 VUs: p95 1.2 s, 0.18% failed, 696 MiB at peak) | [Container image](docs/operations.md#3-container-image) |
+| One pod at the base limits (1Gi, 2 CPUs), G1, the heap at 75% of the limit | at 30 VUs, 79 req/s of the order flow with GC pauses of 5 ms on average and 9 ms at most; saturated at about 120 req/s (100 VUs: p95 1.2 s, 0.18% failed, 696 MiB at peak) | [Container image](docs/operations.md#3-container-image) |
+| A 1Gi pod whose heap fills up, before vs after (2026-12-11) | heap at 75% of the limit: OOM-killed by the kernel (exit 137) before its heap filled (685 of 768 MiB committed 4 s before), no heap dump, no log line; at 55%: `OutOfMemoryError`, a 39-41 MB heap dump in 3-4 s and exit 3, its anonymous memory 89-101 MiB under the limit at 30 and 100 VUs | [Container image](docs/operations.md#3-container-image) |
+| One pod (2 CPUs) at its CPU limit with 18 database connections instead of 30 (2026-12-11) | 907-915 vs 918-928 req/s (two runs each), p95 in the application 25.6 vs 25.3 ms (one run each), no connection timeout; a connection borrow waited 0.8-1.0 vs 0.2-0.3 ms on average (400 VUs signing in once) | [Kubernetes](docs/operations.md#4-kubernetes) |
 
 ---
 

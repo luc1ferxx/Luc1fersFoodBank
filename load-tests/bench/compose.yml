@@ -84,7 +84,7 @@ services:
       # From the base ConfigMap (deploy/k8s/base/kustomization.yaml), what changes the measurement: the pool size, and
       # the actuator on its own port, where run.sh's scrape every second takes neither of the two carrier threads and
       # needs no session. Left out: trace export (there is no collector here), which a pod pays for on top.
-      DATABASE_POOL_MAX_SIZE: "30"
+      DATABASE_POOL_MAX_SIZE: "18"
       MANAGEMENT_SERVER_PORT: "8081"
       DATABASE_URL: jdbc:postgresql://db:5432/onlineorder
       REDIS_HOST: redis

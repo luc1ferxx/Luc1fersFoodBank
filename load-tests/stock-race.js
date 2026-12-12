@@ -185,8 +185,9 @@ export default function (data) {
 
   // Every VU adds a sample, so the threshold is evaluated even when nobody is late.
   stockLateStart.add(Date.now() < data.startAt ? 0 : 1);
-  // Tomcat closes a connection idle for 10 s (server.tomcat.connection-timeout), and hundreds of buyers reconnecting at
-  // the start overflow the listen backlog ("connection reset by peer"), so each buyer keeps its connection in use.
+  // Tomcat closes a connection idle for 75 s between requests (server.tomcat.keep-alive-timeout; 10 s in earlier
+  // builds), and hundreds of buyers reconnecting at the start overflow the listen backlog ("connection reset by peer"),
+  // so each buyer keeps its connection in use.
   while (data.startAt - Date.now() > KEEP_ALIVE_MS) {
     sleep(KEEP_ALIVE_MS / 1000);
     http.get(`${BASE_URL}/cart`, { tags: { name: 'GET /cart while waiting' } });

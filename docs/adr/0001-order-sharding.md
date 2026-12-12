@@ -25,11 +25,12 @@ events plus one synchronous seam, `OrderLifecycleCommands`.
 | Outbox claim query with 1M published rows ahead of a 100k backlog | 115-225 ms per claim without the partial index, 0.1 ms with it (V3) | `V3__Add_outbox_unpublished_index` |
 | Cached catalog reads (`load-tests/catalog-read.js`, 50 VUs) | 52-56k req/s, p99 2.3-2.8 ms, no database connection | docs/correctness.md "Catalog Caching" |
 
-Connection budget (`deploy/k8s`): the base manifests allow 3 replicas x 30 pooled connections = 90 and staging
-2 x 30 = 60, under PostgreSQL's default `max_connections` of 100; production allows 6 replicas x 20 = 120, already
-above that default, so the production database runs with a raised `max_connections` (at least 120 plus room for
-migrations, operators and replication). Each further replica adds 20 connections. This is the first limit the
-deployment approaches, and it is solved by PgBouncer (transaction mode) long before by sharding (see the triggers
+Connection budget (`deploy/k8s`, docs/operations.md section 4): every pod keeps its pool open, and a rolling update
+briefly runs `maxReplicas + 2` pods. The base manifests peak at (3 + 2) x 18 = 90 pooled connections and staging at
+(2 + 2) x 19 = 76 (18 plus the replica lag monitor's one), under PostgreSQL's default `max_connections` of 100;
+production peaks at (6 + 2) x 21 = 168, above that default, so the production database runs with a raised
+`max_connections` (at least 171 plus room for operators). Each further pod adds 21 connections. This is the first limit
+the deployment approaches, and it is solved by PgBouncer (transaction mode) long before by sharding (see the triggers
 below).
 
 The first runs were held back by Spring Boot's default connection pool and the outbox relay's batch size, both raised

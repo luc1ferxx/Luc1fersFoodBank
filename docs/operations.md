@@ -361,7 +361,7 @@ root `Dockerfile` builds the same runtime from source, and no workflow builds it
 changing it. The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
 `npm run build`), the jar in `gradle:9.9.3-jdk21-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
-`eclipse-temurin:21.0.13.1_2-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75.0
+`eclipse-temurin:21.0.13.1_2-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=55.0
 -XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps
 -XX:HeapDumpGzipLevel=1 -Xlog:gc*:file=/tmp/gc.log:..."` (override `JAVA_OPTS` to change them). Ports: 8080
 application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=8081`.
@@ -370,17 +370,20 @@ application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=80
 the same pinned Java 21 runtime, layered and non-root. The release builds its image this way, from the jar CI built
 (section 6). Use `docker build --platform linux/amd64 backend` to build for another architecture.
 
-**Collector and memory.** Left alone, the JVM picks its collector by the size of the container: with less than
-1792 MB of memory, or a single CPU, it takes Serial, otherwise G1. The base and staging pods (1Gi) would have run
-Serial and the production pods (2Gi) G1, so the image names G1. The heap is 75% of the limit (768 MiB at 1Gi) and
-starts at 50%. GC events go to `/tmp/gc.log` (rotated, 5 files of 8 MB), not to stdout, which stays the
-application's JSON log: `kubectl exec <pod> -- tail -f /tmp/gc.log`. An `OutOfMemoryError` writes a heap dump to
-`/dumps` before it ends the process (`ExitOnOutOfMemoryError`); the runbook below says what to do with it.
+**Collector and memory.** Left alone, the JVM picks its collector by the size of the container: with less than 1792 MB
+of memory, or a single CPU, it takes Serial, otherwise G1. The base and staging pods (1Gi) would have run Serial and the
+production pods (2Gi) G1, so the image names G1. The heap is at most 55% of the limit (564 MiB at 1Gi, about 1.1 GiB at
+2Gi) and starts at 50%. The rest is not spare: the JVM takes about 370 MiB besides the heap, and the kernel kills a
+container at its limit, so at the 75% of earlier images a 1Gi pod with a leaking heap was OOM-killed while the heap had
+room left (685 of its 768 MiB committed 4 s before the kill), and no `OutOfMemoryError` wrote a heap dump ("A full heap"
+below). GC events go to `/tmp/gc.log` (rotated, 5 files of 8 MB), not to stdout, which stays the application's JSON log:
+`kubectl exec <pod> -- tail -f /tmp/gc.log`. An `OutOfMemoryError` writes a heap dump to `/dumps` before it ends the
+process (`ExitOnOutOfMemoryError`); the runbook below says what to do with it.
 
-Measured on 2026-11-26 in a container with the base pod's limits (1Gi, 2 CPUs, read-only root, a 256 MB `/tmp`)
-against fresh PostgreSQL, Redis and Kafka containers, with `load-tests/order-flow.js` for 90 s, rate limiting off
-and native memory tracking on, on `eclipse-temurin:17.0.20.1_1-jre-noble`, the Java 17 image of the time (not
-repeated on Java 21):
+Measured on 2026-11-26 in a container with the base pod's limits (1Gi, 2 CPUs, read-only root, a 256 MB `/tmp`) and the
+image's heap of the time (75%, 768 MiB) against fresh PostgreSQL, Redis and Kafka containers, with
+`load-tests/order-flow.js` for 90 s, rate limiting off and native memory tracking on, on
+`eclipse-temurin:17.0.20.1_1-jre-noble`, the Java 17 image of the time (not repeated on Java 21):
 
 | Collector | Load | req/s | p95 / p99 | Failed | Pauses under load: count, average, longest | Longest pause during startup | Container memory, peak |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -391,9 +394,9 @@ repeated on Java 21):
 
 What it shows:
 
-- 1Gi is enough for G1. Its own structures take about 50 MiB (native memory tracking: `GC` 52 MiB), next to
-  Metaspace 104 MiB and the code cache 66 MiB, and the container stayed 320 MiB or more under its limit; it was never
-  OOM-killed.
+- 1Gi is enough for G1 at these loads. Its own structures take about 50 MiB (native memory tracking: `GC` 52 MiB),
+  next to Metaspace 104 MiB and the code cache 66 MiB, and the container stayed 320 MiB or more under its limit; it was
+  never OOM-killed. Its heap never filled, though: a full heap needs the 55% ("A full heap" below).
 - The collector does not decide the latency here. At a load two CPUs can serve (30 VUs, about half of them busy),
   both pause for a few milliseconds and p95 and p99 are the same. What G1 removes are Serial's full collections for
   Metaspace during startup (up to 84 ms) and the difference between the environments.
@@ -405,6 +408,25 @@ Profile `pod` of `load-tests/bench/compose.yml` (`MODE=pod` of `load-tests/bench
 threads: virtual threads") runs an image of the application in a container of that shape, without native memory
 tracking.
 
+**A full heap.** Measured on 2026-12-11 on Java 21 in a container of the base pod's shape (1Gi without swap, 2 CPUs,
+read-only root, `/tmp` and `/dumps` on disk like the pod's `emptyDir`s) against fresh PostgreSQL, Redis and Kafka
+containers, under `load-tests/order-flow.js`, with a Java agent added for the test that, from 150 s after the start,
+keeps 4 MiB more of the heap every second, as a leak would:
+
+| `MaxRAMPercentage` | Load | Heap limit | How it ended | Heap then | Container memory besides the heap | Container memory, peak | Heap dump |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 75 (earlier images) | 30 VUs | 768 MiB | killed by the kernel, `OOMKilled` (exit 137), with 280-320 MiB leaked | not full: 629 MiB committed at the last sample, 685 MiB in the last GC log line, 4 s before the kill | 358 MiB | 988 MiB | none, and no log line |
+| 55 | 30 VUs | 564 MiB | `OutOfMemoryError`, heap dump, exit 3 | 564 MiB, full | 368 MiB | 935 MiB | 39 MB in 3.3 s |
+| 55 | 100 VUs | 564 MiB | `OutOfMemoryError`, heap dump, exit 3 | 564 MiB, full | 355 MiB | 923 MiB | 41 MB in 3.8 s |
+
+Container memory is the container's anonymous memory (`anon` in the cgroup's `memory.stat`; the page cache comes on
+top, and the kernel reclaims that first), and besides the heap is that minus the committed heap. Of the 355-368 MiB,
+the `jvm_memory_committed_bytes{area="nonheap"}` series (Metaspace, the code cache) show 204-216 MiB; the rest is
+G1's own structures, 188 thread stacks, the JIT compilers and malloc, which no meter shows. So the heap has to leave
+the JVM about 370 MiB and some room: 55% leaves 460 MiB at 1Gi, and with the heap full the container's anonymous memory
+stayed 89-101 MiB under its limit; 75% leaves 256 MiB. A 2Gi pod has about 1.1 GiB of heap at 55% and about 550 MiB to
+spare. A change that adds platform threads, classes or native buffers takes from that room.
+
 **Runbook: out of memory, high CPU, a deadlock.**
 
 - Out of memory: the JVM writes its heap, gzip-compressed, to `/dumps/java_pid1.hprof.gz` (it is PID 1 in the
@@ -413,7 +435,10 @@ tracking.
   along. `kubectl logs <pod> --previous` shows "Dumping heap to /dumps/java_pid1.hprof.gz ..." and "Heap dump file
   created". Copy the dump and remove it, since the JVM writes no other while it exists ("Unable to create
   /dumps/java_pid1.hprof.gz: File exists"), then unpack it and open the `.hprof` in Eclipse MAT (Leak Suspects, the
-  dominator tree). The GC log of the run that ran out is the newest rotated `/tmp/gc.log.<n>`.
+  dominator tree). The GC log of the run that ran out is the newest rotated `/tmp/gc.log.<n>`. A container that
+  `kubectl describe pod` shows as `OOMKilled` (exit 137) reached its memory limit before its heap filled, so it wrote
+  no dump and logged nothing about it: the JVM's memory besides the heap outgrew the room the 55% leaves ("A full
+  heap" in section 3), or `JAVA_OPTS` set a larger heap.
 
   A dump holds whatever the JVM had in memory: the values of `onlineorder-secrets` (the database, Redis and Kafka
   credentials), session ids, and the passwords of logins and the card numbers and CVVs of payment checkouts in
@@ -429,7 +454,7 @@ tracking.
   ```
 
   Compressed, a dump is a fraction of the heap (5 MB for a full 16 MB heap of small objects, 22 MB uncompressed), so
-  the volume holds one of a production pod's 1.5 GiB heap as well, unless that heap is mostly incompressible bytes: a
+  the volume holds one of a production pod's 1.1 GiB heap as well, unless that heap is mostly incompressible bytes: a
   volume over its limit gets the pod evicted, dump included.
 - High CPU or a deadlock: take thread dumps. The image is a JRE without `jcmd` or `jstack`, but `kill -3` makes the
   JVM print one to its standard output, between the JSON log lines, with each thread's CPU time (`cpu=`) and, at the
@@ -520,9 +545,37 @@ kubectl apply -k deploy/k8s/overlays/staging
 kubectl -n onlineorder-staging rollout status deployment/onlineorder
 ```
 
-Keep `maxReplicas x DATABASE_POOL_MAX_SIZE` below PostgreSQL's `max_connections` (prod: 6 x 20); section 16 compares
-the pool with the pod's Kafka consumer threads. Flyway migrates on startup; concurrent pods wait on Flyway's lock. Demo
-seed data (`db/demo`) is not enabled in either overlay.
+**Connection budget.** A pod keeps its whole pool open (`minimum-idle` is unset, so Hikari's pool has a fixed size), and
+with read replicas the replica lag monitor holds one connection more to the primary and to each replica. A rolling
+update (`maxSurge: 1`, `maxUnavailable: 0`) runs one pod more than the replica count, and Kubernetes starts the next new
+pod as soon as an old one begins terminating, while that one keeps its pool through the 10 s `preStop` and the shutdown,
+so for a few seconds of each step `maxReplicas + 2` pods hold full pools. That count assumes an old pod closes its pool
+within a few seconds after its `preStop`, before the pod after the next one opens its own (each step should take about
+10 s: the application starts in about 4.5 s and the startup probe checks every 5 s). A quiet shutdown took 0.5 s in a
+run without push streams, and open streams do not lengthen it, since a pod completes them before Tomcat's graceful
+shutdown; one that waits on a long request, or on a Kafka producer that cannot reach its broker, keeps one more pool
+open for those seconds. Keep `(maxReplicas + 2) x (DATABASE_POOL_MAX_SIZE + 1 with replicas)` within `max_connections`
+less `superuser_reserved_connections` (3), PostgreSQL 16's `reserved_connections` (0) and room for operators. Flyway's
+own two connections close before a starting pod opens its pool, so they add nothing.
+
+| | Pool per pod | Pods (HPA) | Primary: at maxReplicas / rollout peak | Each replica at the peak | The database's `max_connections` |
+| --- | --- | --- | --- | --- | --- |
+| base | 18 | 2-3 | 54 / 90 | no replicas | PostgreSQL's default of 100 (97 for a login that is not a superuser) |
+| staging | 18 + 1 | 1-2 | 38 / 76 | 84 (20 + 1 per pod) | the default |
+| prod | 20 + 1 | 3-6 | 126 / 168 | 128 (15 + 1 per pod) | at least 171 plus room for operators; a hot standby's is at least the primary's |
+
+Earlier the budget counted `maxReplicas x DATABASE_POOL_MAX_SIZE` alone, and base and staging had a pool of 30: 150 and
+124 connections at a rollout's peak, against the default's 97. The smaller pool costs little where a pod's CPU is the
+limit. Measured on 2026-12-11 on the pod of `load-tests/bench/compose.yml` (2 CPUs, 1Gi) at 400 VUs with `LOGIN=once`,
+its CPU throttled in every second, over the last 120 s of two runs of each pool in both orders: a pool of 18 served
+907-915 req/s against 918-928 with 30, and the requests took as long in the application (p50 3.5 against 3.4 ms, p95
+25.6 against 25.3 ms, p99 87 against 89 ms in the pair that recorded it). No request timed out waiting for a connection;
+a borrow (the Kafka consumers' and pollers' included) waited 0.8-1.0 ms on average with 18 and 0.2-0.3 ms with 30. The
+first 30 s, when the 400 VUs signed in at once and 2,130-2,180 attempts got the password hashing `503` (66 fit at a time
+on 2 CPUs) until every VU was in, fall before that window.
+
+Section 16 compares the pool with the pod's Kafka consumer threads. Flyway migrates on startup; concurrent pods wait on
+Flyway's lock. Demo seed data (`db/demo`) is not enabled in either overlay.
 
 Validate the manifests:
 
@@ -536,7 +589,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | Variable | Default | Where it is set |
 | --- | --- | --- |
 | `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | local PostgreSQL on 5433 | ConfigMap / Secret |
-| `DATABASE_POOL_MAX_SIZE` | 30 | ConfigMap (prod 20) |
+| `DATABASE_POOL_MAX_SIZE` | 30 | ConfigMap: 18, prod 20 ("Connection budget" above) |
 | `DATABASE_REPLICA_URLS`, `DATABASE_REPLICA_POOL_MAX_SIZE` | empty (no replicas), 20 | overlays (staging 1 replica, prod 2 with 15 each); section 11 |
 | `DATABASE_REPLICA_USERNAME`, `DATABASE_REPLICA_PASSWORD` | the primary's login | Secret, only for a separate replica login |
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
@@ -550,6 +603,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `SESSION_COOKIE_SECURE` | false | ConfigMap: true |
 | `SERVER_REQUEST_HEADER_FORWARDED_STRATEGY` | unset (Boot picks web-server on Kubernetes) | ConfigMap: web-server, stated explicitly (client IP for rate limits from `X-Forwarded-For`). Spring Boot 4.2 deprecated `server.forward-headers-strategy=native` for it |
 | `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE` | 30s | ConfigMap |
+| `SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT` | 75s: how long Tomcat keeps a connection open idle between requests. Keep it above the idle timeout of every proxy that reuses connections to the pods: ingress-nginx's `upstream-keepalive-timeout` (60 s by default, a setting of the controller's ConfigMap with no Ingress annotation). Below it, Tomcat closes connections the proxy still reuses, and a `POST` sent into one is answered `502` by nginx without reaching the application, so no metric of the application sees it. Earlier images did not set the property, so it was the 10 s `SERVER_TOMCAT_CONNECTION_TIMEOUT`, which still bounds a new connection's wait for its first request and every read and write within a request, but no longer the idle wait between requests | - |
 | `WEB_VIRTUAL_THREADS_ENABLED` | true: requests on 8080 run on virtual threads; `false` puts them on Tomcat's pool (`SERVER_TOMCAT_THREADS_MAX`, 200) (section 16, "Request threads: virtual threads") | - |
 | `SECURITY_RATE_LIMIT_ENABLED` | true (the `h2` profile turns it off) | - (`false` only for load tests: `load-tests/order-flow.js` signs up and logs in from one IP and pays faster than `payment-checkout` refills) |
 | `SECURITY_RATE_LIMIT_BUCKET_TTL` | 2m (legacy name `SECURITY_RATE_LIMIT_WINDOW`): expiry of a bucket's Redis key after its last request, never shorter than the bucket's full refill plus one interval | - |
@@ -1448,8 +1502,9 @@ again"); a deadline passing between two checks is not.
 
 Pools: the primary keeps `onlineorder-db` (`DATABASE_POOL_MAX_SIZE`) and its alerts; each replica gets
 `onlineorder-db-replica-N` with the primary's Hikari settings (statement and lock timeouts) plus read-only connections
-and an `application_name` naming the pool (visible in `pg_stat_activity`). Budget connections per database server:
-pods x pool size below its `max_connections` (prod: 6 x 20 on the primary, 6 x 15 on each replica). Catalog caching:
+and an `application_name` naming the pool (visible in `pg_stat_activity`). Budget connections per database server as
+section 4 does ("Connection budget"): a rolling update's `maxReplicas + 2` pods, each with its pool plus one connection
+of the replica lag monitor (prod at the peak: 8 x 21 on the primary, 8 x 16 on each replica). Catalog caching:
 a reader can reload an old row from a replica after an admin write, but only by starting less than `max-lag` after the
 commit, so with replicas on the delayed second eviction waits `max-lag` plus `app.cache.delayed-double-delete` (3s with
 the defaults; 0 still disables it). Push signals: with replicas on, each one leaves `max-lag` after its commit, so the
@@ -1903,8 +1958,11 @@ The response carries `Cache-Control: no-cache` and `X-Accel-Buffering: no` (ngin
 `/events/stream` has its own Ingress, `onlineorder-events` in `deploy/k8s/base/ingress.yaml` (ingress-nginx applies
 annotations per Ingress), with `proxy-buffering: "off"` and 120-second read and send timeouts; the staging overlay
 patches its host and TLS secret with the main Ingress. Another proxy in front needs the same: no buffering or
-compression of `text/event-stream`, and an idle timeout well above 25 s. A proxy that buffers shows as streams that open
-(`onlineorder_push_streams` rises) while the consoles only change on their fallback polls.
+compression of `text/event-stream`, and an idle timeout well above 25 s. Separately, a proxy that reuses idle
+connections to the pods, as ingress-nginx does, must close an idle one before Tomcat does at 75 s
+(`SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT`, section 4): ingress-nginx's `upstream-keepalive-timeout` is 60 s by default. A
+proxy that buffers shows as streams that open (`onlineorder_push_streams` rises) while the consoles only change on their
+fallback polls.
 
 ### Checking a stream
 
@@ -2050,8 +2108,8 @@ connection.
 | | `DATABASE_POOL_MAX_SIZE` per pod | Consumer threads per pod | Pods |
 | --- | --- | --- | --- |
 | local (`application.yml`) | 30 | 30 | 1 |
-| base | 30 | 30 | 2-3 (HPA) |
-| staging | 30 (from base) | 30 | 1-2 |
+| base | 18 | 30 | 2-3 (HPA) |
+| staging | 18 (from base) | 30 | 1-2 |
 | prod | 20 | 30 | 3-6 |
 
 Kafka limits how many of them have work: every topic has `KAFKA_ORDER_TOPIC_PARTITIONS` (3) partitions, and a group's
@@ -2124,14 +2182,15 @@ Recommendation: keep prod at `DATABASE_POOL_MAX_SIZE=20` and `FULFILMENT_LISTENE
 with no change under `deploy/`. Lowering the concurrency would trade a pool risk that did not show for consumer lag
 that did. Raising the pool does not help either, since requests got the same latency from 30 connections. If
 `OnlineOrderHikariConnectionTimeouts` fires, check the pod's CPU throttling first (it lengthens every transaction)
-and only then the pool, keeping `maxReplicas x DATABASE_POOL_MAX_SIZE` below `max_connections` (prod: 6 x 20 = 120
-today). The limits of this measurement: a prod pod has 2 CPUs (limit) and read replicas for the read-only endpoints,
-where this backend had 15 cores to share and served every read from the primary. A throttled pod holds each
-connection longer, so its acquire times can be higher than these at a far lower request rate. With 200 request
-threads, at most 200 requests were in progress and the others queued in Tomcat; on virtual threads every DB-bound
-request in progress waits on the pool (below), so a saturated pool has more of them pending. The delivery and DLT
-listeners (9 threads at concurrency 3) had no records. Watch acquire p99 and pending on the dashboard during the first
-rollout to staging, which has the real pod limits and a replica.
+and only then the pool, within the connection budget of section 4 (prod: 8 x 21 = 168 at a rollout's peak). The limits
+of this measurement: a prod pod has 2 CPUs (limit) and read replicas for the read-only endpoints, where this backend had
+15 cores to share and served every read from the primary. A throttled pod holds each connection longer, so its acquire
+times can be higher than these at a far lower request rate. With 200 request threads, at most 200 requests were in
+progress and the others queued in Tomcat; on virtual threads every DB-bound request in progress waits on the pool
+(below), so a saturated pool has more of them pending. The delivery and DLT listeners (9 threads at concurrency 3) had
+no records. Base and staging now have 18 connections (section 4, "Connection budget"), which none of these runs had;
+section 4 compared 18 with 30 at a pod's CPU limit, but without a backlog. Watch acquire p99 and pending on the
+dashboard during the first rollout to staging, which has the real pod limits and a replica.
 
 ### Request threads: virtual threads
 
@@ -2251,8 +2310,9 @@ requests' tail matters more.
 (`load-tests/bench/compose.yml`: PostgreSQL on tmpfs, Redis and Kafka), the settings and the warm-up, ramp and
 plateau above, and the run's files in the git-ignored `load-tests/bench/runs/<label>/`. `MODE=host JAR=<jar>` runs the
 JVM on the host with a 1 GB heap, as for the rows above but without the long-task timer. `MODE=pod IMAGE=<image>`
-runs it as one container with a base pod's limits (2 CPUs, so 2 carriers, and 1Gi), a pool of 30 and the actuator on
-its own port, after a warm-up at 30 VUs. `LOGIN=once` lets a virtual user keep its session where the default,
+runs it as one container with a base pod's limits (2 CPUs, so 2 carriers, and 1Gi), base's pool of 18 and the image's
+heap (the pod runs of 2026-12-03 below had the 30 connections base had then, and the 75% heap, 768 MiB) and the actuator
+on its own port, after a warm-up at 30 VUs. `LOGIN=once` lets a virtual user keep its session where the default,
 `always`, signs in at the start of every iteration (a new session, which reads its customer once), `RATE` starts
 iterations at a fixed rate in place of the closed loop, and `WEB_VIRTUAL_THREADS_ENABLED=false` gives the other side
 of the comparison. `python3 load-tests/bench/summarize.py <run directories>` prints one row per run over the same

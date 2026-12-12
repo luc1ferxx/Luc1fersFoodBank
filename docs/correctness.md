@@ -75,9 +75,10 @@ would be stale by the time it is read.
   row too, holding the order row and their command's row. A request that waits longer than `lock_timeout` (3 s)
   gets `503 SERVICE_UNAVAILABLE` with `Retry-After: 1`: its transaction rolled back, so a retry with the same
   `Idempotency-Key` is safe. The pool's `connection-timeout` (2 s) is shorter, though, so when checkouts of one item
-  arrive faster than its row commits them, the waiters can fill the pool (30 connections, shared with the Kafka
-  listeners, the outbox publisher and cleanup) first, and unrelated requests on that instance then get a 503 too,
-  logins included, which then count no failed attempt ([docs/operations.md](operations.md) section 1).
+  arrive faster than its row commits them, the waiters can fill the pool (30 connections by default, 18 or 20 on the
+  Kubernetes pods, shared with the Kafka listeners, the outbox publisher and cleanup) first, and unrelated requests on
+  that instance then get a 503 too, logins included, which then count no failed attempt
+  ([docs/operations.md](operations.md) section 1).
 - **Measured.** `load-tests/stock-race.js` against the stack of `load-tests/catalog-bench.compose.yml` (Kafka off),
   on the laptop of the README's "Measured" section, with the build that added V15, whose checkout began with a
   customer lookup on a connection of its own and stored the idempotency result after the take: 400 buyers, each with
