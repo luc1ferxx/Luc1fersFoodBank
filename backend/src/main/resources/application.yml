@@ -8,9 +8,9 @@ server:
         secure: ${SESSION_COOKIE_SECURE:false}
   # The application port handles requests on virtual threads (app.web.virtual-threads.enabled), so no thread count
   # caps them there: anonymous menu and restaurant reads are served from the cache without a database connection, and
-  # DB-bound requests (cart, checkout, orders) all wait on the 30 Hikari connections, and one that gets none within
-  # spring.datasource.hikari.connection-timeout fails fast with 503. threads.* size the request pool only with
-  # that switch off, and the management port's (MANAGEMENT_SERVER_PORT) either way.
+  # DB-bound requests (cart, checkout, orders) all wait on the Hikari pool (30 connections by default), and one that
+  # gets none within spring.datasource.hikari.connection-timeout fails fast with 503. threads.* size the request pool
+  # only with that switch off, and the management port's (MANAGEMENT_SERVER_PORT) either way.
   tomcat:
     threads:
       max: ${SERVER_TOMCAT_THREADS_MAX:200}
@@ -18,8 +18,12 @@ server:
     max-connections: ${SERVER_TOMCAT_MAX_CONNECTIONS:8192}
     # OS accept backlog used once max-connections are open.
     accept-count: ${SERVER_TOMCAT_ACCEPT_COUNT:100}
-    # Time an accepted connection may take to send its request line; also the keep-alive idle timeout.
+    # Time an accepted connection may take to send its request line; later reads of the same request wait as long.
     connection-timeout: ${SERVER_TOMCAT_CONNECTION_TIMEOUT:10s}
+    # How long a connection stays open idle between requests. Above the idle timeout of the proxy that reuses
+    # connections to the pods (ingress-nginx's upstream-keepalive-timeout, 60 s by default), so the proxy closes first:
+    # a request it writes into a connection Tomcat is closing fails, and nginx answers a POST that failed so with 502.
+    keep-alive-timeout: ${SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT:75s}
     # Spring Boot disables Tomcat's MBean registry by default; the tomcat.global.*, tomcat.connections.* and
     # tomcat.threads.* metrics are read from it. tomcat.threads.* read -1 for the application port while it runs on
     # virtual threads: Tomcat then has no thread pool of its own there.
@@ -100,7 +104,9 @@ spring:
       # Fixed-size pool: minimum-idle is left unset, as HikariCP recommends. In the order-flow load tests a
       # pool of 20 or 30 gave the same throughput and latency, the machine's CPU being the limit (docs/operations.md,
       # "Connections: listener threads and the pool"). Kafka listeners, the outbox publisher and cleanup share this pool.
-      # Keep maximum-pool-size x instances below PostgreSQL max_connections (default 100).
+      # Every instance keeps the whole pool open, and a rolling update briefly runs two instances more than the
+      # maximum: keep (instances + 2) x (maximum-pool-size + 1 with read replicas, for the lag monitor) within
+      # max_connections less its 3 superuser slots (docs/operations.md section 4, "Connection budget").
       maximum-pool-size: ${DATABASE_POOL_MAX_SIZE:30}
       # Milliseconds: HikariCP takes plain longs here and duration strings such as 2s do not bind.
       # A request that cannot get a connection in time fails fast with 503 SERVICE_UNAVAILABLE.
@@ -171,7 +177,8 @@ app:
       username: ${DATABASE_REPLICA_USERNAME:${spring.datasource.username}}
       password: ${DATABASE_REPLICA_PASSWORD:${spring.datasource.password}}
       pool:
-        # Per replica and instance, on top of the primary's DATABASE_POOL_MAX_SIZE.
+        # Per replica and instance, on top of the primary's DATABASE_POOL_MAX_SIZE. The replica lag monitor holds one
+        # connection more to the primary and to each replica.
         maximum-size: ${DATABASE_REPLICA_POOL_MAX_SIZE:20}
         # A read that waits this long for a replica connection runs on the primary instead.
         connection-timeout: ${DATABASE_REPLICA_POOL_CONNECTION_TIMEOUT:1s}

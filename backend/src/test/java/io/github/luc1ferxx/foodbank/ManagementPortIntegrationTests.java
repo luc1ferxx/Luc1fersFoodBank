@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import org.apache.coyote.AbstractProtocol;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,6 +12,8 @@ import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTe
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.tomcat.TomcatWebServer;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -69,6 +72,9 @@ class ManagementPortIntegrationTests {
     @Autowired
     private HealthEndpointGroups healthGroups;
 
+    @Autowired
+    private ServletWebServerApplicationContext context;
+
 
     @Test
     void managementPort_shouldServePrometheusAndProbesWithoutSession() {
@@ -120,6 +126,18 @@ class ManagementPortIntegrationTests {
                 .exchange()
                 .returnResult(String.class);
         Assertions.assertNotEquals(HttpStatus.OK, health.getStatus());
+    }
+
+
+    @Test
+    void applicationPort_shouldKeepIdleConnectionsOpenLongerThanTheIngress() {
+        TomcatWebServer webServer = (TomcatWebServer) context.getWebServer();
+        AbstractProtocol<?> protocol = (AbstractProtocol<?>) webServer.getTomcat().getConnector().getProtocolHandler();
+
+        // Above ingress-nginx's upstream-keepalive-timeout (60 s), so nginx closes an idle connection before Tomcat does.
+        Assertions.assertEquals(75_000, protocol.getKeepAliveTimeout());
+        // A new connection still has to send its request within 10 s.
+        Assertions.assertEquals(10_000, protocol.getConnectionTimeout());
     }
 
 

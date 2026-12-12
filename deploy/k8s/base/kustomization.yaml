@@ -33,7 +33,10 @@ configMapGenerator:
       - MANAGEMENT_SERVER_PORT=8081
       # Managed PostgreSQL. DATABASE_USERNAME and DATABASE_PASSWORD come from the Secret.
       - DATABASE_URL=jdbc:postgresql://postgres.example.internal:5432/onlineorder?sslmode=require
-      - DATABASE_POOL_MAX_SIZE=30
+      # Each pod keeps its whole pool open, and a rolling update briefly has maxReplicas + 2 pods holding one (the surge
+      # pod and an old pod still shutting down): (3 + 2) x 18 = 90, inside PostgreSQL's default max_connections of 100
+      # less its 3 superuser slots (docs/operations.md section 4, "Connection budget").
+      - DATABASE_POOL_MAX_SIZE=18
       # Read replicas (docs/operations.md "Read replicas") are off here; an overlay turns them on with
       # DATABASE_REPLICA_URLS (comma-separated JDBC URLs of streaming replicas). Their login defaults to the primary's;
       # a separate one goes in the Secret as DATABASE_REPLICA_USERNAME and DATABASE_REPLICA_PASSWORD.

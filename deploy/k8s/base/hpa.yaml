@@ -9,8 +9,8 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: onlineorder
-  # Each replica holds up to DATABASE_POOL_MAX_SIZE (30) PostgreSQL connections: keep
-  # maxReplicas x 30 below the database's max_connections.
+  # Each pod holds its whole database pool (DATABASE_POOL_MAX_SIZE, 18; one more with read replicas), and a rolling
+  # update briefly runs two pods more than maxReplicas: keep the connection budget of docs/operations.md section 4.
   minReplicas: 2
   maxReplicas: 3
   metrics:

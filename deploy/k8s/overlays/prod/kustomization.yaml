@@ -27,10 +27,13 @@ configMapGenerator:
       - REDIS_HOST=redis.prod.example.internal
       - KAFKA_BOOTSTRAP_SERVERS=kafka.prod.example.internal:9092
       - TRACING_SAMPLING_PROBABILITY=0.1
-      # 6 replicas x 20 connections = 120; keep below the database's max_connections.
+      # A rolling update at 6 pods briefly has 8 holding a pool: 8 x (20 + 1 for the replica lag monitor) = 168
+      # connections, so the primary needs max_connections of at least 171 plus room for operators (docs/operations.md
+      # section 4, "Connection budget").
       - DATABASE_POOL_MAX_SIZE=20
       # Two streaming replicas take the read-only endpoints (docs/operations.md "Read replicas"). Each gets its own
-      # pool per pod: 6 pods x 15 = 90 connections per replica, below its max_connections.
+      # pool per pod: 8 x (15 + 1) = 128 connections per replica at a rollout's peak, within its max_connections, which
+      # a hot standby must set at least as high as the primary's.
       - DATABASE_REPLICA_URLS=jdbc:postgresql://postgres-replica-1.prod.example.internal:5432/onlineorder?sslmode=require,jdbc:postgresql://postgres-replica-2.prod.example.internal:5432/onlineorder?sslmode=require
       - DATABASE_REPLICA_POOL_MAX_SIZE=15
 
