@@ -451,6 +451,13 @@ management:
           # catalog, which keeps serving from L1 and the database when Redis fails. /actuator/health still has both.
           include: ${MANAGEMENT_HEALTH_READINESS_INCLUDE:readinessState}
   metrics:
+    # Kafka client meters were most of a pod's series (4,028 of 5,093 with a broker: over 100 per consumer, 30
+    # consumers, more per node, topic and partition). Only the consumer lag is read (the "Kafka consumer lag" panel,
+    # OnlineOrderKafkaConsumerLag), so the others are off. A panel or alert on another kafka.* meter enables its prefix
+    # here and adds a probe to MetricsConfigurationTests (docs/operations.md section 1).
+    enable:
+      kafka: false
+      kafka.consumer.fetch.manager.records.lag: true
     tags:
       application: ${spring.application.name}
     distribution:
@@ -504,6 +511,9 @@ logging:
   level:
     org.springframework.jdbc.datasource.init: INFO
     org.springframework.jdbc.core: INFO
+    # While no broker accepts connections, the Kafka admin client logs every rebootstrap at INFO, about 2,000 lines a
+    # second while a pod starts. Its warnings still show.
+    org.apache.kafka.clients.admin.internals.AdminMetadataManager: WARN
   structured:
     format:
       console: ${LOG_STRUCTURED_FORMAT_CONSOLE:logstash}

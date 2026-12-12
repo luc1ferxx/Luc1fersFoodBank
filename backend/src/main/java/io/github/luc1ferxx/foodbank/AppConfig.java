@@ -32,6 +32,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
+import org.springframework.security.config.observation.SecurityObservationSettings;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -95,6 +96,22 @@ public class AppConfig {
         userDetailsManager.setUsersByUsernameQuery(USERS_BY_EMAIL_QUERY);
         userDetailsManager.setAuthoritiesByUsernameQuery(AUTHORITIES_BY_EMAIL_QUERY);
         return userDetailsManager;
+    }
+
+
+    /**
+     * Spring Security observes every request's filter chain (before and after the servlet), the secured request and
+     * its authorization: four observations and four spans of a traced request that nothing reads. Off here, it never
+     * installs them. Not with management.observations.enable: Spring Security still opens the scope of an
+     * authorization observation turned off there, without a span, and the session read inside it would leave the
+     * request's trace (OutboxKafkaTraceContinuityTests). The authentication observation of logins stays (filterChain).
+     */
+    @Bean
+    SecurityObservationSettings securityObservationSettings() {
+        return SecurityObservationSettings.withDefaults()
+                .shouldObserveRequests(false) // withDefaults()'s value too; kept should that default change
+                .shouldObserveAuthorizations(false)
+                .build();
     }
 
 
