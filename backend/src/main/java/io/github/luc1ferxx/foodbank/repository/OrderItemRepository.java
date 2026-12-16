@@ -55,5 +55,5 @@ public interface OrderItemRepository extends ListCrudRepository<OrderItemEntity,
 
     @Modifying
     @Query("DELETE FROM order_items WHERE cart_id = :cartId")
-    void deleteByCartId(Long cartId);
+    int deleteByCartId(Long cartId);
 }

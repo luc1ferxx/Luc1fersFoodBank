@@ -506,7 +506,8 @@ public class CartServiceTests {
         Assertions.assertEquals(1, transactionalCartService.getCart(customerId).orderItems().size());
 
         InOrder inOrder = Mockito.inOrder(transactionManager, cartRepository, orderItemRepository, menuItemRepository);
-        inOrder.verify(transactionManager).getTransaction(Mockito.argThat(TransactionDefinition::isReadOnly));
+        inOrder.verify(transactionManager).getTransaction(Mockito.argThat(tx -> tx.isReadOnly()
+                && tx.getIsolationLevel() == TransactionDefinition.ISOLATION_REPEATABLE_READ));
         inOrder.verify(cartRepository).getByCustomerId(customerId);
         inOrder.verify(orderItemRepository).getAllByCartId(cartId);
         inOrder.verify(menuItemRepository).findAllById(List.of(1L));
@@ -522,6 +523,7 @@ public class CartServiceTests {
         CartEntity cartEntity = new CartEntity(cartId, customerId, amount("21.0"), "USD");
 
         Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
+        Mockito.when(orderItemRepository.deleteByCartId(cartId)).thenReturn(2);
         Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of());
 
         cartService.clearCart(customerId);
@@ -554,12 +556,11 @@ public class CartServiceTests {
 
         Mockito.when(cartRepository.lockByCustomerId(customerId)).thenReturn(cartEntity);
         Mockito.when(orderItemRepository.findById(99L)).thenReturn(Optional.empty());
-        Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of());
 
         cartService.updateOrderItemQuantity(customerId, 99L, 0);
 
         Mockito.verify(orderItemRepository, Mockito.never()).deleteByIdAndCartId(Mockito.anyLong(), Mockito.anyLong());
-        Mockito.verify(cartRepository).updateTotal(cartId, amount("0.00"), "USD");
+        Mockito.verify(cartRepository, Mockito.never()).updateTotal(Mockito.anyLong(), Mockito.any(), Mockito.any());
     }
 
 
@@ -831,7 +832,7 @@ public class CartServiceTests {
 
         // The cart's currency changes while it is empty, before the line that the database ties to it is added.
         InOrder inOrder = Mockito.inOrder(cartRepository, cartItemQuantityUpdater);
-        inOrder.verify(cartRepository).updateTotal(cartId, amount("0.00"), "EUR");
+        inOrder.verify(cartRepository).changeEmptyCartCurrency(cartId, "EUR");
         inOrder.verify(cartItemQuantityUpdater).incrementQuantity(cartId, menuItemId, Money.of("3.50", "EUR"));
         inOrder.verify(cartRepository).updateTotal(cartId, amount("3.50"), "EUR");
     }

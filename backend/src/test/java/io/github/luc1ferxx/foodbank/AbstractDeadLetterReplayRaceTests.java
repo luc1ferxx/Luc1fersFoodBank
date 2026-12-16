@@ -12,6 +12,7 @@ import org.apache.kafka.common.KafkaException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,7 +83,7 @@ abstract class AbstractDeadLetterReplayRaceTests {
         );
         executor = Executors.newFixedThreadPool(2);
         // Each send returns its own future and signals that it started; the test completes the futures.
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD)).thenAnswer(invocation -> {
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any())).thenAnswer(invocation -> {
             CompletableFuture<SendResult<String, String>> future = new CompletableFuture<>();
             CountDownLatch started;
             synchronized (sends) {

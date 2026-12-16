@@ -3,6 +3,7 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 import io.github.luc1ferxx.foodbank.PostgresRowLocks;
 import io.github.luc1ferxx.foodbank.PostgresRowLocks.RowLockHolder;
+import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -70,6 +71,47 @@ class RefundExecutorPostgresIntegrationTests extends AbstractRefundExecutorInteg
         registry.add("app.security.rate-limit.enabled", () -> "false");
         // The races hold gateway calls open on purpose; well within the lease (60 s).
         registry.add("app.after-sales.refund-gateway.timeout", () -> "30s");
+    }
+
+
+    @Test
+    void concurrentAdminRetries_afterAnUnconfirmedCredit_shouldAuditOnceAndOnlyLookUp() throws Exception {
+        Customer alice = customer("refund-retry-a-");
+        Customer bob = customer("refund-retry-b-");
+        try (ExecutorService executor = Executors.newFixedThreadPool(3)) {
+            for (int round = 0; round < 4; round++) {
+                AfterSalesCaseEntity refunding = cancelledCase(alice);
+                RefundEntity refund = refundOf(refunding.id());
+                // Exhaust the final lookup lease after a committed gateway credit.
+                gateway.refund(request(refund, 8));
+                leaseAsIfClaimed(refund.id(), 8, LocalDateTime.now().minusMinutes(1));
+                jdbcTemplate.update("UPDATE refunds SET reconciliation_attempts = ? WHERE id = ?",
+                        refundExecutor.settings().maxReconciliationAttempts(), refund.id());
+                Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+                Assertions.assertEquals("FAILED", refundOf(refunding.id()).status());
+                Mockito.clearInvocations(gateway);
+
+                AuditActor first = AuditActor.admin(round % 2 == 0 ? alice.id() : bob.id());
+                AuditActor second = AuditActor.admin(round % 2 == 0 ? bob.id() : alice.id());
+                try (RowLockHolder held = PostgresRowLocks.holdRowLock(
+                        executor, transactionManager, jdbcTemplate, "refunds", refund.id())) {
+                    Future<RefundDto> changed = held.queue(() -> admin.retryRefund(refund.id(), first));
+                    Future<RefundDto> repeated = held.queue(() -> admin.retryRefund(refund.id(), second));
+                    held.release();
+                    Assertions.assertEquals(changed.get(WAIT_SECONDS, TimeUnit.SECONDS),
+                            repeated.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                }
+                Assertions.assertEquals(List.of(first.customerId()), jdbcTemplate.queryForList("""
+                        SELECT actor_customer_id FROM audit_log
+                        WHERE target_type = 'REFUND' AND action = 'refund.retry' AND target_id = ?
+                        """, Long.class, refund.id().toString()));
+                Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+                Mockito.verify(gateway).lookup(Mockito.any());
+                Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
+                assertSucceeded(refunding, 0);
+                assertOneCredit(refund);
+            }
+        }
     }
 
 
@@ -152,7 +194,7 @@ class RefundExecutorPostgresIntegrationTests extends AbstractRefundExecutorInteg
                         LocalDateTime.now().minusSeconds(1), pending.id()));
                 Future<Integer> reclaimer = executor.submit(refundExecutor::runDueRefunds);
                 Assertions.assertTrue(secondCalled.await(WAIT_SECONDS, TimeUnit.SECONDS), "round " + round);
-                Assertions.assertEquals("PROCESSING|2|null|null", state(refundOf(refunding.id())));
+                Assertions.assertEquals("PROCESSING|2|No credit found for this gateway key|null", state(refundOf(refunding.id())));
                 boolean reclaimerFirst = round % 2 == 0;
 
                 try (RowLockHolder refundRow = PostgresRowLocks.holdRowLock(
@@ -166,16 +208,18 @@ class RefundExecutorPostgresIntegrationTests extends AbstractRefundExecutorInteg
                         return (reclaimerFirst ? stalled : reclaimer).get(WAIT_SECONDS, TimeUnit.SECONDS);
                     });
                     refundRow.release();
-                    Assertions.assertEquals(1, recordedFirst.get(WAIT_SECONDS, TimeUnit.SECONDS));
-                    Assertions.assertEquals(1, recordedSecond.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                    // The reclaimer made a lookup and, on a miss, a second submission.
+                    Assertions.assertEquals(reclaimerFirst ? 2 : 1, recordedFirst.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                    Assertions.assertEquals(reclaimerFirst ? 1 : 2, recordedSecond.get(WAIT_SECONDS, TimeUnit.SECONDS));
                 } finally {
                     releaseFirst.countDown();
                     releaseSecond.countDown();
                 }
 
                 assertSucceeded(refunding, 2);
-                // Inserted at 0, claimed, reclaimed and recorded once: the stale result wrote nothing.
-                Assertions.assertEquals(3L, refundOf(refunding.id()).version(), "round " + round);
+                assertOneCredit(pending);
+                // Initial claim, lookup claim and miss, second submission and its result.
+                Assertions.assertEquals(5L, refundOf(refunding.id()).version(), "round " + round);
                 Assertions.assertEquals(1, jdbcTemplate.queryForObject("""
                         SELECT COUNT(*)
                         FROM after_sales_case_history

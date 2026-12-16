@@ -21,7 +21,10 @@ const stubFetch = (
   return fetchMock;
 };
 
+const cart = { cart_id: "9007199254740993", cart_version: 17 };
 const payment = {
+  expected_cart_id: cart.cart_id,
+  expected_cart_version: 17,
   cardholder_name: "Demo User",
   card_number: "4242424242424242",
   expiry: "12/30",
@@ -110,6 +113,7 @@ describe("API endpoints", () => {
       expect.objectContaining({
         method: "POST",
         credentials: "include",
+        body: JSON.stringify(payment),
         headers: expect.objectContaining({
           "Content-Type": "application/json",
           "Idempotency-Key": "pay-key-1",
@@ -161,7 +165,9 @@ describe("API endpoints", () => {
     const controller = new AbortController();
 
     await api.getMenus(3, { signal: controller.signal });
-    fetchMock.mockImplementation(() => Promise.resolve(json({ total_price: 0, order_items: [] })));
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(json({ ...cart, total_price: 0, order_items: [] })),
+    );
     await api.getCart({ signal: controller.signal });
 
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -176,6 +182,50 @@ describe("API endpoints", () => {
     );
   });
 
+  it("refuses to confirm a missing, fractional, negative or imprecise cart version", async () => {
+    for (const version of [undefined, 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
+      stubFetch(() => Promise.resolve(json({ cart_version: version, order_items: [] })));
+      await expect(api.getCart()).rejects.toThrow("cart.cart_version");
+    }
+  });
+
+  it("rejects missing, numeric and invalid cart identities without rounding BIGINTs", async () => {
+    for (const id of [undefined, 1, "", "01", "0", "1.2", "9223372036854775808"]) {
+      stubFetch(() => Promise.resolve(json({ cart_id: id, cart_version: 1 })));
+      await expect(api.getCart()).rejects.toThrow("cart.cart_id");
+    }
+    stubFetch(() => Promise.resolve(json({ ...cart, id: Number(cart.cart_id) })));
+    expect((await api.getCart()).cart_id).toBe("9007199254740993");
+  });
+
+  it("binds every cart write to its displayed snapshot and sends one POST for a switch", async () => {
+    const fetchMock = stubFetch();
+    await api.addItemToCart(10, cart, "add");
+    await api.addItemToCart(20, cart, "replace", true);
+    await api.updateCartItem(7, 3, cart);
+    await api.removeCartItem(7, cart);
+    const expected = { expected_cart_id: "9007199254740993", expected_cart_version: 17 };
+    expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({ menu_id: 10, ...expected }),
+      JSON.stringify({ menu_id: 20, ...expected, replace_cart: true }),
+      JSON.stringify({ quantity: 3, ...expected }),
+      undefined,
+    ]);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/cart",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "Idempotency-Key": "replace" }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      "/cart/items/7?expected_cart_id=9007199254740993&expected_cart_version=17",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
   it("are all covered by the dev-server proxy, and app routes are not", async () => {
     // Every endpoint function, each answered with a body its decoder accepts.
     const calls: [() => Promise<unknown>, unknown][] = [
@@ -185,19 +235,20 @@ describe("API endpoints", () => {
       [() => api.getCurrentUser(), { id: 1, email: "a@b.c" }],
       [() => api.getRestaurants(), []],
       [() => api.getMenus(1), []],
-      [() => api.getCart(), { total_price: 0, order_items: [] }],
-      [() => api.addItemToCart(1), null],
-      [() => api.updateCartItem(1, 2), null],
-      [() => api.removeCartItem(1), null],
+      [() => api.getCart(), { ...cart, total_price: 0, order_items: [] }],
+      [() => api.addItemToCart(1, cart, "add"), null],
+      [() => api.updateCartItem(1, 2, cart), null],
+      [() => api.removeCartItem(1, cart), null],
       [() => api.checkoutWithPayment(payment, "k"), orderJson],
       [() => api.getOrders(), []],
       [() => api.cancelOrder(1, "k"), orderJson],
       [() => api.getNotifications(), []],
       [() => api.updateOrderStatus(1, "PAID", "k"), orderJson],
       [() => api.replayDeadLetter(1), { id: 1, replay_status: "REPLAYED" }],
-      [() => api.clearCart(), null],
+      [() => api.clearCart(cart), null],
       [() => api.getOrderHistory(1), []],
       [() => api.getMerchantOrders({ status: "PAID" }), []],
+      [() => api.getMerchantOrderPage({ status: "PAID" }), { orders: [], waiting_count: 0 }],
       [() => api.acceptMerchantOrder(7), merchantOrderJson],
       [() => api.rejectMerchantOrder(7, "Closed"), merchantOrderJson],
       [() => api.markMerchantOrderPreparing(7), merchantOrderJson],
@@ -428,7 +479,7 @@ describe("role endpoints", () => {
     await api.getMerchantOrders();
     await api.getRiderDeliveries();
     fetchMock.mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
-    await api.clearCart();
+    await api.clearCart(cart);
     fetchMock.mockImplementation(() => Promise.resolve(json(merchantAccountJson)));
     await api.setMerchantAccountActive(3, false);
     fetchMock.mockImplementation(() => Promise.resolve(json(riderAccountJson)));
@@ -448,7 +499,7 @@ describe("role endpoints", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(4, "/rider/deliveries", expect.anything());
     expect(fetchMock).toHaveBeenNthCalledWith(
       5,
-      "/cart",
+      "/cart?expected_cart_id=9007199254740993&expected_cart_version=17",
       expect.objectContaining({ method: "DELETE" }),
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -604,7 +655,9 @@ describe("request", () => {
       ),
     );
 
-    const failure: unknown = await api.addItemToCart(10).catch((error: unknown) => error);
+    const failure: unknown = await api
+      .addItemToCart(10, cart, "add")
+      .catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ApiError);
     expect(failure).toMatchObject({
       status: 429,

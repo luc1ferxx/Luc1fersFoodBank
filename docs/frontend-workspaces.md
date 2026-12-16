@@ -6,15 +6,17 @@ between them with the tabs under the header; guests and logins without a known r
 | Role | Workspace |
 | --- | --- |
 | `ROLE_USER`, guests | Order food: menus, cart, checkout, orders with their status history (`GET /orders/{id}/history`), notifications. Adding another restaurant's item (`409 CART_RESTAURANT_CONFLICT`) asks whether to clear the cart (`DELETE /cart`) and add it. A failed add or decrease shows its error on the menu card used. Signed-in customers also get "Request a refund" on a completed order within the request window (whole order or chosen lines), their refund cases with a countdown, accept or decline a counter-offer, escalate, withdraw (a first request withdrawn before a rejection then offers "Request a refund again (1 left)"), and the automatic refund of a cancelled paid order. |
-| `ROLE_MERCHANT` | Merchant console, "Orders" tab: the restaurant's orders (`GET /merchant/orders`, status filter), accept, reject with a reason, mark preparing. The tab counts the orders waiting for acceptance from the PAID queue (oldest received first, at most 50), so its count includes waiting orders that a full "All orders" page leaves out; "New (paid)" lists them. "After-sales" tab: the restaurant's refund requests; approve, reject with a reason, or offer less than requested, until the deadline. |
+| `ROLE_MERCHANT` | Merchant console, "Orders" tab: filter and page through the restaurant's orders (`GET /merchant/orders/page`), accept, reject or mark preparing. The badge uses the full waiting count. "New (paid)" puts the earliest acceptance deadlines first, followed by orders without deadlines. "After-sales" tab: the restaurant's refund requests; approve, reject with a reason, or offer less than requested, until the deadline. |
 | `ROLE_RIDER` | Rider console: on-duty switch, the rider's own deliveries, picked up and delivered. |
 | `ROLE_ADMIN` | Admin console: list, create, and deactivate merchants (restaurant picked from the catalog) and riders; the manual order-status change and dead-letter replay; the after-sales queue by status, a case's history with its refund attempts and last error, arbitration, and the failed refunds with Retry. |
 
 Each console is its own JavaScript chunk, downloaded the first time its workspace is shown (the workspace shows
 "Loading merchant console..." meanwhile); customers and guests download only the ordering page and the shared code.
 
-Switching workspaces keeps the ordering page and the admin console as they were, so a checkout, cancel, status
-change, refund request or arbitration retried after a switch reuses its Idempotency-Key. A signed-in user's browser
+Switching workspaces preserves the ordering page and the admin console. Retrying the same checkout, cancel, status
+change, refund request or arbitration after a switch reuses its `Idempotency-Key`. Editing payment details or
+confirming a different cart version starts a new checkout attempt. After `409 CART_CHANGED` the ordering page
+reloads the cart from the primary for [review and confirmation](cart-confirmation.md). A signed-in user's browser
 holds one change-signal stream (`GET /events/stream`, ADR 0003): the merchant and rider consoles and the notifications
 read again on a signal of their list while the tab is visible, at most once a second per list (the first signal of a
 quiet second reads at once; the rest of that second fold into one read when it ends), and poll only every 60 seconds

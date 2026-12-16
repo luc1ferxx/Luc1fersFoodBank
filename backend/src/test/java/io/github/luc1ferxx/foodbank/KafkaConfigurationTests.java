@@ -8,6 +8,7 @@ import io.github.luc1ferxx.foodbank.messaging.contract.EventSchemaViolationExcep
 import io.github.luc1ferxx.foodbank.messaging.OrderEventDeadLetterConsumer;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.Consumer;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -269,10 +270,15 @@ class KafkaConfigurationTests {
                             )
                     );
 
-                    Assertions.assertEquals(1, handleUntilRecovered(errorHandler, violation, Mockito.mock(Consumer.class), 100));
+                    var replay = new ReplayReference(19, 2);
+                    var record = orderRecord();
+                    record.headers().add(ReplayReference.HEADER, replay.encode());
+                    errorHandler.handleRemaining(violation, List.of(record), Mockito.mock(Consumer.class), runningContainer());
                     @SuppressWarnings("unchecked")
                     ArgumentCaptor<ProducerRecord<String, String>> deadLetter = ArgumentCaptor.forClass(ProducerRecord.class);
                     Mockito.verify(kafkaTemplate).send(deadLetter.capture());
+                    Assertions.assertEquals(replay, ReplayReference.decode(
+                            deadLetter.getValue().headers().lastHeader(ReplayReference.HEADER).value()));
                     Header message = deadLetter.getValue().headers().lastHeader(KafkaHeaders.DLT_EXCEPTION_MESSAGE);
                     Assertions.assertNotNull(message);
                     String text = new String(message.value(), StandardCharsets.UTF_8);

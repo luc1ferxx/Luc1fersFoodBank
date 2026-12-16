@@ -8,6 +8,9 @@ import jakarta.validation.constraints.Positive;
 public record AddToCartBody(
         @NotNull
         @Positive
-        Long menuId
+        Long menuId,
+        String expectedCartId,
+        Long expectedCartVersion,
+        Boolean replaceCart
 ) {
 }

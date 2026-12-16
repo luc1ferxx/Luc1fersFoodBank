@@ -18,7 +18,7 @@ import java.time.LocalDateTime;
  * @param paymentReference  the capture it refunds (order_payments.provider_reference)
  * @param amount            the case's approved amount, in the case's currency (a composite key enforces both)
  * @param status            PENDING, PROCESSING, SUCCEEDED or FAILED
- * @param attempts          gateway calls so far, reclaims included
+ * @param attempts          submission attempts since the last admin retry, excluding lookups
  * @param nextAttemptAt     when a PENDING refund is due
  * @param claimedUntil      when the lease of a PROCESSING refund expires
  * @param providerReference the gateway's id of the refund, once it succeeded
@@ -26,6 +26,8 @@ import java.time.LocalDateTime;
  * @param claimFailures     the claims that failed in a row after the claim, before any call (V12_3); raised only by
  *                          {@link RefundRepository#backOffPending} and {@link RefundRepository#backOffExpiredLease},
  *                          which keep the version, and back to 0 with every step saved
+ * @param reconciliationAttempts null for normal processing, otherwise the outcome is unknown and this counts
+ *                               lookups since the ambiguous result. Zero schedules the first lookup.
  */
 @Table("refunds")
 public record RefundEntity(
@@ -68,7 +70,9 @@ public record RefundEntity(
         @Column("succeeded_at")
         LocalDateTime succeededAt,
         @Column("claim_failures")
-        Integer claimFailures
+        Integer claimFailures,
+        @Column("reconciliation_attempts")
+        Integer reconciliationAttempts
 ) {
 
     /**
@@ -95,6 +99,7 @@ public record RefundEntity(
             LocalDateTime succeededAt
     ) {
         this(id, caseId, orderId, customerId, gatewayKey, paymentReference, amount, currency, status, attempts,
-                nextAttemptAt, claimedUntil, providerReference, lastError, version, createdAt, updatedAt, succeededAt, 0);
+                nextAttemptAt, claimedUntil, providerReference, lastError, version, createdAt, updatedAt, succeededAt,
+                0, null);
     }
 }

@@ -43,6 +43,17 @@ public class MerchantOrderController {
     }
 
 
+    @GetMapping("/merchant/orders/page")
+    public MerchantOrderPage getOrderPage(
+            Principal principal,
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(required = false) String cursor
+    ) {
+        return merchantOrderService.getOrderPage(merchantId(principal), status, limit, cursor);
+    }
+
+
     @PostMapping("/merchant/orders/{orderId:\\d+}/accept")
     public MerchantOrderDto accept(Principal principal, @PathVariable Long orderId) {
         return merchantOrderService.accept(merchantId(principal), orderId);

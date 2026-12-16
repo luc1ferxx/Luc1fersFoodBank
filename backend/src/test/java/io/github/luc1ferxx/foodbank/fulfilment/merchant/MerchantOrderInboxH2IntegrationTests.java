@@ -14,6 +14,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 
@@ -26,6 +28,7 @@ import java.util.List;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 
@@ -80,13 +83,9 @@ class MerchantOrderInboxH2IntegrationTests {
      * timeout cancels; oldest paid first would put the late one on top.
      */
     @Test
+    @Transactional
     void paidList_shouldKeepTheOldestReceivedOrdersWhenMoreWaitThanAPageHolds() throws Exception {
-        Long restaurantId = jdbcTemplate.queryForObject("""
-                SELECT merchant_accounts.restaurant_id
-                FROM merchant_accounts
-                JOIN customers ON customers.id = merchant_accounts.customer_id
-                WHERE customers.email = ?
-                """, Long.class, BURGER_KING_MERCHANT);
+        Long restaurantId = restaurantId();
         LocalDateTime firstReceived = LocalDateTime.of(2026, 11, 30, 12, 0);
         int late = PAGE + 1;
         List<Long> byReceipt = new ArrayList<>();
@@ -95,7 +94,8 @@ class MerchantOrderInboxH2IntegrationTests {
             LocalDateTime receivedAt = firstReceived.plusSeconds(i);
             LocalDateTime paidAt = i == late ? firstReceived.minusHours(1) : receivedAt.minusMinutes(1);
             merchantOrderRepository.insertPaidOrderIfAbsent(
-                    orderId, null, restaurantId, 1L, new BigDecimal("6.39"), "USD", "[]", paidAt, receivedAt);
+                    orderId, null, restaurantId, 1L, new BigDecimal("6.39"), "USD", "[]", paidAt, receivedAt,
+                    receivedAt.plusMinutes(10));
             byReceipt.add(orderId);
         }
         MockHttpSession merchant = login();
@@ -110,9 +110,98 @@ class MerchantOrderInboxH2IntegrationTests {
     }
 
 
+    @Test
+    @Transactional
+    void page_shouldSeekAcrossEqualDeadlinesAndUntimedRowsWithTheFullRestaurantCount() throws Exception {
+        Long restaurantId = restaurantId();
+        LocalDateTime received = LocalDateTime.of(2026, 11, 30, 12, 0);
+        LocalDateTime due = received.plusMinutes(10);
+        // Oldest receipts have no deadline. Timed rows 3..53 tie at the database's microsecond precision.
+        for (long id = 1; id <= 53; id++) {
+            merchantOrderRepository.insertPaidOrderIfAbsent(id, null, restaurantId, 1L, BigDecimal.ONE, "USD",
+                    "[]", received, received.plusSeconds(id), id <= 2 ? null : due);
+        }
+        merchantOrderRepository.insertPaidOrderIfAbsent(54L, null, restaurantId + 1, 1L, BigDecimal.ONE, "USD",
+                "[]", received, received, due.minusMinutes(1));
+        merchantOrderRepository.insertUnpaidOrderIfAbsent(55L, null, restaurantId, 1L, "CANCELLED", BigDecimal.ONE,
+                "USD", "[]", "cancelled", received);
+        MockHttpSession merchant = login();
+        JsonNode page = page(merchant, "PAID", PAGE, null);
+        Assertions.assertEquals(53, page.get("waiting_count").asInt());
+        Assertions.assertEquals(PAGE, page.get("orders").size());
+        Assertions.assertEquals(3, page.at("/orders/0/order_id").asInt());
+        Assertions.assertEquals(due, LocalDateTime.parse(page.at("/orders/0/accept_by").asString()));
+        Assertions.assertEquals(52, page.at("/orders/49/order_id").asInt());
+        String cursor = page.get("next_cursor").asString();
+
+        // Remove the anchor and add a more urgent order before it. Neither may move the next page.
+        jdbcTemplate.update("UPDATE merchant_orders SET status = 'ACCEPTED' WHERE order_id IN (51,52)");
+        merchantOrderRepository.insertPaidOrderIfAbsent(56L, null, restaurantId, 1L, BigDecimal.ONE, "USD",
+                "[]", received, received.plusMinutes(1), due.minusMinutes(1));
+        JsonNode next = page(merchant, "PAID", 2, cursor);
+        Assertions.assertEquals(52, next.get("waiting_count").asInt());
+        Assertions.assertEquals(53, next.at("/orders/0/order_id").asInt());
+        Assertions.assertEquals(1, next.at("/orders/1/order_id").asInt());
+        Assertions.assertFalse(next.at("/orders/1").has("accept_by"));
+        JsonNode last = page(merchant, "PAID", 2, next.get("next_cursor").asString());
+        Assertions.assertEquals(2, last.at("/orders/0/order_id").asInt());
+        Assertions.assertFalse(last.has("next_cursor"));
+        Assertions.assertEquals(56, page(merchant, "PAID", 1, null).at("/orders/0/order_id").asInt());
+        Assertions.assertEquals(List.of(56L), orderIds(get("/merchant/orders").session(merchant)
+                .param("status", "PAID").param("limit", "1")));
+
+        for (String filter : List.of("", "ACCEPTED")) {
+            JsonNode first = page(merchant, filter, 1, null);
+            Assertions.assertEquals(52, first.get("waiting_count").asInt());
+            Assertions.assertEquals(filter.isEmpty() ? 56 : 52, first.at("/orders/0/order_id").asInt());
+            JsonNode second = page(merchant, filter, 1, first.get("next_cursor").asString());
+            Assertions.assertEquals(filter.isEmpty() ? 53 : 51, second.at("/orders/0/order_id").asInt());
+        }
+        mockMvc.perform(get("/merchant/orders/page").session(login("merchant.sgdtofu@example.com"))
+                        .param("status", "PAID").param("cursor", cursor))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/merchant/orders/page").session(merchant).param("cursor", cursor))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/merchant/orders/page").session(merchant).param("cursor", "not-base64!"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/merchant/orders/page").session(merchant).param("status", "CANCELLED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.orders").isEmpty())
+                .andExpect(jsonPath("$.waiting_count").value(52));
+        jdbcTemplate.update("UPDATE merchant_accounts SET active = false WHERE restaurant_id = ?", restaurantId);
+        mockMvc.perform(get("/merchant/orders/page").session(merchant).param("status", "PAID").param("cursor", cursor))
+                .andExpect(status().isForbidden());
+    }
+
+
+    private JsonNode page(MockHttpSession merchant, String filter, int limit, String cursor) throws Exception {
+        var request = get("/merchant/orders/page").session(merchant).param("status", filter)
+                .param("limit", String.valueOf(limit));
+        if (cursor != null) {
+            request.param("cursor", cursor);
+        }
+        return objectMapper.readTree(mockMvc.perform(request).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+    }
+
+
+    private Long restaurantId() {
+        return jdbcTemplate.queryForObject("""
+                SELECT merchant_accounts.restaurant_id
+                FROM merchant_accounts
+                JOIN customers ON customers.id = merchant_accounts.customer_id
+                WHERE customers.email = ?
+                """, Long.class, BURGER_KING_MERCHANT);
+    }
+
+
     private MockHttpSession login() throws Exception {
+        return login(BURGER_KING_MERCHANT);
+    }
+
+
+    private MockHttpSession login(String username) throws Exception {
         return (MockHttpSession) mockMvc.perform(post("/login")
-                        .param("username", BURGER_KING_MERCHANT)
+                        .param("username", username)
                         .param("password", "merchant123"))
                 .andExpect(status().isOk())
                 .andReturn()

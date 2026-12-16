@@ -4,6 +4,7 @@ import io.github.luc1ferxx.foodbank.controller.CartController;
 import io.github.luc1ferxx.foodbank.controller.PaymentController;
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.model.PaymentCheckoutBody;
+import io.github.luc1ferxx.foodbank.service.CartExpectation;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.PaymentService;
@@ -50,13 +51,13 @@ class CheckoutControllerBoundaryTests {
     @Test
     void cartCheckout_whenIdempotencyHeaderIsMissing_shouldDelegateToServiceValidation() throws Exception {
         Mockito.when(customerService.getCustomerIdByEmail("buyer@example.com")).thenReturn(CUSTOMER_ID);
-        Mockito.when(cartService.checkoutWithIdempotency(CUSTOMER_ID, "PLACED", null))
+        Mockito.when(cartService.placeOrder(CUSTOMER_ID, null, CartExpectation.LEGACY))
                 .thenThrow(new BadRequestException("Idempotency-Key header is required"));
 
         cartMockMvc.perform(post("/cart/checkout").principal(principal()))
                 .andExpect(status().isBadRequest());
 
-        Mockito.verify(cartService).checkoutWithIdempotency(CUSTOMER_ID, "PLACED", null);
+        Mockito.verify(cartService).placeOrder(CUSTOMER_ID, null, CartExpectation.LEGACY);
     }
 
 

@@ -1,13 +1,18 @@
 package io.github.luc1ferxx.foodbank.aftersales;
 
 
+import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.entity.OrderEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
+import io.github.luc1ferxx.foodbank.fulfilment.dispatch.DeliveryAdminService;
+import io.github.luc1ferxx.foodbank.fulfilment.dispatch.DeliveryDto;
+import io.github.luc1ferxx.foodbank.fulfilment.dispatch.DispatchService;
 import io.github.luc1ferxx.foodbank.fulfilment.order.DeliveryCompletionService;
 import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
+import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
@@ -99,6 +104,12 @@ abstract class AbstractCancellationRefundIntegrationTests {
     @Autowired
     DeliveryCompletionService deliveryCompletionService;
 
+    @Autowired
+    DispatchService dispatchService;
+
+    @Autowired
+    DeliveryAdminService deliveryAdminService;
+
 
     @Test
     void customerCancel_ofAPaidOrder_shouldOpenTheRefundOfTheWholeOrder() throws Exception {
@@ -128,8 +139,41 @@ abstract class AbstractCancellationRefundIntegrationTests {
     }
 
 
+    @Test
+    void pickupBeforeCancel_shouldKeepStockAndRefundTheShareEvenWhileKafkaIsDown() throws Exception {
+        Customer customer = customer("pickup-first-");
+        DeliveryDto assigned = dispatchLimitedOrder(customer);
+        AuditActor admin = AuditActor.admin(adminId());
+        DeliveryDto pickedUp = deliveryAdminService.markPickedUp(assigned.id(), admin);
+        Assertions.assertEquals(pickedUp.pickedUpAt(), orderRepository.findPickedUpAt(assigned.orderId()).orElseThrow());
+        Assertions.assertEquals("ACCEPTED", orderRepository.findById(assigned.orderId()).orElseThrow().status());
+
+        cancel(customer, assigned.orderId(), "cancel-" + assigned.orderId()).andExpect(status().isOk());
+        // A retry of a successful pickup before dispatch hears about the cancel returns the original result.
+        Assertions.assertEquals(pickedUp, deliveryAdminService.markPickedUp(assigned.id(), admin));
+        assertPickupAndCancel(assigned, true);
+    }
+
+
+    @Test
+    void cancelBeforePickup_shouldRefuseTheStillAssignedDeliveryBeforeTheCancelEventArrives() throws Exception {
+        Customer customer = customer("cancel-first-");
+        DeliveryDto assigned = dispatchLimitedOrder(customer);
+        cancel(customer, assigned.orderId(), "cancel-" + assigned.orderId()).andExpect(status().isOk());
+
+        MockHttpSession admin = (MockHttpSession) mockMvc.perform(post("/login")
+                        .param("username", "demo@example.com").param("password", "demo123"))
+                .andExpect(status().isOk()).andReturn().getRequest().getSession(false);
+        mockMvc.perform(post("/admin/deliveries/{id}/picked-up", assigned.id()).session(admin))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DELIVERY_STATUS_CONFLICT"));
+
+        assertPickupAndCancel(assigned, false);
+    }
+
+
     /**
-     * Section 27, follow-up 17: delivery.picked_up records the pickup on the order (once), and the customer's cancel of
+     * Legacy dispatch writers: delivery.picked_up backfills the pickup on the order (once), and the customer's cancel of
      * the still ACCEPTED order afterwards refunds half of it (app.after-sales.picked-up-cancel-refund-percent, 50 by
      * default, half-even: 8.045 is 8.04); the case still requests the whole order.
      */
@@ -481,6 +525,72 @@ abstract class AbstractCancellationRefundIntegrationTests {
 
 
     // ---- helpers ----
+
+    /** A captured 16.09 USD order taking the last unit. Only order.accepted has reached dispatch. */
+    DeliveryDto dispatchLimitedOrder(Customer customer) {
+        String name = "Pickup " + UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO menu_items (restaurant_id, name, price, currency, stock_remaining)
+                SELECT id, ?, 16.09, currency, 1 FROM restaurants WHERE name = ?
+                """, name, BURGER_KING);
+        Long item = jdbcTemplate.queryForObject("SELECT id FROM menu_items WHERE name = ?", Long.class, name);
+        OrderDto order = paidOrder(customer, item);
+        orderService.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
+        dispatchService.handle(latestOrderEvent(order.id(), "order.accepted"));
+        return dispatchService.getDeliveries(order.id(), null, 1).getFirst();
+    }
+
+
+    void assertPickupAndCancel(DeliveryDto assigned, boolean pickedUp) {
+        Long orderId = assigned.orderId();
+        DeliveryDto delivery = dispatchService.getDeliveries(orderId, null, 1).getFirst();
+        Assertions.assertEquals(pickedUp ? "PICKED_UP" : "ASSIGNED", delivery.status());
+        Assertions.assertEquals(pickedUp, delivery.pickedUpAt() != null);
+        Assertions.assertEquals(delivery.pickedUpAt(), orderRepository.findPickedUpAt(orderId).orElse(null));
+        Assertions.assertEquals(pickedUp ? 1 : 0, jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM audit_log WHERE target_type = 'DELIVERY' AND target_id = ?
+                  AND action = 'delivery.picked_up'
+                """, Integer.class, assigned.id().toString()));
+        List<String> events = jdbcTemplate.queryForList("""
+                SELECT payload FROM outbox_events WHERE aggregate_type = 'DELIVERY' AND aggregate_id = ?
+                  AND event_type = 'delivery.picked_up'
+                """, String.class, assigned.id());
+        Assertions.assertEquals(pickedUp ? 1 : 0, events.size());
+        // Deliver the outbox only after both commands returned, including duplicates.
+        for (String payload : events) {
+            DeliveryEventEnvelope event = eventContracts.read(EventTopic.DELIVERY_EVENTS, payload, DeliveryEventEnvelope.class);
+            Assertions.assertEquals(delivery.pickedUpAt(), event.occurredAt());
+            deliveryCompletionService.handle(event);
+            deliveryCompletionService.handle(event);
+        }
+        OrderEventEnvelope cancelled = latestOrderEvent(orderId, "order.cancelled");
+        dispatchService.handle(cancelled);
+        dispatchService.handle(cancelled);
+        Assertions.assertEquals("CANCELLED", dispatchService.getDeliveries(orderId, null, 1).getFirst().status());
+        Assertions.assertEquals(delivery.pickedUpAt(), orderRepository.findPickedUpAt(orderId).orElse(null));
+        Assertions.assertEquals(pickedUp ? 0 : 1, jdbcTemplate.queryForObject("""
+                SELECT m.stock_remaining FROM menu_items m JOIN order_history_items i ON i.menu_item_id = m.id
+                WHERE i.order_id = ?
+                """, Integer.class, orderId));
+        Assertions.assertEquals(pickedUp, jdbcTemplate.queryForObject(
+                "SELECT stock_reserved FROM order_history_items WHERE order_id = ?", Boolean.class, orderId));
+        assertRefundOpened(orderId, Money.of(new BigDecimal(pickedUp ? "8.04" : "16.09"), "USD"));
+    }
+
+
+    OrderEventEnvelope latestOrderEvent(Long orderId, String eventType) {
+        String payload = jdbcTemplate.queryForObject("""
+                SELECT payload
+                FROM outbox_events
+                WHERE aggregate_type = 'ORDER'
+                  AND aggregate_id = ?
+                  AND event_type = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """, String.class, orderId, eventType);
+        return eventContracts.read(EventTopic.ORDER_EVENTS, payload, OrderEventEnvelope.class);
+    }
 
 
     record Customer(Long id, String email, MockHttpSession session) {

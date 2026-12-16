@@ -31,6 +31,7 @@ import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 
@@ -56,6 +57,8 @@ public class CartService {
 
     private static final String IDEMPOTENCY_STATUS_PROCESSING = "PROCESSING";
     private static final String IDEMPOTENCY_STATUS_SUCCEEDED = "SUCCEEDED";
+
+    public static final String CART_CHANGED = "CART_CHANGED";
 
     public static final String CART_RESTAURANT_CONFLICT = "CART_RESTAURANT_CONFLICT";
     public static final String CART_HAS_MULTIPLE_RESTAURANTS = "CART_HAS_MULTIPLE_RESTAURANTS";
@@ -109,8 +112,8 @@ public class CartService {
 
     /**
      * A cart only holds items of one restaurant, so that every order goes to exactly one merchant. Adding an item of
-     * another restaurant fails with 409 CART_RESTAURANT_CONFLICT; the customer clears the cart (or checks it out)
-     * first. The cart row lock serializes concurrent adds, so two requests cannot fill one cart from two restaurants.
+     * another restaurant fails with 409 CART_RESTAURANT_CONFLICT. A confirmed switch replaces the old cart lines
+     * and inserts the new item in one transaction. Every add takes the cart lock before its idempotency row.
      *
      * <p>For the same reason a cart is single-currency: it takes the currency of its restaurant when its first item is
      * added, and the line keeps the item's price in that currency. There is no separate currency conflict: the
@@ -118,19 +121,54 @@ public class CartService {
      */
     @Transactional
     public void addMenuItemToCart(long customerId, long menuItemId) {
-        CartEntity cart = getRequiredLockedCart(customerId);
+        addMenuItemToCart(customerId, menuItemId, false, CartExpectation.LEGACY, null);
+    }
+
+
+    @Transactional
+    public void addMenuItemToCart(
+            long customerId, long menuItemId, boolean replaceCart, CartExpectation expected, String idempotencyKey
+    ) {
+        if (replaceCart && expected.cartId() == null) {
+            throw new BadRequestException("Replacing a cart requires its ID and version");
+        }
+        String key = expected.cartId() == null && idempotencyKey == null
+                ? null : IdempotencyKeys.normalize(idempotencyKey);
+        CartEntity cart = getRequiredLockedCart(customerId, expected);
+        IdempotencyRequestEntity request = null;
+        if (key != null) {
+            String hash = hashPayload(cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
+            request = claimRequest(customerId, "cart:add", key, hash);
+            if (!hash.equals(request.requestHash())) {
+                throw new ConflictException("Idempotency key was already used with a different request");
+            }
+            if (IDEMPOTENCY_STATUS_SUCCEEDED.equals(request.status())) {
+                return; // The cart may have changed again. A replay never adds a second unit or clears it.
+            }
+        }
+        expected.checkVersion(cart);
         MenuItemEntity menuItem = getRequiredMenuItem(menuItemId);
-        if (!orderItemRepository.findOtherRestaurantIdsInCart(cart.id(), menuItem.restaurantId()).isEmpty()) {
+        boolean otherRestaurant = !orderItemRepository.findOtherRestaurantIdsInCart(
+                cart.id(), menuItem.restaurantId()).isEmpty();
+        if (replaceCart) {
+            if (!otherRestaurant) {
+                throw new ConflictException(CART_CHANGED, "Review the current cart before switching restaurants.");
+            }
+            orderItemRepository.deleteByCartId(cart.id());
+        } else if (otherRestaurant) {
             throw new ConflictException(
                     CART_RESTAURANT_CONFLICT,
-                    "Your cart already has items from another restaurant. Clear the cart or check it out before "
-                            + "adding items from this restaurant."
+                    "Your cart already has items from another restaurant. Confirm a switch or check out first."
             );
         }
         Money unitPrice = menuItem.unitPrice();
         switchCurrencyOfEmptyCart(cart, unitPrice.currencyCode());
         cartItemQuantityUpdater.incrementQuantity(cart.id(), menuItem.id(), unitPrice);
         syncCartTotal(cart.id(), unitPrice.currencyCode());
+        if (request != null) {
+            idempotencyRequestRepository.markSucceeded(
+                    request.id(), IDEMPOTENCY_STATUS_SUCCEEDED, null, LocalDateTime.now());
+        }
     }
 
 
@@ -150,8 +188,7 @@ public class CartService {
             throw new IllegalStateException("Cart " + cart.id() + " holds lines in " + cart.currency()
                     + " and none of another restaurant, but the restaurant prices in " + currency);
         }
-        Money emptyTotal = Money.zero(currency);
-        cartRepository.updateTotal(cart.id(), emptyTotal.amount(), emptyTotal.currencyCode());
+        cartRepository.changeEmptyCartCurrency(cart.id(), currency);
     }
 
 
@@ -159,32 +196,51 @@ public class CartService {
      * The customer's cart with its lines (GET /cart). One read-only transaction, so the three reads (the cart, its
      * lines, their menu items) share one pooled connection instead of borrowing one each; a replica read when replicas
      * are configured, except within the session's read-your-writes window ({@code sticky-window} after a write it
-     * committed, such as a cart change or checkout).
+     * committed, such as a cart change or checkout). All three statements must see the same snapshot: the version
+     * returned to the customer describes exactly the lines and total they confirm.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public CartDto getCart(Long customerId) {
-        CartEntity cart = getRequiredCart(customerId);
-        return buildCartDto(cart);
+        return buildCartDto(getRequiredCart(customerId));
+    }
+
+
+    /**
+     * Force a primary snapshot for confirmation after a conflict or a replay. A rejected checkout rolled back,
+     * so the ordinary session read-your-writes window may not cover a change from another device.
+     */
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    public CartDto getLatestCart(Long customerId) {
+        return buildCartDto(getRequiredCart(customerId));
     }
 
 
     @Transactional
     public void updateOrderItemQuantity(Long customerId, Long orderItemId, Integer quantity) {
+        updateOrderItemQuantity(customerId, orderItemId, quantity, CartExpectation.LEGACY);
+    }
+
+
+    @Transactional
+    public void updateOrderItemQuantity(Long customerId, Long orderItemId, Integer quantity, CartExpectation expected) {
         if (quantity == null || quantity < 0) {
             throw new BadRequestException("Quantity must be zero or greater");
         }
 
-        CartEntity cart = getRequiredLockedCart(customerId);
+        CartEntity cart = getRequiredLockedCart(customerId, expected);
+        expected.checkVersion(cart);
         OrderItemEntity orderItem = findOwnedOrderItem(cart.id(), orderItemId);
 
         if (orderItem == null) {
             if (quantity == 0) {
-                syncCartTotal(cart.id(), cart.currency());
                 return;
             }
             throw new ResourceNotFoundException("Cart item not found");
         }
 
+        if (quantity.equals(orderItem.quantity())) {
+            return;
+        }
         if (quantity == 0) {
             orderItemRepository.deleteByIdAndCartId(orderItem.id(), cart.id());
         } else {
@@ -204,20 +260,35 @@ public class CartService {
 
 
     /**
-     * Empties the customer's cart (DELETE /cart), for example to switch restaurants after a 409
-     * CART_RESTAURANT_CONFLICT. Takes the cart row lock like every other cart mutation, so it serializes with
+     * Empties the customer's cart (DELETE /cart). Takes the cart row lock like every other cart mutation, so it serializes with
      * concurrent adds and checkouts, and recomputes the total from the remaining lines (none). Clearing an empty
      * cart is a no-op, so retries are safe. An account without a cart row (one provisioned without a cart, such as
      * the SQL-seeded demo merchants) has nothing to clear: that is the same success, not a 404.
      */
     @Transactional
     public void clearCart(Long customerId) {
+        clearCart(customerId, CartExpectation.LEGACY);
+    }
+
+
+    @Transactional
+    public void clearCart(Long customerId, CartExpectation expected) {
         CartEntity cart = cartRepository.lockByCustomerId(customerId);
+        expected.checkIdentity(cart);
         if (cart == null) {
             return;
         }
-        orderItemRepository.deleteByCartId(cart.id());
-        syncCartTotal(cart.id(), cart.currency());
+        expected.checkVersion(cart);
+        if (orderItemRepository.deleteByCartId(cart.id()) > 0) {
+            syncCartTotal(cart.id(), cart.currency());
+        }
+    }
+
+
+    @Transactional
+    public OrderDto placeOrder(Long customerId, String idempotencyKey, CartExpectation expected) {
+        String status = OrderStatus.PLACED.name();
+        return checkoutWithIdempotency(customerId, status, idempotencyKey, buildDefaultRequestHash(status), expected);
     }
 
 
@@ -229,38 +300,32 @@ public class CartService {
 
     @Transactional
     public OrderDto checkoutWithIdempotency(Long customerId, String status, String idempotencyKey, String requestHash) {
+        return checkoutWithIdempotency(customerId, status, idempotencyKey, requestHash, CartExpectation.LEGACY);
+    }
+
+
+    @Transactional
+    public OrderDto checkoutWithIdempotency(
+            Long customerId, String status, String idempotencyKey, String requestHash, CartExpectation expected
+    ) {
         return recordCheckoutAttempt(customerId, status, () -> {
             String normalizedStatus = normalizeStatus(status);
             String normalizedKey = IdempotencyKeys.normalize(idempotencyKey);
-            CartEntity cart = getRequiredLockedCart(customerId);
+            CartEntity cart = getRequiredLockedCart(customerId, expected);
             // Read once, for the request hash and for the order: the cart row stays locked until the commit and every
             // writer of its lines locks it first, so a second read could only return the same rows.
             List<OrderItemEntity> cartItems = orderItemRepository.getAllByCartId(cart.id());
-            String effectiveRequestHash = buildCheckoutRequestHash(cart, cartItems, requestHash, normalizedStatus);
-            LocalDateTime now = LocalDateTime.now();
-            String scope = buildScope(normalizedStatus);
-
-            idempotencyRequestInitializer.insertIfAbsent(
-                    customerId,
-                    scope,
-                    normalizedKey,
-                    effectiveRequestHash,
-                    IDEMPOTENCY_STATUS_PROCESSING,
-                    now,
-                    now
-            );
-
-            IdempotencyRequestEntity request = idempotencyRequestRepository.lockByCustomerIdAndScopeAndIdempotencyKey(
-                    customerId,
-                    scope,
-                    normalizedKey
-            );
-            if (request == null) {
-                throw new ConflictException("Unable to initialize idempotent checkout");
-            }
+            // Preserve pre-V17 fingerprints byte for byte. A versioned request binds the version the client saw,
+            // including on replay after a successful checkout emptied the cart or another device filled it again.
+            String confirmation = expected.version() == null ? requestHash
+                    : requestHash + "|cart-version:" + expected.version();
+            String effectiveRequestHash = buildCheckoutRequestHash(cart, cartItems, confirmation, normalizedStatus);
+            IdempotencyRequestEntity request = claimRequest(
+                    customerId, buildScope(normalizedStatus), normalizedKey, effectiveRequestHash);
             if (!request.requestHash().equals(effectiveRequestHash)) {
                 if (IDEMPOTENCY_STATUS_SUCCEEDED.equals(request.status()) && request.orderId() != null) {
-                    String persistedOrderRequestHash = buildCheckoutRequestHashForOrder(cart.id(), requestHash, normalizedStatus, request.orderId());
+                    String persistedOrderRequestHash = buildCheckoutRequestHashForOrder(
+                            cart.id(), confirmation, normalizedStatus, request.orderId());
                     if (request.requestHash().equals(persistedOrderRequestHash)) {
                         return getRequiredOrderDto(request.orderId());
                     }
@@ -274,8 +339,24 @@ public class CartService {
                 return getRequiredOrderDto(request.orderId());
             }
 
+            // A committed attempt above has precedence. A new attempt must match the locked primary cart,
+            // even if the new lines cost exactly the same. Throwing also rolls back this attempt's key.
+            expected.checkVersion(cart);
             return checkoutInternal(customerId, cart, cartItems, normalizedStatus, normalizedKey, request.id());
         });
+    }
+
+
+    private IdempotencyRequestEntity claimRequest(long customerId, String scope, String key, String hash) {
+        LocalDateTime now = LocalDateTime.now();
+        idempotencyRequestInitializer.insertIfAbsent(
+                customerId, scope, key, hash, IDEMPOTENCY_STATUS_PROCESSING, now, now);
+        IdempotencyRequestEntity request = idempotencyRequestRepository.lockByCustomerIdAndScopeAndIdempotencyKey(
+                customerId, scope, key);
+        if (request == null) {
+            throw new ConflictException("Unable to initialize idempotent cart request");
+        }
+        return request;
     }
 
 
@@ -454,8 +535,9 @@ public class CartService {
     }
 
 
-    private CartEntity getRequiredLockedCart(Long customerId) {
+    private CartEntity getRequiredLockedCart(Long customerId, CartExpectation expected) {
         CartEntity cart = cartRepository.lockByCustomerId(customerId);
+        expected.checkIdentity(cart);
         if (cart == null) {
             throw new ResourceNotFoundException("Cart not found");
         }
@@ -607,9 +689,14 @@ public class CartService {
                     .append(formatAmountForHash(itemSnapshot.price()));
         }
 
+        return hashPayload(normalizedPayload.toString());
+    }
+
+
+    private static String hashPayload(String payload) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(normalizedPayload.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 is not available", ex);

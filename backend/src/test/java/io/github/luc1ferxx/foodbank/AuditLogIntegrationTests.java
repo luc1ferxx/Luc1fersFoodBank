@@ -317,9 +317,12 @@ class AuditLogIntegrationTests {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("PENDING"));
         }
+        Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT reconciliation_attempts FROM refunds WHERE id = ?", Integer.class, refundId));
         jdbcTemplate.update("""
                 UPDATE refunds
-                SET status = 'SUCCEEDED', provider_reference = 'SIMREF-audit', succeeded_at = ?,
+                SET status = 'SUCCEEDED', reconciliation_attempts = NULL, next_attempt_at = NULL,
+                    provider_reference = 'SIMREF-audit', succeeded_at = ?,
                     version = version + 1
                 WHERE id = ?
                 """, LocalDateTime.now(), refundId);
@@ -538,6 +541,8 @@ class AuditLogIntegrationTests {
      * The delivery the dispatch consumer would have assigned for the order (Kafka is off here), with its rider's load.
      */
     private long insertAssignedDelivery(OrderDto order) {
+        orderService.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
         String riderName = "Audit Rider " + System.nanoTime();
         jdbcTemplate.update("INSERT INTO riders (name, active_deliveries) VALUES (?, 1)", riderName);
         long riderId = jdbcTemplate.queryForObject("SELECT id FROM riders WHERE name = ?", Long.class, riderName);

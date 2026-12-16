@@ -11,6 +11,8 @@ import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.model.DeadLetterReplayDto;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import io.github.luc1ferxx.foodbank.repository.DeadLetterEventRepository;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -213,12 +215,11 @@ public class DeadLetterReplayService {
 
     private void send(DeadLetterEventEntity event) {
         try {
-            kafkaTemplate.send(
-                            event.sourceTopic(),
-                            normalizeNullable(event.messageKey()),
-                            event.payload()
-                    )
-                    .get(replayTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            ProducerRecord<String, String> record = new ProducerRecord<>(
+                    event.sourceTopic(), normalizeNullable(event.messageKey()), event.payload());
+            record.headers().add(ReplayReference.HEADER,
+                    new ReplayReference(event.id(), event.replayAttempts()).encode());
+            kafkaTemplate.send(record).get(replayTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while replaying dead-letter event", ex);

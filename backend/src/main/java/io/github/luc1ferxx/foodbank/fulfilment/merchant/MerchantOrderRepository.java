@@ -33,6 +33,7 @@ public interface MerchantOrderRepository extends ListCrudRepository<MerchantOrde
                 currency,
                 items,
                 paid_at,
+                accept_by,
                 created_at,
                 updated_at
             ) VALUES (
@@ -45,6 +46,7 @@ public interface MerchantOrderRepository extends ListCrudRepository<MerchantOrde
                 :currency,
                 :items,
                 :paidAt,
+                :acceptBy,
                 :createdAt,
                 :createdAt
             )
@@ -59,7 +61,8 @@ public interface MerchantOrderRepository extends ListCrudRepository<MerchantOrde
             String currency,
             String items,
             LocalDateTime paidAt,
-            LocalDateTime createdAt
+            LocalDateTime createdAt,
+            LocalDateTime acceptBy
     );
 
 
@@ -225,21 +228,52 @@ public interface MerchantOrderRepository extends ListCrudRepository<MerchantOrde
     List<MerchantOrderEntity> findPageByRestaurantIdAndStatus(Long restaurantId, String status, int limit);
 
 
-    /**
-     * The orders waiting for the merchant's answer (PAID), oldest received first. Their ACCEPT deadline runs from
-     * created_at, when order.paid inserted the row (from paid_at only if clock skew between instances puts that later,
-     * see OrderDeadlineService.receivedAt), so the next ones the accept timeout cancels lead the page and a full page
-     * leaves out the newest. No index has created_at: idx_merchant_orders_restaurant_status_paid_id finds the
-     * restaurant's PAID rows, which are then sorted.
-     */
     @Query("""
             SELECT *
             FROM merchant_orders
-            WHERE restaurant_id = :restaurantId
-              AND status = 'PAID'
-              AND paid_at IS NOT NULL
-            ORDER BY created_at, id
+            WHERE restaurant_id = :restaurantId AND paid_at IS NOT NULL
+              AND (paid_at, id) < (:paidAt, :id)
+            ORDER BY paid_at DESC, id DESC
             LIMIT :limit
             """)
+    List<MerchantOrderEntity> findNextPage(Long restaurantId, LocalDateTime paidAt, long id, int limit);
+
+
+    @Query("""
+            SELECT *
+            FROM merchant_orders
+            WHERE restaurant_id = :restaurantId AND status = :status AND paid_at IS NOT NULL
+              AND (paid_at, id) < (:paidAt, :id)
+            ORDER BY paid_at DESC, id DESC
+            LIMIT :limit
+            """)
+    List<MerchantOrderEntity> findNextPageByStatus(
+            Long restaurantId, String status, LocalDateTime paidAt, long id, int limit);
+
+
+    // The cursor uses a non-null key even for an order without a deadline. Keep both expressions
+    // aligned with the partial index in V20_1. The final id orders ties at database precision.
+    String WAITING = """
+            FROM merchant_orders
+            WHERE restaurant_id = :restaurantId AND status = 'PAID' AND paid_at IS NOT NULL
+            """;
+    String QUEUE_ORDER = """
+            ORDER BY (accept_by IS NULL), COALESCE(accept_by, created_at), id
+            LIMIT :limit
+            """;
+
+
+    @Query("SELECT COUNT(*) " + WAITING)
+    long countWaiting(Long restaurantId);
+
+
+    @Query("SELECT * " + WAITING + QUEUE_ORDER)
     List<MerchantOrderEntity> findQueueByRestaurantId(Long restaurantId, int limit);
+
+
+    @Query("SELECT * " + WAITING + """
+              AND ((accept_by IS NULL), COALESCE(accept_by, created_at), id) > (:undated, :at, :id)
+            """ + QUEUE_ORDER)
+    List<MerchantOrderEntity> findQueueAfter(
+            Long restaurantId, boolean undated, LocalDateTime at, long id, int limit);
 }

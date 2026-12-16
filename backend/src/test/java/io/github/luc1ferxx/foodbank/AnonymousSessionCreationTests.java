@@ -73,9 +73,10 @@ class AnonymousSessionCreationTests {
     }
 
 
-    @Test
-    void anonymousGet_toPublicEndpoint_shouldNotCreateSession() throws Exception {
-        MvcResult result = mockMvc.perform(get("/restaurants/menu"))
+    @ParameterizedTest
+    @ValueSource(strings = {"/restaurants", "/restaurants/menu"})
+    void anonymousGet_toPublicEndpoint_shouldNotCreateSession(String path) throws Exception {
+        MvcResult result = mockMvc.perform(get(path))
                 .andExpect(status().isOk())
                 .andReturn();
 

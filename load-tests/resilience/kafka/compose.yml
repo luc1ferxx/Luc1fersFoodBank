@@ -1,0 +1,67 @@
+# Disposable KRaft cluster, scoped to the invoking Compose project. Internal listeners only.
+x-kafka-env: &kafka-env
+  CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+  KAFKA_PROCESS_ROLES: controller,broker
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:9093,2@kafka2:9093,3@kafka3:9093
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: 6
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"
+  KAFKA_LOG_DIRS: /tmp/foodbank-kraft
+x-broker: &broker
+  image: apache/kafka-native:3.9.2
+  # Concurrent kafka-native formatters can produce the same directory UUID. Give each
+  # freshly formatted, disposable node a distinct ID before its first registration.
+  # Never reformat the node on restart. The launcher tolerates preformatted storage.
+  entrypoint:
+    - bash
+    - -ec
+    - |
+      meta="$$KAFKA_LOG_DIRS/meta.properties"
+      if [[ ! -e "$$meta" ]]; then
+        . /etc/kafka/docker/configureDefaults
+        . /etc/kafka/docker/configure
+        /opt/kafka/kafka.Kafka setup --default-configs-dir /etc/kafka/docker \
+          --mounted-configs-dir /mnt/shared/config --final-configs-dir /opt/kafka/config
+        sed -i "s/^directory.id=.*/directory.id=JgffwdTXQFi4yR2ShwZ$${KAFKA_NODE_ID}RA/" "$$meta"
+      fi
+      exec /etc/kafka/docker/run
+  healthcheck:
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9092"]
+    interval: 2s
+    timeout: 3s
+    retries: 45
+services:
+  kafka1:
+    <<: *broker
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka1:9092
+  kafka2:
+    <<: *broker
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka2:9092
+  kafka3:
+    <<: *broker
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka3:9092
+
+  # kafka-native has no Admin CLI. The harness copies an isolated probe compiled against our actual client.
+  kafka-probe:
+    image: eclipse-temurin:21.0.13.1_2-jre-noble
+    entrypoint: ["sleep", "infinity"]
+    user: "65534:65534"

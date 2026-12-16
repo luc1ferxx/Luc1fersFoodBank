@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
  * @param orderNo       the order's public number, written as a JSON string (Snowflake ids exceed 2^53)
  * @param currency      the ISO 4217 currency of {@code amount}
  * @param status        PENDING, PROCESSING, SUCCEEDED or FAILED
- * @param attempts      gateway calls so far
+ * @param attempts      submission attempts since the last admin retry, excluding lookups
  * @param lastError     the gateway's error of the last failed attempt: for the platform's staff only, never in a
  *                      customer's answer ({@link #forCustomer})
  * @param nextAttemptAt when a PENDING refund is tried next

@@ -10,19 +10,18 @@ import io.github.luc1ferxx.foodbank.statemachine.StateMachine;
  * the result: SUCCEEDED, back to PENDING to retry later, or FAILED. FAILED is not final: an admin retry starts the
  * attempts over.
  *
- * <p>The attempts are capped: every claim counts as one, a reclaim of an expired lease included, and neither RECLAIM
- * nor RETRY_LATER passes the guard {@value #ATTEMPTS_LEFT} once {@code max-attempts} were made. The executor then fires
- * GIVE_UP, which every PROCESSING refund can take, instead of reclaiming or retrying it forever.
+ * <p>Only RETRY_LATER authorizes a further submission. Reclaiming an expired lease always checks the gateway
+ * first. A lookup can still confirm the last submission, with its own bounded backoff on uncertain results.
  */
 public final class RefundStateMachine {
 
     /**
-     * RECLAIM's first guard: the lease of the claim it takes over ran out.
+     * RECLAIM's guard: the lease of the claim it takes over ran out.
      */
     public static final String LEASE_EXPIRED = "leaseExpired";
 
     /**
-     * The guard of RECLAIM and RETRY_LATER: another gateway call is allowed. GUARD_FAILED with it means GIVE_UP.
+     * The guard of RETRY_LATER: another gateway call is allowed. GUARD_FAILED with it means GIVE_UP.
      */
     public static final String ATTEMPTS_LEFT = "attemptsLeft";
 
@@ -47,7 +46,10 @@ public final class RefundStateMachine {
                     .from(RefundStatus.PROCESSING).stay()
                     .by(AfterSalesActor.SYSTEM)
                     .guard(LEASE_EXPIRED, RefundTransitionContext::leaseExpired)
-                    .guard(ATTEMPTS_LEFT, RefundTransitionContext::attemptsLeft)
+                    .add()
+            .on(RefundTrigger.DEFER_RECONCILIATION)
+                    .from(RefundStatus.PROCESSING).to(RefundStatus.PENDING)
+                    .by(AfterSalesActor.SYSTEM)
                     .add()
             .on(RefundTrigger.SUCCEED)
                     .from(RefundStatus.PROCESSING).to(RefundStatus.SUCCEEDED)

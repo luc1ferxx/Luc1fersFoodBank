@@ -3,14 +3,16 @@ package io.github.luc1ferxx.foodbank.aftersales;
 
 import io.github.luc1ferxx.foodbank.PostgresRowLocks;
 import io.github.luc1ferxx.foodbank.PostgresRowLocks.RowLockHolder;
+import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
+import io.github.luc1ferxx.foodbank.fulfilment.dispatch.DeliveryDto;
+import io.github.luc1ferxx.foodbank.fulfilment.dispatch.RiderService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantInboxService;
 import io.github.luc1ferxx.foodbank.fulfilment.merchant.MerchantOrderService;
 import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.fulfilment.timeout.OrderDeadlineProcessor;
 import io.github.luc1ferxx.foodbank.fulfilment.timeout.OrderDeadlineService;
 import io.github.luc1ferxx.foodbank.messaging.MerchantEventEnvelope;
-import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventTopic;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
@@ -104,6 +106,9 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
 
     @Autowired
     private OrderNotificationService orderNotificationService;
+
+    @Autowired
+    private RiderService riderService;
 
     /**
      * The real outbox, which a test can make refuse the after-sales events only ({@link #refuseAfterSalesEvents}).
@@ -244,6 +249,66 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
         orderNotificationService.recordOrderEvent(latestOrderEvent(paid.id(), "order.cancelled"));
         Assertions.assertEquals("Order #" + orderNo(paid.id()) + " was cancelled. Your payment will be refunded "
                 + "automatically.", cancelledNotice(paid.id()));
+    }
+
+
+    /** Both directions of the race, with the pickup and cancellation events withheld until both commands finish. */
+    @Test
+    void riderPickupRacingCustomerCancel_shouldDecideStockAndRefundUnderTheSameOrderLock() throws Exception {
+        Customer customer = customer("pickup-cancel-race-");
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        try {
+            for (int round = 0; round < 4; round++) {
+                DeliveryDto delivery = dispatchLimitedOrder(customer);
+                Long riderLogin = jdbcTemplate.queryForObject(
+                        "SELECT customer_id FROM riders WHERE id = ?", Long.class, delivery.riderId());
+                Long orderId = delivery.orderId();
+                Callable<String> pickup = () -> {
+                    try {
+                        return riderService.markPickedUp(riderLogin, delivery.id()).status();
+                    } catch (ConflictException ex) {
+                        return ex.getCode();
+                    }
+                };
+                Callable<String> cancel = () -> orderService.idempotentCancelOrder(
+                        customer.id(), orderId, "race-cancel-" + orderId).status();
+                boolean pickupFirst = round % 2 == 0;
+                Future<String> first;
+                Future<String> second;
+                try (RowLockHolder row = PostgresRowLocks.holdRowLock(
+                        executor, transactionManager, jdbcTemplate, "orders", orderId)) {
+                    first = row.queue(pickupFirst ? pickup : cancel);
+                    second = row.queue(pickupFirst ? cancel : pickup);
+                    row.release();
+                }
+                Assertions.assertEquals(pickupFirst ? "PICKED_UP" : "CANCELLED", first.get(20, TimeUnit.SECONDS));
+                Assertions.assertEquals(pickupFirst ? "CANCELLED" : "DELIVERY_STATUS_CONFLICT",
+                        second.get(20, TimeUnit.SECONDS));
+                assertPickupAndCancel(delivery, pickupFirst);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+
+    @Test
+    void failedPickupOutboxWrite_shouldRollBackBothPickupTimestamps() throws Exception {
+        Customer customer = customer("pickup-rollback-");
+        DeliveryDto delivery = dispatchLimitedOrder(customer);
+        AuditActor admin = AuditActor.admin(adminId());
+        OrderEventOutboxService outbox = AopTestUtils.getUltimateTargetObject(orderEventOutboxService);
+        Mockito.doThrow(new IllegalStateException("forced pickup failure")).when(outbox)
+                .enqueueEvent(Mockito.eq("delivery-events"), Mockito.anyString(), Mockito.any());
+
+        IllegalStateException failure = Assertions.assertThrows(IllegalStateException.class,
+                () -> deliveryAdminService.markPickedUp(delivery.id(), admin));
+        Assertions.assertEquals("forced pickup failure", failure.getMessage());
+        Mockito.doCallRealMethod().when(outbox)
+                .enqueueEvent(Mockito.eq("delivery-events"), Mockito.anyString(), Mockito.any());
+
+        orderService.idempotentCancelOrder(customer.id(), delivery.orderId(), "cancel-" + delivery.orderId());
+        assertPickupAndCancel(delivery, false);
     }
 
 
@@ -428,20 +493,6 @@ class CancellationRefundPostgresIntegrationTests extends AbstractCancellationRef
     private int deadlines(Long orderId) {
         return jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM order_deadlines WHERE order_id = ?", Integer.class, orderId);
-    }
-
-
-    private OrderEventEnvelope latestOrderEvent(Long orderId, String eventType) {
-        String payload = jdbcTemplate.queryForObject("""
-                SELECT payload
-                FROM outbox_events
-                WHERE aggregate_type = 'ORDER'
-                  AND aggregate_id = ?
-                  AND event_type = ?
-                ORDER BY id DESC
-                LIMIT 1
-                """, String.class, orderId, eventType);
-        return eventContracts.read(EventTopic.ORDER_EVENTS, payload, OrderEventEnvelope.class);
     }
 
 

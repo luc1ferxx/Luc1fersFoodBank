@@ -25,8 +25,8 @@ import java.util.Set;
  *     <li>order.paid: the PAYMENT deadline is dropped;</li>
  *     <li>merchant.order_received (merchant topic, own consumer group): the merchant module saw the paid order arrive
  *     at a restaurant with at least one active merchant account, so, when app.fulfilment.accept-timeout-enabled is on
- *     (the default), an ACCEPT deadline is set at app.fulfilment.accept-timeout after the order reached the inbox
- *     (the later of the payment time and the event time). A restaurant without an active merchant gets no such event
+ *     (the default), schedule the ACCEPT deadline in the event (v2) or derive one from its timestamps and the
+ *     configured window (v1). A restaurant without an active merchant gets no such event
  *     and its orders no ACCEPT deadline: nobody could accept them;</li>
  *     <li>any later order event: the order no longer waits for anything, so its deadlines are dropped.</li>
  * </ul>
@@ -119,8 +119,8 @@ public class OrderDeadlineService {
 
 
     /**
-     * merchant.order_received: the paid order reached a staffed restaurant; sets its ACCEPT deadline from the moment
-     * the inbox received it (the event time, or the payment time if that is later, for clock skew between instances).
+     * A staffed restaurant received this order. Respect the inbox's choice of deadline, including no deadline when
+     * timeouts were disabled at receipt. The global switch can still disable a previously scheduled cancellation.
      * A duplicate (or a copy under a new event id) adds no second deadline: (order_id, deadline_type) is unique.
      *
      * @throws IllegalArgumentException for an event without an event id or order id (retried, then dead-lettered)
@@ -152,12 +152,13 @@ public class OrderDeadlineService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        orderDeadlineRepository.insertIfAbsent(
-                data.orderId(),
-                DeadlineType.ACCEPT.name(),
-                receivedAt(event, now).plus(acceptTimeout),
-                now
-        );
+        // V1 carried only the two timestamps. V2 pins the deadline to the policy at receipt, including
+        // a disabled timeout (no accept_by), even if the policy changed while this event was queued.
+        LocalDateTime acceptBy = event.eventVersion() != null && event.eventVersion() >= 2
+                ? data.acceptBy() : receivedAt(event, now).plus(acceptTimeout);
+        if (acceptBy != null) {
+            orderDeadlineRepository.insertIfAbsent(data.orderId(), DeadlineType.ACCEPT.name(), acceptBy, now);
+        }
     }
 
 

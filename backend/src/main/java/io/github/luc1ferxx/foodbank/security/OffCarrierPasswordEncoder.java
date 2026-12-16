@@ -23,8 +23,9 @@ import java.util.function.Supplier;
  * the CPUs with the carriers under the operating system's scheduler, and the request parks while it waits, which
  * frees its carrier.
  *
- * <p>As many threads as the JVM sees CPUs, so as many hashes run at once as the carriers could run. Behind them wait
- * at most 32 hashes per thread, about 2 s of work, the same order as the connection pool's 2 s timeout; one more is
+ * <p>One thread per CPU unless a smaller limit is configured to leave CPU for the publisher and listeners.
+ * The queue stays at 32 places per CPU even with a lower limit, so a smaller pool can increase login wait time.
+ * One more is
  * refused with {@link PasswordHashingBusyException}, which the login (AppConfig) and the API (ApiExceptionHandler)
  * answer 503 with Retry-After. A caller should hold no pooled database connection while it waits here: the signup
  * hashes before its transaction begins, and a login's check runs in none. Only an admin's new staff login
@@ -35,15 +36,23 @@ import java.util.function.Supplier;
  */
 public final class OffCarrierPasswordEncoder implements PasswordEncoder, AutoCloseable {
 
-    private static final int QUEUED_PER_THREAD = 32;
+    private static final int QUEUED_PER_CPU = 32;
 
     private final PasswordEncoder delegate;
     private final ThreadPoolExecutor pool;
 
 
-    public OffCarrierPasswordEncoder(PasswordEncoder delegate) {
-        this(delegate, Runtime.getRuntime().availableProcessors(),
-                QUEUED_PER_THREAD * Runtime.getRuntime().availableProcessors());
+    public OffCarrierPasswordEncoder(PasswordEncoder delegate, int threadLimit) {
+        this(delegate, workers(threadLimit, Runtime.getRuntime().availableProcessors()),
+                QUEUED_PER_CPU * Runtime.getRuntime().availableProcessors());
+    }
+
+
+    static int workers(int limit, int processors) {
+        if (limit < 0) {
+            throw new IllegalArgumentException("app.security.password-hash-threads must be zero (auto) or positive");
+        }
+        return limit == 0 ? processors : Math.min(limit, processors);
     }
 
 
@@ -62,6 +71,28 @@ public final class OffCarrierPasswordEncoder implements PasswordEncoder, AutoClo
                 }, new ThreadPoolExecutor.AbortPolicy());
         // Idle threads end after a minute; an application that hashes nothing (most test contexts) holds none.
         this.pool.allowCoreThreadTimeOut(true);
+    }
+
+
+    int concurrency() {
+        return pool.getMaximumPoolSize();
+    }
+
+
+    int waiting() {
+        return pool.getQueue().size();
+    }
+
+
+    // Only the admission controller resizes the pool. Busy workers finish before excess threads retire.
+    void resize(int workers) {
+        if (workers > pool.getMaximumPoolSize()) {
+            pool.setMaximumPoolSize(workers);
+            pool.setCorePoolSize(workers);
+        } else {
+            pool.setCorePoolSize(workers);
+            pool.setMaximumPoolSize(workers);
+        }
     }
 
 

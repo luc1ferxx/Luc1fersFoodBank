@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.cache;
 
 
 import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.Tags;
@@ -40,6 +41,16 @@ public class TwoLevelCacheMeterBinder implements MeterBinder {
     @Override
     public void bindTo(MeterRegistry registry) {
         new CaffeineCacheMetrics<>(cache.getNativeCache(), cache.getName(), tags.and("level", "l1")).bindTo(registry);
+
+        // Aggregate by cache, never by a menu or restaurant ID.
+        FunctionCounter.builder("onlineorder.cache.coalesced", cache, TwoLevelCache::coalescedCount)
+                .tags(tags)
+                .description("Calls that observed a pending same-key load on this instance")
+                .register(registry);
+        Gauge.builder("onlineorder.cache.waiters", cache, TwoLevelCache::waitingCallers)
+                .tags(tags)
+                .description("Calls joining a pending same-key load on this instance")
+                .register(registry);
 
         Tags remoteTags = tags.and("level", "l2");
         FunctionCounter.builder("cache.gets", cache, TwoLevelCache::remoteHitCount)

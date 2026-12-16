@@ -5,10 +5,12 @@ import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.fulfilment.AfterCommit;
 import io.github.luc1ferxx.foodbank.fulfilment.FulfilmentEvents;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventPayload;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import io.github.luc1ferxx.foodbank.push.PushRecipient;
 import io.github.luc1ferxx.foodbank.push.PushSignals;
@@ -27,7 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 
@@ -94,6 +98,7 @@ public class DispatchService {
     private final DeliveryRepository deliveryRepository;
     private final DispatchOrderRepository dispatchOrderRepository;
     private final RiderRepository riderRepository;
+    private final OrderLifecycleCommands orderLifecycleCommands;
     private final OrderEventOutboxService outboxService;
     private final ProcessedEventService processedEventService;
     private final EventSequenceTracker sequenceTracker;
@@ -106,6 +111,7 @@ public class DispatchService {
             DeliveryRepository deliveryRepository,
             DispatchOrderRepository dispatchOrderRepository,
             RiderRepository riderRepository,
+            OrderLifecycleCommands orderLifecycleCommands,
             OrderEventOutboxService outboxService,
             ProcessedEventService processedEventService,
             EventSequenceTracker sequenceTracker,
@@ -116,6 +122,7 @@ public class DispatchService {
         this.deliveryRepository = deliveryRepository;
         this.dispatchOrderRepository = dispatchOrderRepository;
         this.riderRepository = riderRepository;
+        this.orderLifecycleCommands = orderLifecycleCommands;
         this.outboxService = outboxService;
         this.processedEventService = processedEventService;
         this.sequenceTracker = sequenceTracker;
@@ -294,8 +301,16 @@ public class DispatchService {
         } else {
             deliveries = deliveryRepository.findRecent(boundedLimit);
         }
+        if (deliveries.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = deliveries.stream().map(DeliveryEntity::riderId).distinct().toList();
+        Map<Long, String> names = new HashMap<>();
+        for (RiderRepository.RiderName rider : riderRepository.findNamesByIds(ids)) {
+            names.put(rider.id(), rider.name());
+        }
         return deliveries.stream()
-                .map(delivery -> new DeliveryDto(delivery, riderName(delivery.riderId())))
+                .map(delivery -> new DeliveryDto(delivery, names.get(delivery.riderId())))
                 .toList();
     }
 
@@ -452,7 +467,14 @@ public class DispatchService {
         DeliveryStatus from = move.from();
         DeliveryStatus to = move.to();
         Long riderId = delivery.riderId();
-        LocalDateTime now = LocalDateTime.now();
+        // Lock order: delivery, then order, then delivery outbox sequence. Cancelling an order never locks its
+        // delivery in the cancel transaction: the order.cancelled consumer does that separately, without the order.
+        // AlreadyDone never reaches this point. Only a new pickup needs the order's consent.
+        LocalDateTime now = to == DeliveryStatus.PICKED_UP
+                ? orderLifecycleCommands.confirmPickup(delivery.orderId(), OrderActor.rider(riderId))
+                        .orElseThrow(() -> new ConflictException(DELIVERY_STATUS_CONFLICT,
+                                "The order no longer allows pickup"))
+                : LocalDateTime.now();
         DeliveryEntity updated = new DeliveryEntity(
                 delivery.id(),
                 delivery.orderId(),

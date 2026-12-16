@@ -3,6 +3,8 @@ import { type CurrencyCode, LEGACY_CURRENCY } from "../api/currency";
 import { type Cart, ERROR_CODES } from "../api/dto";
 
 export const EMPTY_CART: Cart = Object.freeze({
+  cart_id: "",
+  cart_version: 0,
   order_items: [],
   total_price: 0,
   currency: LEGACY_CURRENCY,
@@ -159,7 +161,9 @@ export const errorCopy = (error: unknown, fallback: string): string => {
     const prefix = error.status ? `${error.status}: ` : "";
     const message = isRateLimited(error)
       ? rateLimitedMessage(error.retryAfter)
-      : error.message || fallback;
+      : error.status === 503 && error.code === ERROR_CODES.stockBusy
+        ? "This item is in high demand. Wait a moment and try checkout again."
+        : error.message || fallback;
     const trace = error.traceId ? ` Trace ${error.traceId}.` : "";
     return `${prefix}${message}${trace}`;
   }

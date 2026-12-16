@@ -1,6 +1,10 @@
 package io.github.luc1ferxx.foodbank.service;
 
 
+import io.github.luc1ferxx.foodbank.audit.AuditActions;
+import io.github.luc1ferxx.foodbank.audit.AuditActor;
+import io.github.luc1ferxx.foodbank.audit.AuditLogService;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
 import io.github.luc1ferxx.foodbank.entity.DeadLetterEventEntity;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import io.github.luc1ferxx.foodbank.repository.DeadLetterEventRepository;
@@ -10,6 +14,8 @@ import org.springframework.stereotype.Service;
 
 
 import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.Objects;
 
 
 @Service
@@ -25,14 +31,17 @@ public class DeadLetterEventService {
 
     private final DeadLetterEventRepository deadLetterEventRepository;
     private final ApplicationMetricsService metricsService;
+    private final AuditLogService auditLog;
 
 
     public DeadLetterEventService(
             DeadLetterEventRepository deadLetterEventRepository,
-            ApplicationMetricsService metricsService
+            ApplicationMetricsService metricsService,
+            AuditLogService auditLog
     ) {
         this.deadLetterEventRepository = deadLetterEventRepository;
         this.metricsService = metricsService;
+        this.auditLog = auditLog;
     }
 
 
@@ -73,9 +82,39 @@ public class DeadLetterEventService {
         if (existing == null) {
             return false;
         }
+        // Untagged records are original deliveries. They never own a later replay's state.
+        update(existing, 0, sourceTopic, errorMessage);
+        return true;
+    }
+
+
+    public boolean recordReplayFailure(ReplayReference reference, String sourceTopic, String deadLetterTopic,
+                                       String messageKey, String eventId, String payload, String errorMessage) {
+        DeadLetterEventEntity existing = deadLetterEventRepository.findById(reference.id()).orElse(null);
+        if (existing == null) {
+            return false;
+        }
+        String key = existing.messageKey();
+        String sentKey = key == null || key.isBlank() ? null : key.trim();
+        if (!Objects.equals(existing.sourceTopic(), sourceTopic)
+                || !Objects.equals(existing.deadLetterTopic(), deadLetterTopic)
+                || !Objects.equals(sentKey, messageKey)
+                || !existing.payload().equals(payload)) {
+            ignored(existing, reference.attempt(), "mismatched_record");
+            // Let a genuinely different event enter the ordinary DLT path. Do not process the same
+            // event twice or let a mismatched header fall through to an unguarded error update.
+            return existing.payload().equals(payload) || (eventId != null && eventId.equals(existing.eventId()));
+        }
+        update(existing, reference.attempt(), sourceTopic, errorMessage);
+        return true;
+    }
+
+
+    private void update(DeadLetterEventEntity existing, int attempt, String sourceTopic, String errorMessage) {
         String error = abbreviate(errorMessage);
-        deadLetterEventRepository.markDeadLetteredAgain(
+        int updated = deadLetterEventRepository.markDeadLetteredAgain(
                 existing.id(),
+                attempt,
                 REPLAY_STATUS_REPLAYED,
                 REPLAY_STATUS_REPLAYING,
                 REPLAY_STATUS_REPLAY_FAILED,
@@ -83,16 +122,24 @@ public class DeadLetterEventService {
                 abbreviate(DEAD_LETTERED_AGAIN_PREFIX + (error == null ? "no error message" : error)),
                 LocalDateTime.now()
         );
-        if (REPLAY_STATUS_REPLAYED.equals(existing.replayStatus()) || REPLAY_STATUS_REPLAYING.equals(existing.replayStatus())) {
+        if (updated == 0) {
+            ignored(existing, attempt, attempt == 0 ? "unattributed" : "different_attempt");
+        } else if (attempt > 0) {
             LOGGER.warn(
                     "Dead-letter event {} (event id {}) was dead-lettered again after its replay: {}",
                     existing.id(),
-                    eventId,
+                    existing.eventId(),
                     error
             );
         }
         metricsService.recordDeadLetterStored(sourceTopic);
-        return true;
+    }
+
+
+    private void ignored(DeadLetterEventEntity existing, int attempt, String reason) {
+        auditLog.record(AuditActor.system(), AuditActions.DEAD_LETTER_FAILURE_IGNORED,
+                AuditActions.TARGET_DEAD_LETTER_EVENT, existing.id(),
+                Map.of("received_attempt", attempt, "observed_attempt", existing.replayAttempts(), "reason", reason));
     }
 
 

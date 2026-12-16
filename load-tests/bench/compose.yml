@@ -96,6 +96,8 @@ services:
       CLEANUP_INITIAL_DELAY_MS: "900000"
       # run.sh's switch for the other side of the published A/B (false: Tomcat's 200 platform threads).
       WEB_VIRTUAL_THREADS_ENABLED: ${WEB_VIRTUAL_THREADS_ENABLED:-true}
+      ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
+      PASSWORD_HASH_THREADS: ${PASSWORD_HASH_THREADS:-0}
     depends_on:
       db:
         condition: service_healthy

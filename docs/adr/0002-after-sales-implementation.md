@@ -62,7 +62,7 @@ P1 只加测试，全量门禁通过（873 个测试，0 失败，0 跳过）。
 - 状态机：
   - 售后和退款两个状态机放在 `aftersales` 包。
   - 用新的 `AfterSalesActor` 枚举（CUSTOMER、MERCHANT、ADMIN、SYSTEM），不用 `OrderActor.Type`，以免加深包循环。服务层用 `AfterSalesActor.valueOf(orderActor.type().name())` 转换。
-  - 守卫按第 19.1 条只放在顾客和商家的响应上。`RECLAIM` 带 `leaseExpired` 和 `attemptsLeft` 两个守卫。
+  - 守卫按第 19.1 条只放在顾客和商家的响应上。当时 `RECLAIM` 带 `leaseExpired` 和 `attemptsLeft` 两个守卫。V19 改为只检查租约，提交配额由 `RETRY_LATER` 检查。
 - 新 topic `after-sales-events`，7 个事件类型，均为 INITIAL；附 schema、catalog、SHA256SUMS 和 13 个 samples。事件数据带 `attempt_no`；每行都带 currency；`lines` 至少一行。
 - 单一写入者 `AfterSalesTransitions`：
   - `fire()` 覆盖第 5.2 节全部 15 个触发器，P3b 和 P3c 只需新增调用方。
@@ -404,7 +404,7 @@ P5 的文档提交在这个范围之后。
 | 14 | `ApiContractIntegrationTests` 覆盖 `MerchantAfterSalesCaseDto` 和管理员的 `RefundDto[]` 列表 | 第 25、26 节 | 已完成（68a1d85）：锁定商家列表里还价中的售后单及其行，以及管理员退款列表（含 `last_error`）的字段顺序 |
 | 15 | 10 个 listener 容器下重跑 k6 order-flow，评估 prod 连接池 | 第 25 节 | 已完成（2026-10-21）：k6 order-flow 在单个后端上跑了三组配置（池 30 / 并发 3、池 20 / 并发 3、池 20 / 并发 1），每组 100–700 VU；另在 300 VU 下跑了真积压和全 topic 重放积压。所有轮次都是 0 个 Hikari 超时、0 个失败请求、0 个死信；池 20 和池 30 的吞吐、p95、p99 相差不到几个百分点。建议 prod 保持 `DATABASE_POOL_MAX_SIZE=20`、`FULFILMENT_LISTENER_CONCURRENCY=3`，不改 `deploy/`：并发 1 时单 pod 的消费跟不上（500 VU 时付款到商家收件箱的 p95 是 44s，并发 3 时是 2.2s）。数据、前提和限制见 `docs/operations.md` 第 16 节"Connections: listener threads and the pool" |
 | 16 | promtool 告警规则：`onlineorder.aftersales.refunds{outcome=failed}`、`onlineorder.aftersales.cancellations.undercaptured` | 第 25 节 | 已完成（P5）：`alerts.yml` 加了 `OnlineOrderRefundsGivenUp`、`OnlineOrderRefundsBackingOff`、`OnlineOrderCancellationsUndercaptured`，`alerts.test.yml` 加了 5 组测试。截止时间失败的告警后来由 2616cea 补上：`OnlineOrderAfterSalesDeadlinesFailing`，条件是每个 5 分钟窗口都有 `outcome="failed"`、持续 15 分钟（一张单反复失败约每分钟 2 次，短暂的锁超时不会触发），promtool 测试 2 组，运行手册 `docs/operations.md` 第 12 节"Deadlines"。网关线程被占满的指标和告警已由第 10 条补上 |
-| 17 | 限制骑手取餐后的取消 | 第 19.18 条 | 已完成（2026-10-21，按用户决定"只退部分"）：取消仍然允许，但退款按比例。订单模块从 `delivery.picked_up` 记录取餐时间（V12_4 `orders.picked_up_at`，`OrderLifecycleCommands.recordPickup`，只记第一次）；取消时在订单行锁下读取。顾客在取餐后取消，自动退款为总额的 `app.after-sales.picked-up-cancel-refund-percent`（默认 50，按币种最小单位银行家舍入；为 0 时不退）；售后单的 requested 仍是订单总额，approved 和退款是这个比例。管理员取消仍全额退款。没有新的状态、kind 或事件取值。取餐只在订单未取消、未完成时记录，所以记下的取餐一定早于取消；取消通知和"Refund completed"通知写明退的是多少（"8.04 USD of your 16.09 USD payment"，比例为 0 时写不退）。`aftersales.case_opened` v1 的描述说 ORDER_CANCELLED 单批准订单总额，属性没变所以没有发布新版本，docs/correctness.md "Event contracts" 写明了例外。仍有的缺口：取餐事件到达订单模块前（outbox 发布延迟内）的取消仍是全额 |
+| 17 | 限制骑手取餐后的取消 | 第 19.18 条 | 已完成。骑手和管理员模拟取餐时，配送模块通过 `OrderLifecycleCommands.confirmPickup` 在配送事务内锁订单，记录 `orders.picked_up_at`（V12_4）。取餐先提交，顾客再取消仍为 ACCEPTED 的订单，默认按总额的 50% 退款，按币种最小单位银行家舍入，为零时不退，管理员取消仍全退。两者均不归还已取餐的库存。取消先提交，取餐返回 409。详见下文。 |
 | 18 | P2 留下的小问题：`completeDeliveredOrder` 忽略第一步的 `TransitionOutcome`；`firingOnlyFrom` 在同族出现两个相同的 from 和目标时有歧义；`DispatchService` 里 `from.holdsRider()` 为假的分支不可达；把 `OrderActor` 移到中立的包，解开 `model` ↔ `fulfilment.order` 的循环 | 第 22 节 | 已完成（2616cea）：`completeDeliveredOrder` 每一步都要求状态机真的执行了（`TransitionOutcome.requireApplied`），没执行就抛 `IllegalStateException`，事务回滚，不会拿旧订单走下一步；`OrderStateMachine` 在类初始化时把商家和超时两族触发器按"唯一 from 状态 + 目标"建索引（`soleMoves`），同族两个触发器的移动相同时类初始化失败，取代按列表顺序取第一个的 `firingOnlyFrom`（`OrderStateMachineTests` 两个新测试）；`DispatchService` 只看目标状态是否还占用骑手，每个移动都从占用骑手的状态出发（`DeliveryStatusTransitionTableTests` 已锁定），不可达分支去掉了；`OrderActor` 从 `fulfilment.order` 移到 `model`，`model` 不再引用 `fulfilment.order`，循环解开，只改 import，行为不变。没有给"状态机拒绝送达步骤"写测试：现在的声明总会执行这两步，构造不出被拒的情况 |
 | 19 | 时间戳是不带时区的 LocalDateTime，浏览器和服务器不在同一时区时倒计时有偏差 | 第 26 节 | 已完成（99eaa90、b49d286）：服务器固定用 UTC。`OnlineOrderApplication.main` 在 Spring 启动前把 JVM 默认时区设为 UTC，Gradle 的 `test` 和 `bootRun` 用 `-Duser.timezone=UTC` 启动 JVM，所以 `LocalDateTime.now()`、PostgreSQL 会话的 `TimeZone`（`CURRENT_TIMESTAMP` 写进 `TIMESTAMP` 列也是 UTC）、H2 和 Flyway 都用 UTC。JSON 格式不变，仍不带偏移。前端只用 `src/lib/format.ts` 的 `parseTimestamp` 解析后端时间戳，不带偏移的按 UTC 读（补 `Z`）；所有时间戳都改了，不只是售后的，倒计时、截止判断和显示（换算到浏览器时区）在任何时区都一致，ESLint 禁止其他地方用 `Date.parse` 和 `new Date(value)`。fake backend 按 UTC 写时间，Vitest 在 `America/New_York` 下运行。之前由其他时区的服务器写入的行保留当时的本地时间（`docs/operations.md` 第 3 节）。测试：`ServerTimeZoneTests`、`ServerTimeZonePostgresTests`、`format.test.ts`。后端写进文字的时间（通知里的截止时间、`AFTER_SALES_DEADLINE_PASSED` 和 `AFTER_SALES_NOT_ELIGIBLE` 的 409 消息）都带上 "UTC" 字样，因为界面原样显示消息，而其他时间都换算成浏览器时区 |
 | 20 | 订单刚变成 COMPLETED 时，"Request a refund" 要等页面重新显示或点 Refresh 才出现 | 第 26 节 | 已完成（65b229e）：通知本来就每 15s 轮询。某次读取带来的通知 id 比之前所有读取都大时（`useNotifications` 的 `onNewNotifications`），`OrderingPage` 重新读取订单列表和售后 overview。第一次读取只记基线，没有新的定时器，也没有新的常态轮询；后端在订单变成 COMPLETED 之后才写 "Order completed" 通知。关掉通知轮询时，仍要点 Refresh 或重新显示页面。订单读取现在会在没有用户操作时发起，所以取消成功后也重新读取订单，丢掉在它之前发出、还没返回的读取（否则会把订单改回取消前的状态）。测试：`App.test.tsx` 的 "offers a refund once a polled notification says the order completed" 和 "keeps a cancel's result over an order read a notification started before it" |
@@ -412,3 +412,25 @@ P5 的文档提交在这个范围之后。
 | 22 | 运行手册：FAILED 退款和 `backed_off`、少扣款的取消、V12 不能在线执行、V12_2 的外键检查、V12 之前的已付订单没有支付记录时的人工处理、新指标 | D16、第 23、25 节 | 已完成（P5）：docs/operations.md 第 12 节写了 FAILED 退款与 `backed_off`、少扣款的取消、V12 与 V12_2 的上线说明、缺支付记录时的人工处理和新指标 |
 | 23 | README 的模块表和前端售后入口、h2 下商家售后收件箱为空、取消 `AFTER_SALES_CASE_EXISTS`、eligible 列表包含扣款 0.00 的订单（申请会返回 400）；AGENTS.md 的容器测试列表加上 `AfterSalesFlowContainerTests` | 第 23、25、26 节 | 已完成（P5；2026-10-22 文档重组后内容在 docs/after-sales.md、docs/frontend-workspaces.md 和 AGENTS.md，容器测试列表含 `AfterSalesFlowContainerTests`） |
 | 24 | 撤销后再申请的漏洞：按第 20 节第 1 条，第 1 张单无论从哪个状态撤销都放行第 2 次。商家拒绝后，顾客撤销再申请，商家处理时限重新计时，商家错过时 `MERCHANT_TIMEOUT` 全额退款，绕过了拒绝；从 `IN_ARBITRATION` 撤销再申请同样绕过平台 | 用户决定（2026-10-21） | 已完成（2026-10-21，取代第 20 节第 1 条"任何撤销都放行"的写法）：第 2 次只在第 1 张单从 `PENDING_MERCHANT` 或 `COUNTER_OFFERED` 撤销时允许，依据是第 1 张单 `CUSTOMER_WITHDRAW` 历史行的 `from_status`（`AfterSalesCaseHistoryRepository.findWithdrawnFromStatus`，在订单行锁内读取；`AfterSalesCustomerService.REQUEST_AGAIN_AFTER_WITHDRAWAL_FROM`）。从 `REJECTED`（商家拒绝，或顾客拒绝还价）或 `IN_ARBITRATION` 撤销，第 2 次返回 409 `AFTER_SALES_NOT_ELIGIBLE` "This order cannot be submitted for after-sales again"；没有撤销历史行的也一样。`OrderRepository.findPageOpenToAfterSales`（overview 的 `eligible_orders`）用同样的规则（`EXISTS` 子查询，PostgreSQL 和 H2 都能执行），界面不会再提供会被拒绝的申请；顾客撤销确认框按状态说明撤销后能否再申请。状态机声明、迁移和事件都没变；之前已从这些状态撤销的订单也不再能申请。fake backend 同步。测试：`AfterSalesCustomerServiceTests`（每个撤销来源，以及 SQL 与 Java 的状态集合一致）、`AfterSalesApi*IntegrationTests` 的 `secondRequest_shouldNeedTheFirstWithdrawnBeforeARejection`、`fakeAfterSales.test.ts`、`AfterSalesCaseView.test.tsx`、`App.test.tsx` 的 "offers no other request once a rejected request is withdrawn" |
+
+### 取餐与取消的提交顺序（第 17 项补充）
+
+此前，订单模块要等到 `delivery.picked_up` 事件才知道骑手已取餐。若顾客在等待期间取消，系统会全额退款并归还已取走的库存。现在，配送模块在配送行锁下判断是否为首次取餐，随后通过已有的订单命令接口锁订单。消费事件的速度不再决定新取餐的退款金额。
+
+- 订单为 `ACCEPTED` 或 `PREPARING` 时，首次取餐把同一个微秒时间写入订单、配送和事件。配送 CAS、outbox 或审计写入失败都会回滚。重复取餐按 I17 返回原配送。
+- 取消先提交时，即使配送仍显示 `ASSIGNED`，新的取餐也会收到 `409 DELIVERY_STATUS_CONFLICT`。取消事务不等待配送行，`order.cancelled` 消费者另行释放骑手。I24 仍成立，管理员先将订单标为 `COMPLETED` 后，骑手仍可完成配送，订单保持原样。
+- 取餐先提交时，取消在订单行锁下只读一次取餐时间，退款与库存共用这个结果。售后单仍申请全部金额，批准和退款金额按 `app.after-sales.picked-up-cancel-refund-percent` 计算，取消通知和退款完成通知说明实际金额。事件结构不变，`aftersales.case_opened` v1 对金额描述的例外仍见 `docs/correctness.md`。
+- 旧实例发出的 `delivery.picked_up` 仍可由 `recordPickup` 补记。已记过取餐、已经取消或完成的订单不会被覆盖。升级时旧写入路径仍有延迟窗口，切换步骤见 [Pickup and cancellation](../fulfilment.md#pickup-and-cancellation)。
+- H2 和 PostgreSQL 集成测试延后投递并重放事件。PostgreSQL 还通过 `PostgresRowLocks` 固定两种竞争顺序，检查库存、退款、审计和取餐事件，并模拟 outbox 写入失败。
+
+
+### 退款结果不确定时先查账（V19）
+
+原来最后一次提交如果已入账，但响应丢失或本地完成事务回滚，退款会在租约到期后转入人工重试。现在 `RefundExecutor` 先按原键查询凭证，最后一次提交之后也有独立的查单配额。
+
+1. 网关通过独立的主库事务写入 `simulated_refund_ledger`。唯一约束保证一个网关幂等键、一个支付编号各自只能有一笔入账。业务事务回滚不会抹掉这条记录。模拟账本仍与应用共用数据库，无法模拟独立服务灾备。
+2. 超时、异常、响应丢失和过期租约都要求先查单。退款对外仍有四种状态，内部用 `reconciliation_attempts` 区分查单和提交。每次查单都要重新领取租约、校验版本，使用原线程池和超时上限。
+3. 收到匹配的凭证后，记录事务复用 `SUCCEED` 和 `REFUND_SUCCEEDED`。凭证冲突直接进入人工核查。只在明确查无入账且允许提交时，同键再提交。管理员重试也先查账，只有真正重启任务的操作记 `refund.retry`。
+4. H2 和 PostgreSQL 共用的测试覆盖独立提交、最后一次入账后丢响应、完成事务回滚、查单耗尽、凭证不一致。PostgreSQL 还通过 `PostgresRowLocks` 安排两个管理员轮流先重试，验证一次审计、一次查单、一次售后完成。原执行器与接管者竞争的测试同时检查账本只有一笔入账。
+
+配置、切换步骤和复现实验见 [Refund execution](../after-sales.md#refund-execution) 与 [After-sales demo](../after-sales.md#after-sales-demo)。

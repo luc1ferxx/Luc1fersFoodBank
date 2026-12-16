@@ -47,6 +47,8 @@ public record MerchantOrderEntity(
         @Column("updated_at")
         LocalDateTime updatedAt,
         @Column("currency")
-        String currency
+        String currency,
+        @Column("accept_by")
+        LocalDateTime acceptBy
 ) {
 }

@@ -169,6 +169,39 @@ export function CartPanel({
   const lines = cart.cart.order_items;
   const total = formatMoney(cart.cart.total_price, cart.cart.currency);
 
+  if (cart.recovery === "account") {
+    return (
+      <section className="panel-body" aria-label="Cart and payment checkout">
+        <Alert tone="danger">Your shopping session changed. Reload the page to continue.</Alert>
+        <button className="ghost-button" type="button" onClick={() => window.location.reload()}>
+          Reload page
+        </button>
+      </section>
+    );
+  }
+
+  if (cart.recovery) {
+    return (
+      <section className="panel-body" aria-label="Cart and payment checkout">
+        {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
+        <Alert tone="danger">{checkout.error}</Alert>
+        {cart.recovery === "loading" ? (
+          <div className="loading-row" role="status">
+            Loading the latest cart…
+          </div>
+        ) : (
+          <>
+            <Alert tone="danger">{cart.error}</Alert>
+            <p>Reload your cart before editing or paying. Reloading won’t submit a payment.</p>
+            <button className="ghost-button" type="button" onClick={cart.refreshLatest}>
+              Reload cart
+            </button>
+          </>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section className="panel-body" aria-label="Cart and payment checkout">
       <div className="panel-heading">

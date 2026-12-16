@@ -1,5 +1,5 @@
 // Order flow: an iteration signs in (LOGIN below: every time, or once per VU), lists the restaurants, reads one menu,
-// adds 1-3 of its items to the cart, pays (POST /payments/checkout) and lists the orders, pausing 0.1-0.5 s between
+// adds 1-3 of its items, confirms the cart, pays (POST /payments/checkout) and lists orders, pausing 0.1-0.5 s between
 // the steps and 0.2-1 s at the end. setup() signs up USER_COUNT users and VU n acts as user n, so no two VUs share a
 // cart.
 //
@@ -11,9 +11,14 @@
 //
 // Options (defaults): BASE_URL (http://localhost:8080), MANAGEMENT_URL (BASE_URL; the actuator's address, for the
 // health check in setup), VUS (50), DURATION (30s), USER_COUNT (50, never fewer; VUS may not exceed it), USER_PASSWORD
-// (LoadTest123!), USER_PREFIX (loadtest-<start time>), and two switches for what the run models. Their defaults are
-// the run the published numbers came from (docs/operations.md "Threads and the database pool").
+// (LoadTest123!), USER_PREFIX (loadtest-<start time>), and these switches for what the run models:
 //
+// CATALOG=summary (default) lists restaurants without menus as the ordering page does. CATALOG=full uses the old
+//   GET /restaurants/menu and defaults to the old checkout to reproduce the historical runs in docs/operations.md.
+// CART_CONFIRM=guarded reads a snapshot before each add and before checkout, carries its cart_id and cart_version,
+//   and assigns a new idempotency key to every edit. A failed edit stops this iteration before payment.
+// CART_CONFIRM=versioned (default with summary) reads GET /cart before payment and submits its cart_version.
+//   CART_CONFIRM=legacy (default with full) skips that read and field. Keep this switch fixed to compare catalogs.
 // LOGIN=always (default) or once. always: every iteration starts with a login, since k6 empties a VU's cookie jar
 //   after each iteration, so every checkout also pays for a BCrypt check and the latencies mix password hashing with
 //   the DB-bound requests. once: a VU keeps its session (noCookiesReset); it signs in on its first iteration and
@@ -26,9 +31,12 @@
 //   sign in: VUS logins within VUS / RATE seconds.
 import http from 'k6/http';
 import { check, group, sleep } from 'k6';
-import { Rate } from 'k6/metrics';
+import { Rate, Trend, Counter } from 'k6/metrics';
 
-const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '');
+// One fixed destination per VU. Setup and the health check use the first instance.
+const destinations = (__ENV.BASE_URLS || __ENV.BASE_URL || 'http://localhost:8080')
+  .split(',').map((url) => url.trim().replace(/\/+$/, ''));
+const BASE_URL = destinations[Math.max(0, __VU - 1) % destinations.length];
 // The actuator's base URL: BASE_URL unless the app serves it on a management port (MANAGEMENT_SERVER_PORT).
 const MANAGEMENT_URL = (__ENV.MANAGEMENT_URL || BASE_URL).replace(/\/+$/, '');
 const VU_COUNT = parsePositiveInt(__ENV.VUS || '50', 'VUS');
@@ -37,6 +45,9 @@ const USER_COUNT = Math.max(parsePositiveInt(__ENV.USER_COUNT || '50', 'USER_COU
 const USER_PASSWORD = __ENV.USER_PASSWORD || 'LoadTest123!';
 const USER_PREFIX = __ENV.USER_PREFIX || `loadtest-${Date.now()}`;
 const LOGIN = __ENV.LOGIN || 'always';
+const CATALOG = __ENV.CATALOG || 'summary';
+const RESTAURANTS_PATH = CATALOG === 'summary' ? '/restaurants' : '/restaurants/menu';
+const CART_CONFIRM = __ENV.CART_CONFIRM || (CATALOG === 'summary' ? 'versioned' : 'legacy');
 // Iterations started per second; 0 (unset) is the closed loop. parseInt would read 2.5 as 2 and 1e3 as 1.
 if (__ENV.RATE && !/^[1-9][0-9]*$/.test(__ENV.RATE)) {
   throw new Error(`RATE must be a positive whole number, got: ${__ENV.RATE}`);
@@ -45,6 +56,12 @@ const RATE = __ENV.RATE ? parsePositiveInt(__ENV.RATE, 'RATE') : 0;
 
 if (LOGIN !== 'always' && LOGIN !== 'once') {
   throw new Error(`LOGIN must be always or once, got: ${LOGIN}`);
+}
+if (CATALOG !== 'summary' && CATALOG !== 'full') {
+  throw new Error(`CATALOG must be summary or full, got: ${CATALOG}`);
+}
+if (CART_CONFIRM !== 'guarded' && CART_CONFIRM !== 'versioned' && CART_CONFIRM !== 'legacy') {
+  throw new Error(`CART_CONFIRM must be guarded, versioned or legacy, got: ${CART_CONFIRM}`);
 }
 if (VU_COUNT > USER_COUNT) {
   throw new Error(`VUS (${VU_COUNT}) must be <= USER_COUNT (${USER_COUNT}) to avoid measuring same-user cart lock contention as system throughput.`);
@@ -74,6 +91,8 @@ export const options = {
   },
 };
 
+const checkoutTime = new Trend('checkout_latency_ms', true);
+const successfulCheckouts = new Counter('successful_checkouts');
 export const checkoutSuccessRate = new Rate('checkout_success_rate');
 
 // Each VU has its own copy: whether its session cookie is still good. Only LOGIN=once reads it.
@@ -120,6 +139,27 @@ function parseJson(response) {
   } catch (e) {
     return null;
   }
+}
+
+function guardedAdd(menuId) {
+  const cart = authed(http.get(`${BASE_URL}/cart`, { tags: { name: 'GET /cart' } }));
+  const snapshot = parseJson(cart) || {};
+  if (!check(cart, {
+    'edit snapshot': (r) => r.status === 200 && typeof snapshot.cart_id === 'string' &&
+      Number.isSafeInteger(snapshot.cart_version) && snapshot.cart_version >= 0,
+  })) return false;
+  const body = { menu_id: menuId, expected_cart_id: snapshot.cart_id, expected_cart_version: snapshot.cart_version };
+  const key = `edit-${Date.now()}-${__VU}-${__ITER}-${Math.random().toString(36).slice(2)}`;
+  function post(data, commandKey) {
+    return authed(http.post(`${BASE_URL}/cart`, JSON.stringify(data), {
+      ...jsonHeaders({ 'Idempotency-Key': commandKey }), tags: { name: 'POST /cart' },
+    }));
+  }
+  let response = post(body, key);
+  if (response.status === 409 && (parseJson(response) || {}).code === 'CART_RESTAURANT_CONFLICT') {
+    response = post({ ...body, replace_cart: true }, key + '-switch');
+  }
+  return check(response, { 'guarded cart add': (r) => r.status >= 200 && r.status < 300 });
 }
 
 function emptyCart() {
@@ -190,7 +230,7 @@ export default function (data) {
 
   let restaurants = [];
   group('02 list restaurants', () => {
-    const response = http.get(`${BASE_URL}/restaurants/menu`, { tags: { name: 'GET /restaurants/menu' } });
+    const response = http.get(`${BASE_URL}${RESTAURANTS_PATH}`, { tags: { name: `GET ${RESTAURANTS_PATH}` } });
     restaurants = parseJson(response) || [];
     check(response, {
       'restaurants status 200': (r) => r.status === 200,
@@ -225,12 +265,19 @@ export default function (data) {
 
   think();
 
+  let editsOk = true;
   group('04 add 1-3 items to cart', () => {
     const itemCount = Math.min(randomIntInclusive(1, 3), menu.length);
     const start = randomIntInclusive(0, menu.length - 1);
 
     for (let i = 0; i < itemCount; i += 1) {
       const menuItem = menu[(start + i) % menu.length];
+      if (CART_CONFIRM === 'guarded') {
+        editsOk = guardedAdd(menuItem.id);
+        if (!editsOk) return;
+        think();
+        continue;
+      }
       let response = authed(http.post(
         `${BASE_URL}/cart`,
         JSON.stringify({ menu_id: menuItem.id }),
@@ -253,6 +300,10 @@ export default function (data) {
     }
   });
 
+  if (!editsOk) {
+    checkoutSuccessRate.add(false);
+    return;
+  }
   let checkoutSucceeded = false;
   group('05 payment checkout', () => {
     const idempotencyKey = `k6-${Date.now()}-${__VU}-${__ITER}-${Math.random().toString(36).slice(2)}`;
@@ -262,6 +313,21 @@ export default function (data) {
       expiry: '12/30',
       cvv: '123',
     };
+    if (CART_CONFIRM !== 'legacy') {
+      const cart = authed(http.get(`${BASE_URL}/cart`, { tags: { name: 'GET /cart' } }));
+      const { cart_version: version, cart_id: cartId } = parseJson(cart) || {};
+      const confirmed = check(cart, {
+        'cart status 200': (r) => r.status === 200,
+        'guarded cart has an ID': () => CART_CONFIRM !== 'guarded' || typeof cartId === 'string',
+        'cart has a valid version': () => Number.isSafeInteger(version) && version >= 0,
+      });
+      if (!confirmed) {
+        checkoutSuccessRate.add(false);
+        return;
+      }
+      payment.expected_cart_version = version;
+      if (CART_CONFIRM === 'guarded') payment.expected_cart_id = cartId;
+    }
 
     const response = authed(http.post(
       `${BASE_URL}/payments/checkout`,
@@ -278,6 +344,8 @@ export default function (data) {
       'checkout status 200': (r) => r.status === 200,
       'checkout returns PAID order': () => checkoutSucceeded,
     });
+    checkoutTime.add(response.timings.duration);
+    if (checkoutSucceeded) successfulCheckouts.add(1);
     checkoutSuccessRate.add(checkoutSucceeded);
   });
 

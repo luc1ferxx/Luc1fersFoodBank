@@ -25,8 +25,14 @@ public record CartEntity(
         @Column("total_price")
         BigDecimal totalPrice,
         @Column("currency")
-        String currency
+        String currency,
+        @Column("cart_version")
+        long cartVersion
 ) {
+
+    public CartEntity(Long id, Long customerId, BigDecimal totalPrice, String currency) {
+        this(id, customerId, totalPrice, currency, 0L);
+    }
 
 
     public Money total() {

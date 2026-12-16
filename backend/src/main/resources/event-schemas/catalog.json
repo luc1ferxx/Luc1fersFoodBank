@@ -77,7 +77,8 @@
     "merchant.order_received": {
       "topic": "merchant-events",
       "versions": {
-        "1": "INITIAL"
+        "1": "INITIAL",
+        "2": "BACKWARD"
       }
     },
     "aftersales.case_opened": {

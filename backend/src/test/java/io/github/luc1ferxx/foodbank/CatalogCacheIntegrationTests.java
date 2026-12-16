@@ -11,7 +11,9 @@ import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -122,7 +124,11 @@ class CatalogCacheIntegrationTests {
 
 
     @BeforeEach
-    void createRestaurantAndResetCaches() {
+    void createRestaurantAndResetCaches(TestInfo test) {
+        if (test.getTags().contains("demo-catalog")) {
+            // The standalone measurement starts from the three demo restaurants without a test kitchen.
+            return;
+        }
         String name = "Cache Test Kitchen " + System.nanoTime();
         jdbcTemplate.update(
                 "INSERT INTO restaurants (name, address, image_url, phone) VALUES (?, ?, ?, ?)",
@@ -142,6 +148,108 @@ class CatalogCacheIntegrationTests {
         );
         // The restaurant was inserted behind the cache's back; start every test from empty caches.
         cacheManager.getCaches().forEach(TwoLevelCache::clear);
+    }
+
+
+    /**
+     * Compare the two responses the page loads, without compression or HTTP headers. By default the test uses
+     * the small catalog already in the container. To measure 3, 100 and 1,000 restaurants in a fresh stack:
+     * <pre>
+     * CATALOG_PROBE=true ./gradlew test --rerun --tests '*CatalogCacheIntegrationTests.catalogPayloadProbe' \
+     *     -x buildFrontend -x syncFrontendBuild --no-daemon
+     * grep '^PROBE ' build/test-results/test/*CatalogCacheIntegrationTests.xml
+     * </pre>
+     */
+    @Test
+    @Tag("demo-catalog")
+    void catalogPayloadProbe() {
+        long firstId = jdbcTemplate.queryForObject("SELECT MIN(id) FROM restaurants", Long.class);
+        int count = jdbcTemplate.queryForObject("SELECT count(*) FROM restaurants", Integer.class);
+        compareCatalogReads(firstId, count);
+        if (Boolean.parseBoolean(System.getenv("CATALOG_PROBE"))) {
+            for (int size : List.of(100, 1000)) {
+                // Copy the first restaurant and its menu, keeping the original demo entries.
+                jdbcTemplate.update("""
+                        WITH created AS (
+                            INSERT INTO restaurants (name, address, image_url, phone, currency)
+                            SELECT r.name || ' ' || g.id, r.address, r.image_url, r.phone, r.currency
+                            FROM restaurants r CROSS JOIN generate_series(?, ?) g(id)
+                            WHERE r.id = ? RETURNING id
+                        )
+                        INSERT INTO menu_items (restaurant_id, name, description, image_url, price, currency)
+                        SELECT c.id, m.name, m.description, m.image_url, m.price, m.currency
+                        FROM created c CROSS JOIN menu_items m WHERE m.restaurant_id = ?
+                        """, count + 1, size, firstId, firstId);
+                count = jdbcTemplate.queryForObject("SELECT count(*) FROM restaurants", Integer.class);
+                Assertions.assertEquals(size, count);
+                compareCatalogReads(firstId, count);
+            }
+        }
+    }
+
+
+    private void compareCatalogReads(long firstId, int restaurants) {
+        int items = jdbcTemplate.queryForObject("SELECT count(*) FROM menu_items", Integer.class);
+        String menuPath = "/restaurant/" + firstId + "/menu";
+        int full = measureCatalogReads("/restaurants/menu", menuPath, restaurants, items);
+        int summary = measureCatalogReads("/restaurants", menuPath, restaurants, items);
+        Assertions.assertTrue(summary < full, "the page omits the unselected menus");
+    }
+
+
+    private int measureCatalogReads(String listPath, String menuPath, int restaurants, int items) {
+        cacheManager.getCaches().forEach(TwoLevelCache::clear);
+        int total = 0;
+        for (String state : List.of("cold", "warm")) {
+            double before = catalogDatabaseLoads();
+            int listBytes = bodyBytes(listPath);
+            int menuBytes = bodyBytes(menuPath);
+            double loads = catalogDatabaseLoads() - before;
+            total = listBytes + menuBytes;
+            System.out.printf("PROBE n=%d items=%d list=%s state=%s body=%d menu=%d total=%d loads=%.0f%n",
+                    restaurants, items, listPath, state, listBytes, menuBytes, total, loads);
+            if (listPath.equals("/restaurants")) {
+                Assertions.assertEquals(state.equals("cold") ? 2 : 0, loads, "list and selected menu only");
+            }
+        }
+        return total;
+    }
+
+
+    private int bodyBytes(String path) {
+        EntityExchangeResult<byte[]> response = restTestClient.get().uri(url(path))
+                .headers(headers -> headers.set(HttpHeaders.ACCEPT_ENCODING, "identity"))
+                .exchange().returnResult(byte[].class);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatus());
+        Assertions.assertNull(response.getResponseHeaders().getFirst(HttpHeaders.CONTENT_ENCODING));
+        return response.getResponseBody().length;
+    }
+
+
+    private double catalogDatabaseLoads() {
+        return meterRegistry.find("cache.load").tags("level", "l2", "result", "success")
+                .functionCounters().stream().mapToDouble(FunctionCounter::count).sum();
+    }
+
+
+    @Test
+    void restaurantSummaries_shouldPopulateOnlyTheRestaurantCache() {
+        double menuMisses = gets(CatalogCaches.MENU, "l1", "miss");
+        EntityExchangeResult<List<Map<String, Object>>> summaries = getJsonList("/restaurants");
+
+        Assertions.assertEquals(HttpStatus.OK, summaries.getStatus());
+        Map<String, Object> restaurant = summaries.getResponseBody().stream()
+                .filter(entry -> ((Number) entry.get("id")).longValue() == restaurantId)
+                .findFirst()
+                .orElseThrow();
+        Assertions.assertEquals(List.of("id", "name", "address", "phone", "image_url", "currency"),
+                new ArrayList<>(restaurant.keySet()));
+        Assertions.assertEquals("USD", restaurant.get("currency"));
+        Assertions.assertTrue(summaries.getResponseBody().stream().noneMatch(row -> row.containsKey("menu_items")));
+        Assertions.assertTrue(redis.hasKey("onlineorder:cache:v2:restaurants::all"));
+        Assertions.assertEquals(menuMisses, gets(CatalogCaches.MENU, "l1", "miss"));
+        Assertions.assertFalse(menuCache().isCachedLocally(restaurantId));
+        Assertions.assertFalse(redis.hasKey(menuKey()));
     }
 
 
@@ -282,7 +390,7 @@ class CatalogCacheIntegrationTests {
 
     @Test
     void adminRestaurantUpdate_shouldEvictTheRestaurantList() {
-        getJsonList("/restaurants/menu");
+        String summaryEtag = getJsonList("/restaurants").getResponseHeaders().getETag();
         Assertions.assertTrue(redis.hasKey("onlineorder:cache:v2:restaurants::all"));
         String adminCookie = login("demo@example.com", "demo123");
 
@@ -295,6 +403,7 @@ class CatalogCacheIntegrationTests {
         Assertions.assertEquals(HttpStatus.OK, update.getStatus());
         Assertions.assertEquals("1 Cache Way", update.getResponseBody().get("address"));
         Assertions.assertFalse(redis.hasKey("onlineorder:cache:v2:restaurants::all"));
+        Assertions.assertNotEquals(summaryEtag, getJsonList("/restaurants").getResponseHeaders().getETag());
         Map<String, Object> restaurant = getJsonList("/restaurants/menu").getResponseBody().stream()
                 .filter(entry -> ((Number) entry.get("id")).longValue() == restaurantId)
                 .findFirst()
@@ -368,7 +477,7 @@ class CatalogCacheIntegrationTests {
 
     @Test
     void catalogGets_shouldBePubliclyCacheableWithEtagsAndAnswer304() {
-        for (String path : List.of("/restaurants/menu", "/restaurant/" + restaurantId + "/menu")) {
+        for (String path : List.of("/restaurants", "/restaurants/menu", "/restaurant/" + restaurantId + "/menu")) {
             EntityExchangeResult<String> first = restTestClient.get().uri(url(path)).exchange().returnResult(String.class);
             Assertions.assertEquals(HttpStatus.OK, first.getStatus());
             String etag = first.getResponseHeaders().getETag();
@@ -397,6 +506,7 @@ class CatalogCacheIntegrationTests {
         }
 
         String menuPath = "/restaurant/" + restaurantId + "/menu";
+        String summaryEtag = getJsonList("/restaurants").getResponseHeaders().getETag();
         String menuEtag = restTestClient.get().uri(url(menuPath)).exchange().returnResult(String.class)
                 .getResponseHeaders().getETag();
         String allEtag = restTestClient.get().uri(url("/restaurants/menu")).exchange().returnResult(String.class)
@@ -407,6 +517,8 @@ class CatalogCacheIntegrationTests {
                 login("demo@example.com", "demo123")
         );
         Assertions.assertTrue(update.getResponseHeaders().getCacheControl().contains("no-store"), "other responses keep no-store");
+        Assertions.assertEquals(summaryEtag, getJsonList("/restaurants").getResponseHeaders().getETag(),
+                "a menu price change leaves the restaurant summaries unchanged");
 
         for (Map.Entry<String, String> previous : Map.of(menuPath, menuEtag, "/restaurants/menu", allEtag).entrySet()) {
             HttpHeaders conditional = new HttpHeaders();

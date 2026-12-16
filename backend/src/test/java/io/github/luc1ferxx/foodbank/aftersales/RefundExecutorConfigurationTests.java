@@ -34,6 +34,11 @@ class RefundExecutorConfigurationTests {
             .withBean(AfterSalesTransitions.class, () -> Mockito.mock(AfterSalesTransitions.class))
             .withBean(ApplicationMetricsService.class, () -> Mockito.mock(ApplicationMetricsService.class))
             .withBean(PlatformTransactionManager.class, () -> Mockito.mock(PlatformTransactionManager.class))
+            .withBean(SimulatedRefundLedger.class, () -> {
+                SimulatedRefundLedger ledger = Mockito.mock(SimulatedRefundLedger.class);
+                Mockito.when(ledger.credit(Mockito.any(), Mockito.anyString())).thenReturn(true);
+                return ledger;
+            })
             .withUserConfiguration(SimulatedRefundGateway.class, RefundExecutor.class);
 
 
@@ -43,7 +48,7 @@ class RefundExecutorConfigurationTests {
             Assertions.assertNull(context.getStartupFailure());
             Assertions.assertEquals(
                     new RefundExecutor.Settings(100, 8, Duration.ofSeconds(10), Duration.ofMinutes(10),
-                            Duration.ofSeconds(60), Duration.ofSeconds(10), 4, 10),
+                            Duration.ofSeconds(60), Duration.ofSeconds(10), 4, 10, 8),
                     context.getBean(RefundExecutor.class).settings()
             );
             // The simulated gateway fails no attempt by default.
@@ -65,17 +70,22 @@ class RefundExecutorConfigurationTests {
                         "AFTER_SALES_REFUND_GATEWAY_TIMEOUT=30s",
                         "AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS=1",
                         "AFTER_SALES_REFUND_GATEWAY_MAX_THREADS=2",
+                        "AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS=5",
+                        "AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE=true",
                         "AFTER_SALES_REFUND_MAX_CLAIM_FAILURES=3"
                 )
                 .run(context -> {
                     Assertions.assertEquals(
                             new RefundExecutor.Settings(7, 3, Duration.ofSeconds(2), Duration.ofMinutes(1),
-                                    Duration.ofMinutes(2), Duration.ofSeconds(30), 2, 3),
+                                    Duration.ofMinutes(2), Duration.ofSeconds(30), 2, 3, 5),
                             context.getBean(RefundExecutor.class).settings()
                     );
                     Assertions.assertInstanceOf(RefundGatewayResult.RetryableFailure.class,
                             context.getBean(RefundGateway.class).refund(new RefundGatewayRequest(
                                     "after-sales-case:1", 1L, Money.of("1.00", "USD"), 1, "P")));
+                    Assertions.assertInstanceOf(RefundGatewayResult.Unknown.class,
+                            context.getBean(RefundGateway.class).refund(new RefundGatewayRequest(
+                                    "after-sales-case:1", 1L, Money.of("1.00", "USD"), 2, "P")));
                 });
     }
 
@@ -127,6 +137,13 @@ class RefundExecutorConfigurationTests {
             Assertions.assertEquals("app.after-sales.refund.max-claim-failures must be at least 1, got 0",
                     cause.getMessage());
         });
+    }
+
+
+    @Test
+    void withoutALookupBudget_startupFails() {
+        contextRunner.withPropertyValues("AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS=0").run(context ->
+                Assertions.assertInstanceOf(IllegalArgumentException.class, rootCause(context.getStartupFailure())));
     }
 
 

@@ -4,6 +4,7 @@ import io.github.luc1ferxx.foodbank.entity.CartEntity;
 import io.github.luc1ferxx.foodbank.entity.CustomerEntity;
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
+import io.github.luc1ferxx.foodbank.model.CartDto;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.repository.CartRepository;
 import io.github.luc1ferxx.foodbank.repository.CustomerRepository;
@@ -12,6 +13,7 @@ import io.github.luc1ferxx.foodbank.entity.OrderItemEntity;
 import io.github.luc1ferxx.foodbank.repository.MenuItemRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderItemRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
+import io.github.luc1ferxx.foodbank.service.CartExpectation;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -21,6 +23,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -79,11 +84,111 @@ class CartConcurrencyTests {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     private final ExecutorService executorService = Executors.newFixedThreadPool(2);
 
     @AfterEach
     void tearDown() {
         executorService.shutdownNow();
+    }
+
+    /**
+     * A reader sees the old cart row, then waits for the writer's table lock before it can read the lines.
+     * The edit commits in between. A statement-by-statement snapshot could combine the old price and version
+     * with the new quantity. Check both the ordinary GET and the forced primary refresh after a conflict.
+     */
+    @Test
+    void cartReads_shouldReturnOneSnapshotWhenAnEditCommitsBetweenStatements() throws Exception {
+        for (boolean latest : List.of(false, true)) {
+            Long customer = createCustomerWithOneItemInCart().customerId();
+            CartDto before = cartService.getCart(customer);
+            TransactionStatus writer = transactionManager.getTransaction(new DefaultTransactionDefinition());
+            Future<CartDto> read;
+            try {
+                jdbcTemplate.execute("LOCK TABLE order_items IN ACCESS EXCLUSIVE MODE");
+                cartService.updateOrderItemQuantity(customer, before.orderItems().getFirst().orderItemId(), 3);
+                read = executorService.submit(() ->
+                        latest ? cartService.getLatestCart(customer) : cartService.getCart(customer));
+                // A separate connection observes the wait, without the writer's cached pg_stat_activity snapshot.
+                executorService.submit(() -> {
+                    PostgresRowLocks.awaitLockWaiters(jdbcTemplate, 1, "the read never reached the lines");
+                    return null;
+                }).get(15, TimeUnit.SECONDS);
+                transactionManager.commit(writer);
+            } finally {
+                if (!writer.isCompleted()) {
+                    transactionManager.rollback(writer);
+                }
+            }
+            Assertions.assertEquals(before, read.get(10, TimeUnit.SECONDS));
+            CartDto after = cartService.getCart(customer);
+            Assertions.assertEquals(before.cartVersion() + 1, after.cartVersion());
+            Assertions.assertEquals(3, after.orderItems().getFirst().quantity());
+        }
+    }
+
+    /** A version is checked against the row as it stood when checkout acquired its lock. */
+    @Test
+    void checkoutQueuedBehindAnEdit_shouldRejectTheOldVersionAndLeaveTheNewCart() throws Exception {
+        TestCustomer buyer = createCustomerWithOneItemInCart();
+        CartDto before = cartService.getCart(buyer.customerId());
+        try (ExecutorService workers = Executors.newFixedThreadPool(3);
+             PostgresRowLocks.RowLockHolder row = PostgresRowLocks.holdRowLock(
+                     workers, transactionManager, jdbcTemplate, "carts", buyer.cartId())) {
+            Future<Void> edit = row.queue(() -> {
+                cartService.updateOrderItemQuantity(buyer.customerId(), before.orderItems().getFirst().orderItemId(), 2);
+                return null;
+            });
+            Future<OrderDto> checkout = row.queue(() ->
+                    cartService.placeOrder(buyer.customerId(), "before-edit",
+                            new CartExpectation(before.cartId(), before.cartVersion())));
+            row.release();
+            edit.get(10, TimeUnit.SECONDS);
+            ExecutionException failure = Assertions.assertThrows(ExecutionException.class,
+                    () -> checkout.get(10, TimeUnit.SECONDS));
+            ConflictException conflict = Assertions.assertInstanceOf(ConflictException.class, failure.getCause());
+            Assertions.assertEquals(CartService.CART_CHANGED, conflict.getCode());
+            Assertions.assertEquals(0, countTotalIdempotencyRequests(buyer.customerId()));
+            Assertions.assertTrue(orderRepository.findAllByCustomerIdOrderByCreatedAtDesc(buyer.customerId()).isEmpty());
+            Assertions.assertEquals(2, cartService.getCart(buyer.customerId()).orderItems().getFirst().quantity());
+        }
+    }
+
+    @Test
+    void addsQueuedOnTheSameVersion_shouldReplayTheSameKeyAndRejectADifferentKey() throws Exception {
+        for (boolean sameKey : List.of(true, false)) {
+            TestCustomer buyer = createCustomerWithOneItemInCart();
+            CartDto before = cartService.getCart(buyer.customerId());
+            CartExpectation expected = CartExpectation.edit(before.cartId(), before.cartVersion());
+            try (ExecutorService workers = Executors.newFixedThreadPool(3);
+                 PostgresRowLocks.RowLockHolder row = PostgresRowLocks.holdRowLock(
+                         workers, transactionManager, jdbcTemplate, "carts", buyer.cartId())) {
+                Future<Void> first = row.queue(() -> {
+                    cartService.addMenuItemToCart(buyer.customerId(), 1, false, expected, "first");
+                    return null;
+                });
+                Future<Void> second = row.queue(() -> {
+                    cartService.addMenuItemToCart(buyer.customerId(), 1, false, expected, sameKey ? "first" : "second");
+                    return null;
+                });
+                row.release();
+                first.get(10, TimeUnit.SECONDS);
+                if (sameKey) {
+                    second.get(10, TimeUnit.SECONDS);
+                } else {
+                    ExecutionException failure = Assertions.assertThrows(ExecutionException.class,
+                            () -> second.get(10, TimeUnit.SECONDS));
+                    ConflictException rejected = Assertions.assertInstanceOf(ConflictException.class, failure.getCause());
+                    Assertions.assertEquals(CartService.CART_CHANGED, rejected.getCode());
+                }
+                CartDto after = cartService.getCart(buyer.customerId());
+                Assertions.assertEquals(2, after.orderItems().getFirst().quantity());
+                Assertions.assertEquals(before.cartVersion() + 1, after.cartVersion());
+                Assertions.assertEquals(1, countTotalIdempotencyRequests(buyer.customerId()));
+            }
+        }
     }
 
     @Test

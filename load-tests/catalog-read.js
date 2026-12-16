@@ -1,13 +1,19 @@
 import http from 'k6/http';
 import { check } from 'k6';
 
-// Anonymous catalog reads: GET /restaurants/menu and GET /restaurant/{id}/menu in a closed loop (no think
-// time), to compare cache designs. With CONDITIONAL=true every request sends the ETag captured in setup()
+// Anonymous catalog reads: a restaurant list and GET /restaurant/{id}/menu in a closed loop (no think time).
+// CATALOG=full (default) keeps the historical GET /restaurants/menu. CATALOG=summary uses GET /restaurants
+// as the ordering page does. With CONDITIONAL=true every request sends the ETag captured in setup()
 // as If-None-Match, so a client that already has the catalog only gets 304s.
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '');
 const VU_COUNT = parsePositiveInt(__ENV.VUS || '50', 'VUS');
 const DURATION = __ENV.DURATION || '30s';
 const CONDITIONAL = (__ENV.CONDITIONAL || 'false') === 'true';
+const CATALOG = __ENV.CATALOG || 'full';
+if (CATALOG !== 'summary' && CATALOG !== 'full') {
+  throw new Error(`CATALOG must be summary or full, got: ${CATALOG}`);
+}
+const RESTAURANTS_PATH = CATALOG === 'summary' ? '/restaurants' : '/restaurants/menu';
 
 export const options = {
   vus: VU_COUNT,
@@ -28,9 +34,9 @@ function parsePositiveInt(value, name) {
 }
 
 export function setup() {
-  const restaurants = http.get(`${BASE_URL}/restaurants/menu`);
+  const restaurants = http.get(`${BASE_URL}${RESTAURANTS_PATH}`);
   if (restaurants.status !== 200) {
-    throw new Error(`GET /restaurants/menu returned ${restaurants.status}`);
+    throw new Error(`GET ${RESTAURANTS_PATH} returned ${restaurants.status}`);
   }
   const ids = restaurants.json().map((restaurant) => restaurant.id);
   const etags = { all: restaurants.headers.Etag || null };
@@ -49,8 +55,8 @@ function get(path, etag) {
 }
 
 export default function (data) {
-  const all = get('/restaurants/menu', data.etags.all);
-  check(all, { 'restaurants/menu ok': (r) => r.status === 200 || r.status === 304 });
+  const all = get(RESTAURANTS_PATH, data.etags.all);
+  check(all, { 'restaurant list ok': (r) => r.status === 200 || r.status === 304 });
 
   const id = data.ids[Math.floor(Math.random() * data.ids.length)];
   const menu = get(`/restaurant/${id}/menu`, data.etags[id]);

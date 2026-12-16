@@ -312,9 +312,9 @@ app:
       # hung refund gateway so delays the next tick's deadlines by about this plus refund-gateway.timeout at most.
       tick-budget: ${AFTER_SALES_POLL_TICK_BUDGET:5s}
     refund:
-      # Gateway calls a refund may make (a reclaim after an expired lease counts as one) before it is given up
-      # (FAILED, its case stays REFUNDING) for an admin to retry.
+      # Submission attempts. Expired leases and ambiguous responses always get a separate lookup budget.
       max-attempts: ${AFTER_SALES_REFUND_MAX_ATTEMPTS:8}
+      max-reconciliation-attempts: ${AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS:8}
       # Wait after a failed call: retry-backoff x 2^(attempts - 1), at most retry-backoff-max. A failed claim (its
       # transaction failed after the claim, before any call; outcome backed_off) waits retry-backoff as well, never
       # doubled, and uses up no attempt.
@@ -328,7 +328,10 @@ app:
       # (checked at startup); any other step of the refund starts the count over.
       max-claim-failures: ${AFTER_SALES_REFUND_MAX_CLAIM_FAILURES:10}
     refund-gateway:
-      # How long a gateway call is waited for before it counts as a retryable failure; the call is then interrupted.
+      # Consecutive ambiguous or transient responses before suspending new claims locally. Zero disables it.
+      failure-threshold: ${AFTER_SALES_REFUND_GATEWAY_FAILURE_THRESHOLD:0}
+      open-duration: ${AFTER_SALES_REFUND_GATEWAY_OPEN_DURATION:30s}
+      # How long a submission or lookup is waited for before its outcome becomes unknown and it is interrupted.
       # Must be shorter than refund.claim-timeout (checked at startup), so that no refund is reclaimed while the call
       # is still waited for. A call that ignores the interrupt may still be in flight when the refund is retried or,
       # once its lease ended, reclaimed: the gateway must be idempotent per gateway_key (one key per case, the same for
@@ -340,6 +343,8 @@ app:
       max-threads: ${AFTER_SALES_REFUND_GATEWAY_MAX_THREADS:4}
       # The simulated gateway fails the first N attempts of every refund (retryable), for demos and tests.
       fail-first-attempts: ${AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS:0}
+      # Simulate a lost response after the first credit has committed, once per key.
+      lose-first-response: ${AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE:false}
     # Consumer group of the customer notifications for after-sales events (fulfilment.notification).
     notification-group: ${AFTER_SALES_NOTIFICATION_GROUP:onlineorder-aftersales-notification}
   cleanup:
@@ -402,7 +407,7 @@ app:
     # first after-commit eviction. 0 disables it.
     delayed-double-delete: ${CACHE_DELAYED_DOUBLE_DELETE:1s}
   catalog:
-    # Cache-Control max-age for GET /restaurants/menu and GET /restaurant/{id}/menu (both also send an ETag).
+    # Cache-Control max-age for the public restaurant list and menu endpoints (all also send an ETag).
     http-max-age: ${CATALOG_HTTP_MAX_AGE:30s}
     # A restaurant id missing from the cached restaurant list is looked up in the database at most once per
     # interval per instance before the 404, so a restaurant created outside the admin API is served at once
@@ -434,7 +439,14 @@ app:
     # Each stream holds one connection (no thread); keep max-streams below server.tomcat.max-connections.
     max-streams-per-user: ${PUSH_MAX_STREAMS_PER_USER:5}
     max-streams: ${PUSH_MAX_STREAMS:2000}
+  # Opt in per instance after measuring the login / inbox trade-off under its CPU quota.
+  admission:
+    enabled: ${ADMISSION_ENABLED:false}
+    # Bounded wait for an application slot before entering checkout. Zero refuses immediately when full.
+    checkout-wait-ms: ${ADMISSION_CHECKOUT_WAIT_MS:250}
   security:
+    # 0 = one BCrypt worker per CPU. Cap workers independently of the bounded queue for CPU contention studies.
+    password-hash-threads: ${PASSWORD_HASH_THREADS:0}
     rate-limit:
       enabled: ${SECURITY_RATE_LIMIT_ENABLED:true}
       bucket-ttl: ${SECURITY_RATE_LIMIT_BUCKET_TTL:${SECURITY_RATE_LIMIT_WINDOW:2m}}

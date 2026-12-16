@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
 
 /**
  * A merchant event on the merchant topic (merchant.order_received), published by the merchant module through the
- * outbox and keyed by the order id. Contract: {@code event-schemas/merchant-events/merchant.order_received/v1.json}.
+ * outbox and keyed by the order id. Contract: {@code event-schemas/merchant-events/merchant.order_received/v2.json}.
  * The envelope has the same fields as {@link OrderEventEnvelope}, so the dead-letter tooling reads its event id the
  * same way.
  *

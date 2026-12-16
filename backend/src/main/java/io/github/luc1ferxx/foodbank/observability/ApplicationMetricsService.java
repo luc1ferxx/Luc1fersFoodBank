@@ -2,7 +2,12 @@ package io.github.luc1ferxx.foodbank.observability;
 
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Service;
+
+
+import java.time.Duration;
+import java.time.LocalDateTime;
 
 
 @Service
@@ -14,10 +19,23 @@ public class ApplicationMetricsService {
     public static final String AFTER_SALES_REFUND_GATEWAY_SATURATED = "onlineorder.aftersales.refund_gateway.saturated";
 
     private final MeterRegistry meterRegistry;
+    private final Timer merchantInboxDelay;
 
 
     public ApplicationMetricsService(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
+        merchantInboxDelay = Timer.builder("onlineorder.fulfilment.merchant.inbox.delay")
+                .description("Order paid event time to first insertion into the merchant inbox")
+                .serviceLevelObjectives(Duration.ofMillis(500), Duration.ofSeconds(1), Duration.ofSeconds(2),
+                        Duration.ofSeconds(5), Duration.ofSeconds(10), Duration.ofSeconds(30))
+                .register(meterRegistry);
+    }
+
+
+    public void recordMerchantInboxDelay(LocalDateTime paidAt, LocalDateTime receivedAt) {
+        if (!receivedAt.isBefore(paidAt)) {
+            merchantInboxDelay.record(Duration.between(paidAt, receivedAt));
+        }
     }
 
 
@@ -97,6 +115,12 @@ public class ApplicationMetricsService {
                 "onlineorder.aftersales.refunds",
                 "outcome", normalize(outcome)
         ).increment();
+    }
+
+
+    /** Subset of refund outcomes reached by checking an earlier credit, with the same bounded outcome tags. */
+    public void recordAfterSalesRefundLookup(String outcome) {
+        meterRegistry.counter("onlineorder.aftersales.refund_lookups", "outcome", normalize(outcome)).increment();
     }
 
 

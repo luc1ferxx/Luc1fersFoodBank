@@ -11,6 +11,8 @@ import io.github.luc1ferxx.foodbank.service.DeadLetterProcessingService;
 import io.github.luc1ferxx.foodbank.service.OrderEventHandlerService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Assertions;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -140,17 +142,31 @@ class OrderEventConsumerTests {
 
 
     @Test
+    void malformedOrOversizedReplayMetadataCannotStopTheListener() {
+        for (String value : java.util.List.of("", ":2", "1:", "0:2", "1:0", "-1:1", "a:b", "3:4:5",
+                "9223372036854775808:1", "9".repeat(50))) {
+            Assertions.assertNull(ReplayReference.decode(value.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        }
+        Assertions.assertNull(ReplayReference.decode(null));
+    }
+
+
+    @Test
     void deadLetterConsumer_shouldStoreDeadLetterEvent() {
         OrderEventDeadLetterConsumer consumer = new OrderEventDeadLetterConsumer(deadLetterProcessingService);
 
-        consumer.consume("payload", "order-events.dlt", "order-events", "9", "processing failed");
+        var record = new ConsumerRecord<>("order-events.dlt", 0, 5, "9", "payload");
+        var reference = new ReplayReference(7, 2);
+        record.headers().add(ReplayReference.HEADER, reference.encode());
+        consumer.consume("payload", "order-events.dlt", "order-events", "9", "processing failed", record);
 
         Mockito.verify(deadLetterProcessingService).handle(
                 "order-events",
                 "order-events.dlt",
                 "9",
                 "payload",
-                "processing failed"
+                "processing failed",
+                reference
         );
     }
 

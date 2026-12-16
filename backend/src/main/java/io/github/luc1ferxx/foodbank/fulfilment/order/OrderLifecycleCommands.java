@@ -15,11 +15,11 @@ import java.util.Optional;
 
 /**
  * The order module's command API for the fulfilment modules: the only synchronous entry point into the module that
- * owns the order state machine and the after-sales cases of its orders. Merchant and timeout use it for their
+ * owns the order state machine and the after-sales cases of its orders. Merchant, timeout and dispatch use it for their
  * commands; they never read or write the orders or after-sales tables or call the order module's other services.
  * Everything else between modules travels as events.
  *
- * <p>Every order command locks the order row (SELECT ... FOR UPDATE), decides its own trigger with
+ * <p>Every order status command locks the order row (SELECT ... FOR UPDATE), decides its own trigger with
  * {@link io.github.luc1ferxx.foodbank.model.OrderStateMachine}, and writes the new status (with orders.updated_at, as a
  * compare-and-set on the status it read), its order_status_history row and the order event to the outbox in the
  * caller's transaction. A merchant accept and a timeout cancel therefore race on the same row lock and exactly one of
@@ -28,7 +28,7 @@ import java.util.Optional;
  * automatic refund in that transaction (ADR 0002 D12), so a failure there fails the command. The after-sales command
  * ({@link #decideAfterSalesCase}) does the same on the case row with the after-sales machine (ADR 0002 section 5.2).
  *
- * <p>Each command takes the {@link OrderActor} recorded in the history, and there are deliberately no overloads
+ * <p>Each command takes the {@link OrderActor} to record when it writes history, and there are no overloads
  * without one: a new caller has to name its actor ({@link OrderActor#system()} for jobs such as the deadline
  * timeouts) instead of silently recording SYSTEM for a merchant's or a rider's action.
  *
@@ -135,7 +135,19 @@ public interface OrderLifecycleCommands {
 
 
     /**
-     * Records that the rider picked the order up at {@code pickedUpAt} (delivery.picked_up), once and only while the
+     * Dispatch calls this on the first ASSIGNED to PICKED_UP move, with the delivery locked. Locks the order in
+     * the same transaction as the delivery move and records the pickup for an ACCEPTED or PREPARING order. A cancel
+     * that wins the order lock prevents pickup. A cancel that follows the pickup sees it even before Kafka delivery.
+     * If an admin already completed the order, its open delivery can still finish without changing the order (I24).
+     *
+     * @param actor the assigned rider, also for the admin's simulated pickup
+     * @return the timestamp to use for the delivery and event, or empty to reject the move
+     */
+    Optional<LocalDateTime> confirmPickup(Long orderId, OrderActor actor);
+
+
+    /**
+     * Backfills a pickup from a delivery.picked_up event written before synchronous pickup. Records it only while the
      * order is neither cancelled nor completed: a redelivered or replayed pickup leaves the first one, and one that
      * arrives after the cancel is dropped, so a recorded pickup always came before the cancel. No status changes and no
      * history row or event is written; a customer cancel of the still ACCEPTED order afterwards refunds only part of it

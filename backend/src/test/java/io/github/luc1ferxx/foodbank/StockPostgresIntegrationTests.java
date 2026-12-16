@@ -3,6 +3,8 @@ package io.github.luc1ferxx.foodbank;
 
 import io.github.luc1ferxx.foodbank.PostgresRowLocks.RowLockHolder;
 import io.github.luc1ferxx.foodbank.audit.AuditActor;
+import io.github.luc1ferxx.foodbank.entity.MenuItemEntity;
+import io.github.luc1ferxx.foodbank.entity.OrderItemEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.model.MenuItemStockDto;
 import io.github.luc1ferxx.foodbank.model.OrderActor;
@@ -61,6 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * a cart line takes through its foreign key. Kafka and the background jobs are off, so nothing else waits on a lock.
  */
 @SpringBootTest(properties = {
+        "app.stock.hot-item-ids=90001", "app.stock.hot-item-concurrency=1",
         // Sessions live in the MockMvc session instead of Redis.
         "spring.autoconfigure.exclude=" +
                 "org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
@@ -77,6 +80,7 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
     @Container
     static PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
+            .withCommand("postgres", "-c", "shared_preload_libraries=pg_stat_statements")
             .withDatabaseName("onlineorder")
             .withUsername("postgres")
             .withPassword("secret");
@@ -98,6 +102,89 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
 
     @Autowired
     private PaymentService paymentService;
+
+
+    @Test
+    void hotItemShedsOnlyFreshOrdersUntilCommitThenAcceptsTheSameKey() throws Exception {
+        long restaurant = restaurant();
+        long hot = 90001;
+        jdbcTemplate.update("""
+                INSERT INTO menu_items (id, restaurant_id, name, price, currency, stock_remaining)
+                VALUES (?, ?, 'Popular', 4.50, 'USD', 3)
+                """, hot, restaurant);
+        long normal = shopper(menuItem(restaurant, "Other", 1), 1);
+        long replay = shopper(hot, 1);
+        Assertions.assertEquals("PAID", payOutcome(replay));
+        long holder = shopper(hot, 1);
+        Customer waiting = customer("stock-admission-");
+        addToCart(waiting.id(), hot, 1);
+        String original = cart(waiting.id());
+        String key = "stock-retry-" + waiting.id();
+
+        // Returning an order from an inner transactional method is not a commit. A rollback must
+        // return the slot without changing inventory or leaving an idempotency record.
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            Assertions.assertEquals("PAID", payOutcome(holder));
+            tx.setRollbackOnly();
+        });
+        Assertions.assertEquals(2, stock(hot));
+        Assertions.assertEquals(0, orders(holder));
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2);
+             RowLockHolder row = PostgresRowLocks.holdRowLock(pool, transactionManager, jdbcTemplate, "menu_items", hot)) {
+            Future<String> pending = row.queue(() -> payOutcome(holder));
+            payAndCheckout(waiting, key)
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(header().string(HttpHeaders.RETRY_AFTER, "1"))
+                    .andExpect(jsonPath("$.code").value("STOCK_BUSY"));
+            Assertions.assertEquals(original, cart(waiting.id()));
+            Assertions.assertEquals(0, idempotencyRecords(waiting.id(), key));
+            Assertions.assertEquals(0, orders(waiting.id()));
+            Assertions.assertEquals("PAID", payOutcome(normal));
+            Assertions.assertEquals("PAID", payOutcome(replay));
+            Assertions.assertEquals(1, orders(replay));
+            row.release();
+            Assertions.assertEquals("PAID", pending.get(20, TimeUnit.SECONDS));
+        }
+        payAndCheckout(waiting, key).andExpect(status().isOk());
+        payAndCheckout(waiting, key).andExpect(status().isOk());
+        Assertions.assertEquals(1, orders(waiting.id()));
+        Assertions.assertEquals(0, stock(hot));
+        Assertions.assertEquals(3, markedLines(hot));
+    }
+
+
+    @Test
+    void stockPrecheck_shouldUseOneSelectForAnyCartSize() {
+        // This container belongs to this class and has no background writers. Take deltas without resetting stats.
+        jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
+        long restaurant = restaurant();
+        Map<Long, MenuItemEntity> items = new HashMap<>();
+        List<OrderItemEntity> lines = new ArrayList<>();
+        for (int size : List.of(1, 5, 20)) {
+            while (lines.size() < size) {
+                long id = menuItem(restaurant, "Limited " + lines.size(), 10);
+                MenuItemEntity item = menuItemRepository.findById(id).orElseThrow();
+                items.put(id, item);
+                lines.add(new OrderItemEntity(null, id, 1L, item.price(), 1, item.currency()));
+            }
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                long before = stockReads();
+                stockService.requireInStock(lines, items);
+                long reads = stockReads() - before;
+                System.out.printf("PROBE limited=%d precheck_selects=%d%n", size, reads);
+                Assertions.assertEquals(1L, reads, "inventory precheck for " + size + " limited items");
+            });
+        }
+    }
+
+
+    private long stockReads() {
+        return jdbcTemplate.queryForObject("""
+                SELECT coalesce(sum(calls), 0) FROM pg_stat_statements
+                WHERE query ILIKE 'SELECT %FROM menu_items%'
+                """, Long.class);
+    }
 
 
     /**

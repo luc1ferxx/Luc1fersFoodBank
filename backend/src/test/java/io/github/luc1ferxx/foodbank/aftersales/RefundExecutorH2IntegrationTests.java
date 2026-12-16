@@ -85,7 +85,7 @@ class RefundExecutorH2IntegrationTests extends AbstractRefundExecutorIntegration
             holders.shutdownNow();
         }
         // Nothing held any more: the executor takes all four, which leaves nothing due.
-        Assertions.assertEquals(4, refundExecutor.runDueRefunds());
+        Assertions.assertEquals(6, refundExecutor.runDueRefunds(), "two lookups and four submissions");
     }
 
 

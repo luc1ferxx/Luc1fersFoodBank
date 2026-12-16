@@ -92,7 +92,7 @@ export function OrderingPage({
   const checkout = useCheckout({
     user,
     cart: cart.cart,
-    clearCart: cart.clear,
+    refreshCart: cart.refreshLatest,
     onCheckedOut: refreshOrderViews,
     requireSession,
   });

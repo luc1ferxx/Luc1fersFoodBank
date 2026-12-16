@@ -273,7 +273,7 @@ class MerchantOrderServiceTests {
 
 
     /**
-     * PAID reads the queue (oldest received first), so a full page leaves out the newest orders instead of the next
+     * PAID reads the queue (earliest deadline first), so a full page leaves out the newest orders instead of the next
      * ones the accept timeout cancels.
      */
     @Test
@@ -327,7 +327,8 @@ class MerchantOrderServiceTests {
                 paidAt,
                 paidAt,
                 paidAt,
-                "USD"
+                "USD",
+                null
         );
     }
 

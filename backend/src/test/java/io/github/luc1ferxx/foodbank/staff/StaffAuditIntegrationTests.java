@@ -1,7 +1,10 @@
 package io.github.luc1ferxx.foodbank.staff;
 
 
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.model.OrderDto;
+import io.github.luc1ferxx.foodbank.model.OrderStatus;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import org.junit.jupiter.api.Assertions;
@@ -74,6 +77,9 @@ class StaffAuditIntegrationTests {
 
     @Autowired
     private CartService cartService;
+
+    @Autowired
+    private OrderLifecycleCommands orderCommands;
 
 
     @Test
@@ -349,6 +355,8 @@ class StaffAuditIntegrationTests {
      * The delivery the dispatch consumer would have assigned for the order (Kafka is off here), with its rider's load.
      */
     private long insertAssignedDelivery(OrderDto order, long riderId) {
+        orderCommands.transitionRestaurantOrder(order.id(), order.restaurantId(),
+                OrderStatus.PAID, OrderStatus.ACCEPTED, null, OrderActor.system());
         LocalDateTime now = LocalDateTime.now();
         jdbcTemplate.update("""
                 INSERT INTO deliveries (order_id, customer_id, restaurant_id, rider_id, status, assigned_at, updated_at)

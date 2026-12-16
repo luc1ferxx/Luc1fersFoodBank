@@ -8,22 +8,42 @@
 | `POST` | `/login` | Start a server-side session |
 | `POST` | `/logout` | End the session |
 | `GET` | `/me` | Read current session user: `roles`, plus the bound `merchant` / `rider` (or `null`) for staff logins |
-| `GET` | `/restaurants/menu` | List restaurants with their menus (HTTP-cacheable, see [Catalog Caching](correctness.md#catalog-caching)) |
-| `GET` | `/restaurant/{restaurantId}/menu` | List menu items; `404` for an unknown restaurant (HTTP-cacheable) |
-| `GET` | `/cart` | Read current cart |
-| `POST` | `/cart` | Add menu item to cart |
-| `PUT` | `/cart/items/{orderItemId}` | Update quantity |
-| `DELETE` | `/cart/items/{orderItemId}` | Remove item |
-| `DELETE` | `/cart` | Empty the cart (`204`, also when it is already empty or the account has no cart), for example after `409 CART_RESTAURANT_CONFLICT` |
-| `POST` | `/payments/checkout` | Payment-style checkout with idempotency key; `409 OUT_OF_STOCK` when an item has less stock left than the cart wants (see [Stock](correctness.md#stock)) |
+| `GET` | `/restaurants` | List restaurant summaries in ID order. The ordering page reads `id`, `name`, `address`, `phone`, `image_url` and `currency` here and fetches only the selected menu. Menu edits leave this list's ETag unchanged. [Public HTTP caching](correctness.md#catalog-caching) |
+| `GET` | `/restaurant/{restaurantId}/menu` | List one restaurant's menu items. An unknown restaurant gets `404`. Publicly cacheable with an ETag. |
+| `GET` | `/restaurants/menu` | List restaurants with their menus for clients that need the full catalog. Publicly cacheable with an ETag. |
+| `GET` | `/cart` | Read a consistent snapshot including `cart_id` (decimal string) and `cart_version`. Use `?latest=true` to refresh from the primary after checkout or a conflict. |
+| `POST` | `/cart` | Add one item. With snapshot fields, send an `Idempotency-Key`. Set `replace_cart: true` only to confirm an atomic restaurant switch. |
+| `PUT` | `/cart/items/{orderItemId}` | Update quantity, passing both snapshot fields in the JSON body |
+| `DELETE` | `/cart/items/{orderItemId}` | Remove item, passing both snapshot fields in the query |
+| `DELETE` | `/cart` | Empty the cart (`204`). Pass both snapshot fields in the query. |
+| `POST` | `/payments/checkout` | Simulated payment with an idempotency key. Send both snapshot fields from the displayed cart. A stale confirmation gets `409 CART_CHANGED`, a shortage gets `409 OUT_OF_STOCK`. See [cart confirmation](cart-confirmation.md) and [stock](correctness.md#stock). |
 | `GET` | `/orders` | List current user's orders; each carries `id` (the key the order paths take) and `order_no` (the public order number, a JSON string) |
-| `POST` | `/orders/{orderId}/cancel` | Cancel an eligible order (a paid one with a captured payment above 0.00 is refunded automatically) |
+| `POST` | `/orders/{orderId}/cancel` | Cancel an eligible order. After pickup, a customer's [automatic refund](after-sales.md#automatic-refund-of-a-cancelled-paid-order) is a share of the payment (50% by default). |
 | `GET` | `/orders/{orderId}/history` | The order's status changes, oldest first (owner or admin; `404` for anyone else) |
 | `GET` | `/notifications` | List order notifications |
 | `GET` | `/events/stream` | Server-Sent Events: change signals for the login's lists (see [Push Signals](push-signals.md#push-signals-sse)) |
 | `GET`, `POST` | `/after-sales/cases/**`, `/orders/{orderId}/after-sales` | Refund requests and the answers to them (see [After-Sales Refunds](after-sales.md#after-sales-refunds)) |
 
+Both checkout routes can return `503 STOCK_BUSY` with `Retry-After: 1` when optional hot-item admission is
+full. Keep the same cart confirmation, request body and idempotency key when retrying. A `409 OUT_OF_STOCK`
+means the item is short and the cart needs review. See [stock](correctness.md#stock).
+
+Cart snapshot fields are `expected_cart_id` (echo the exact string, e.g. `"42"`) and `expected_cart_version`
+(integer from 0 to 9007199254740991). Send the pair with every edit. Both checkout endpoints accept the same
+pair. After a lost response, repeat the same body and key. After `409 CART_CHANGED`, read the primary and
+ask the customer to confirm again. Old requests without either field and version-only checkouts remain supported.
+See [cart confirmation](cart-confirmation.md) for retries and preconditions.
+
+## Merchant orders
+
+`GET /merchant/orders/page?status=PAID&limit=50` returns `orders`, the full `waiting_count` for that restaurant
+and an optional `next_cursor`. Pass that value as `cursor` with the same filter. Invalid or mismatched cursors
+return 400. The PAID queue serves the earliest `accept_by` first, then undated orders by receipt time.
+The array endpoint `GET /merchant/orders` remains available. See [fulfilment](fulfilment.md).
+
 ## Admin and Recovery APIs
+
+The optional body of `POST /cart/checkout` accepts `{"expected_cart_id":"42","expected_cart_version":7}`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -86,9 +106,9 @@ that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-num
 which Jackson would otherwise cut to its whole part before validation
 (`spring.jackson.deserialization.accept-float-as-int: false`), or a body over 1 MiB, which Jackson refuses once it has
 read that much (`spring.jackson.factory.constraints.read.max-document-length`, the Ingress's `proxy-body-size`; see
-[Security and Abuse Controls](correctness.md#security-and-abuse-controls)). Two endpoints take an optional body:
-`POST /payments/checkout` answers a missing one with `400 BAD_REQUEST` and the message `Payment details are required`,
-and `POST /after-sales/cases/{caseId}/escalate` goes ahead without one, with no note.
+[Security and Abuse Controls](correctness.md#security-and-abuse-controls)). Three handlers accept a missing body at
+the MVC boundary. `POST /payments/checkout` then returns `400 BAD_REQUEST` with the message `Payment details are required`.
+`POST /cart/checkout` proceeds without a cart version check and `POST /after-sales/cases/{caseId}/escalate` without a note.
 
 On PostgreSQL, a U+0000 (NUL) in a free-text field the server stores in a column of its own, such as an after-sales
 description or note, a merchant's reject reason, an arbitration note or a rider's phone, is `400 BAD_REQUEST` with the

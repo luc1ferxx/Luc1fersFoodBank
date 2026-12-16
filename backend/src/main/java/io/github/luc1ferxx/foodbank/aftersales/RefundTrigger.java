@@ -10,11 +10,11 @@ public enum RefundTrigger {
      */
     CLAIM,
     /**
-     * The executor claims a PROCESSING refund whose lease ran out (the claimant died or stalled). It keeps the status
-     * and counts as another attempt (ADR 0002 section 19.9), so it is refused once the attempts are used up and the
-     * executor gives the refund up instead.
+     * Renew an expired lease for a lookup, even when the last permitted submission may have succeeded.
      */
     RECLAIM,
+    /** An ambiguous result needs a lookup, with a separate budget from the submission attempts. */
+    DEFER_RECONCILIATION,
     /**
      * The gateway refunded the amount.
      */

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { hasErrorCode, isAbortError } from "../api/client";
+import { createIdempotencyKey, hasErrorCode } from "../api/client";
 import { type Cart, type CartItem, type CurrentUser, ERROR_CODES, type MenuItem } from "../api/dto";
 import {
   addItemToCart,
@@ -12,20 +12,18 @@ import { EMPTY_CART, buildCartItemMap, countCartItems, errorCopy } from "../lib/
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLatestRequest } from "./useLatestRequest";
 
-/** An add the backend refused because the cart holds another restaurant's items. */
+/** The confirmation belongs to the snapshot that caused the restaurant conflict. */
 export interface CartConflict {
   item: MenuItem;
+  snapshot: Cart;
 }
 
-/** A menu card's error, numbered in the order the hook recorded it. */
 interface MenuItemError {
   message: string;
-  /** The item's name, for showing the error where its card is not on screen. */
   name: string;
   seq: number;
 }
 
-/** A menu card's error with the card it belongs to, for `menuItemErrorList`. */
 export interface MenuItemErrorNotice {
   menuItemId: number;
   name: string;
@@ -34,35 +32,23 @@ export interface MenuItemErrorNotice {
 
 const NO_MENU_ITEM_ERRORS: ReadonlyMap<number, MenuItemError> = new Map();
 
+const sameSnapshot = (a: Cart | null, b: Cart) =>
+  a?.cart_id === b.cart_id && a.cart_version === b.cart_version;
+
 /**
- * The signed-in user's cart. Every mutation re-reads the cart from the server, and
- * only the newest read may update the screen.
- *
- * A cart holds one restaurant's items. When an add comes back 409
- * CART_RESTAURANT_CONFLICT the hook exposes `conflict` instead of an error, so the UI
- * can offer to clear the cart and add the item: `resolveConflict()` runs DELETE /cart
- * and then retries the add; `dismissConflict()` leaves the cart alone. While one
- * conflict is open, adds are refused and a second 409 never replaces it, so the
- * dialog's confirm always adds the item it names.
- *
- * An error is reported where the change was asked for: `error` (the Cart tab) for
- * reading the cart, its line edits and Clear cart; `menuItemErrors` (the menu card,
- * keyed by menu item id) for a menu card's add or decrease and the dialog's add,
- * including a failed re-read after them. `menuItemErrorList` names the item, so the
- * page can show the error of a card that is not on screen (another restaurant
- * selected, or filtered out by the search). The dialog's failed add empties the cart
- * without adding the item, so it also goes to `error`. A card's error stays until that card's next
- * change, or until the hook learns the cart's contents after it: a cart read that
- * started after the error succeeds (the re-read of any change, Clear cart, coming back
- * to the workspace) or checkout empties the cart. A read already running when the
- * error came does not drop it, so a card refused during another card's re-read keeps
- * its message.
+ * Writes echo exactly the cart the customer saw. A successful command or CART_CHANGED
+ * invalidates that snapshot. Until a primary read succeeds, no new command can use it.
+ * An ordinary network failure keeps the attempted add's key for a retry from the same view.
  */
 export function useCart(user: CurrentUser | null, requireSession: (message: string) => void) {
   const [cart, setCart] = useState<Cart>(EMPTY_CART);
   const [error, setError] = useState("");
+  const [recovery, setRecovery] = useState<"loading" | "failed" | "account" | null>(null);
+  // A workspace switch or an older edit can start another read before React renders.
+  const needsPrimary = useRef(false);
+  const lastSnapshot = useRef<Cart | null>(null);
+  const addKeys = useRef(new Map<string, string>());
   const [menuItemErrorEntries, setMenuItemErrorEntries] = useState(NO_MENU_ITEM_ERRORS);
-  // The seq of the newest card error recorded; a cart read notes it when it starts.
   const lastMenuItemErrorSeq = useRef(0);
   const [pendingMenuItemId, setPendingMenuItemId] = useState<number | null>(null);
   const [pendingCartItemId, setPendingCartItemId] = useState<number | null>(null);
@@ -72,42 +58,6 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
   const [conflictError, setConflictError] = useState("");
   const nextCartSignal = useLatestRequest();
 
-  /** Drops the card errors recorded up to `seq`; the later ones stay. */
-  const dropMenuItemErrors = useCallback((seq: number) => {
-    setMenuItemErrorEntries((current) => {
-      const kept = [...current].filter(([, entry]) => entry.seq > seq);
-      return kept.length === current.size ? current : new Map(kept);
-    });
-  }, []);
-
-  /**
-   * Re-reads the cart; a failed read goes to `reportError`. A successful one replaces
-   * the card errors recorded before it started.
-   */
-  const load = useCallback(
-    (reportError: (message: string) => void) => {
-      const signal = nextCartSignal();
-      const errorsBefore = lastMenuItemErrorSeq.current;
-      return getCart({ signal })
-        .then((data) => {
-          if (!signal.aborted) {
-            setCart(data);
-            setError("");
-            dropMenuItemErrors(errorsBefore);
-          }
-        })
-        .catch((requestError: unknown) => {
-          if (!signal.aborted && !isAbortError(requestError)) {
-            reportError(errorCopy(requestError, "Unable to load the cart."));
-          }
-        });
-    },
-    [dropMenuItemErrors, nextCartSignal],
-  );
-
-  const refresh = useCallback(() => load(setError), [load]);
-
-  /** Records `message` on the menu card of `menuItemId`, or clears it when empty. */
   const setMenuItemError = useCallback((menuItemId: number, name: string, message: string) => {
     if (!message) {
       setMenuItemErrorEntries((current) => withoutEntry(current, menuItemId));
@@ -131,64 +81,131 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
     [menuItemErrorEntries],
   );
 
-  /** Re-reads the cart after a change made on the menu card of `menuItemId`. */
-  const refreshForMenuItem = useCallback(
-    (menuItemId: number, name: string) =>
-      load((message) => setMenuItemError(menuItemId, name, message)),
-    [load, setMenuItemError],
+  const load = useCallback(
+    (notice = "", card?: Pick<MenuItem, "id" | "name">) => {
+      const signal = nextCartSignal();
+      const errorsBefore = lastMenuItemErrorSeq.current;
+      const latest = needsPrimary.current;
+      return getCart({ signal, latest })
+        .then((data) => {
+          if (signal.aborted) return;
+          const previous = lastSnapshot.current;
+          if (previous && previous.cart_id !== data.cart_id) {
+            // Another tab changed the session cookie. Do not adopt that account's cart or
+            // authorize a payment with the form the previous account filled in.
+            needsPrimary.current = true;
+            setCart(EMPTY_CART);
+            setConflict(null);
+            setRecovery("account");
+            return;
+          }
+          if (!sameSnapshot(previous, data)) {
+            addKeys.current.clear();
+            setConflict(null);
+            setConflictError("");
+          }
+          lastSnapshot.current = data;
+          needsPrimary.current = false;
+          setRecovery(null);
+          setCart(data);
+          setError(notice);
+          // A card refused during this read keeps its message.
+          setMenuItemErrorEntries((current) => {
+            const kept = [...current].filter(([, entry]) => entry.seq > errorsBefore);
+            return kept.length === current.size ? current : new Map(kept);
+          });
+        })
+        .catch((requestError: unknown) => {
+          if (signal.aborted) return;
+          if (latest || !lastSnapshot.current) {
+            needsPrimary.current = true;
+            setRecovery("failed");
+            setCart(EMPTY_CART);
+            setConflict(null);
+          }
+          const message = errorCopy(requestError, "Unable to load the latest cart.");
+          setError(message);
+          if (card) setMenuItemError(card.id, card.name, message);
+        });
+    },
+    [nextCartSignal, setMenuItemError],
   );
 
+  const refresh = useCallback(() => load(), [load]);
+
+  const invalidate = useCallback(
+    (notice = "", card?: Pick<MenuItem, "id" | "name">) => {
+      // A replay can return the old order after another device has already started a new cart.
+      // Discard pending replacement confirmations. Only the current primary snapshot is actionable.
+      needsPrimary.current = true;
+      setRecovery("loading");
+      setError("");
+      setConflict(null);
+      setConflictError("");
+      return load(notice, card);
+    },
+    [load],
+  );
+
+  const refreshLatest = useCallback(() => invalidate(), [invalidate]);
+
   useEffect(() => {
-    if (user) {
-      void refresh();
-    }
+    if (user) void refresh();
   }, [user, refresh]);
 
   const itemsByMenuId = useMemo(() => buildCartItemMap(cart), [cart]);
   const itemCount = useMemo(() => countCartItems(cart), [cart]);
-  // The restaurant whose items the cart holds, if any (a cart never mixes restaurants).
   const cartRestaurantId = cart.order_items[0]?.restaurant_id ?? null;
 
-  const runMenuItemChange = useCallback(
-    (menuItemId: number, name: string, change: () => Promise<void>, fallback: string) => {
-      setPendingMenuItemId(menuItemId);
-      setMenuItemError(menuItemId, name, "");
-      return change()
-        .then(() => refreshForMenuItem(menuItemId, name))
-        .catch((requestError: unknown) =>
-          setMenuItemError(menuItemId, name, errorCopy(requestError, fallback)),
-        )
-        .finally(() => setPendingMenuItemId(null));
+  const actionable = useCallback(
+    (snapshot: Cart) => !needsPrimary.current && sameSnapshot(lastSnapshot.current, snapshot),
+    [],
+  );
+
+  // An add increments a quantity. Retry it with one key per item, snapshot and action, even
+  // after a lost response. A restaurant switch is a distinct, explicitly confirmed action.
+  const add = useCallback(
+    async (item: MenuItem, snapshot: Cart, replace: boolean) => {
+      const slot = JSON.stringify([snapshot.cart_id, snapshot.cart_version, item.id, replace]);
+      const key = addKeys.current.get(slot) ?? createIdempotencyKey();
+      addKeys.current.set(slot, key);
+      setMenuItemError(item.id, item.name, "");
+      try {
+        await addItemToCart(item.id, snapshot, key, replace);
+      } catch (requestError) {
+        if (!actionable(snapshot)) return;
+        if (hasErrorCode(requestError, ERROR_CODES.cartChanged)) {
+          await invalidate(errorCopy(requestError, "Review the changed cart before trying again."));
+        } else if (!replace && hasErrorCode(requestError, ERROR_CODES.cartRestaurantConflict)) {
+          // Two requests can race. Keep the first pending confirmation and its original snapshot.
+          setConflict((current) => current ?? { item, snapshot });
+        } else if (replace) {
+          setConflictError(errorCopy(requestError, "Unable to switch restaurants."));
+        } else {
+          setMenuItemError(item.id, item.name, errorCopy(requestError, "Unable to add item."));
+        }
+        return;
+      }
+      await invalidate("", item);
     },
-    [refreshForMenuItem, setMenuItemError],
+    [actionable, invalidate, setMenuItemError],
   );
 
   const addItem = useCallback(
-    (item: MenuItem) => {
+    async (item: MenuItem) => {
       if (!user) {
         requireSession("Sign in to add menu items to your cart.");
-        return Promise.resolve();
+        return;
       }
-      if (conflict) {
-        return Promise.resolve();
-      }
+      if (conflict || !actionable(cart)) return;
       setPendingMenuItemId(item.id);
-      setMenuItemError(item.id, item.name, "");
-      return addItemToCart(item.id)
-        .then(() => refreshForMenuItem(item.id, item.name))
-        .catch((requestError: unknown) => {
-          if (hasErrorCode(requestError, ERROR_CODES.cartRestaurantConflict)) {
-            // Two adds in flight can both come back 409: the first one asks.
-            setConflict((current) => current ?? { item });
-            // The cart on screen may be stale (another tab); show the one the server has.
-            return refreshForMenuItem(item.id, item.name);
-          }
-          setMenuItemError(item.id, item.name, errorCopy(requestError, "Unable to add item."));
-          return undefined;
-        })
-        .finally(() => setPendingMenuItemId(null));
+      try {
+        await add(item, cart, false);
+      } finally {
+        setPendingMenuItemId((current) => (current === item.id ? null : current));
+      }
     },
-    [conflict, refreshForMenuItem, requireSession, setMenuItemError, user],
+    [actionable, add, cart, conflict, requireSession, user],
   );
 
   const dismissConflict = useCallback(() => {
@@ -199,100 +216,80 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
   }, [conflictPending]);
 
   const resolveConflict = useCallback(async () => {
-    if (!conflict || conflictPending) {
-      return;
-    }
-    const { item } = conflict;
+    if (!conflict || conflictPending || !actionable(conflict.snapshot)) return;
     setConflictPending(true);
     setConflictError("");
-
     try {
-      await clearCart();
-    } catch (requestError) {
-      // Nothing changed on the server: keep the dialog open so the user can retry or cancel.
-      setConflictError(errorCopy(requestError, "Unable to clear the cart."));
+      await add(conflict.item, conflict.snapshot, true);
+    } finally {
       setConflictPending(false);
-      return;
     }
+  }, [actionable, add, conflict, conflictPending]);
 
-    let addError: unknown = null;
-    try {
-      await addItemToCart(item.id);
-    } catch (requestError) {
-      addError = requestError;
-    }
-    // The cart is empty or holds the new item now; show it before reporting a failed add.
-    await refreshForMenuItem(item.id, item.name);
-    setConflict(null);
-    setConflictPending(false);
-    if (addError !== null) {
-      const message = `Your cart was cleared, but ${item.name} was not added. ${errorCopy(addError, "Unable to add item.")}`;
-      setMenuItemError(item.id, item.name, message);
-      setError(message);
-    }
-  }, [conflict, conflictPending, refreshForMenuItem, setMenuItemError]);
+  const edit = useCallback(
+    async (
+      change: () => Promise<void>,
+      report: (message: string) => void,
+      card?: Pick<MenuItem, "id" | "name">,
+    ) => {
+      if (!actionable(cart)) return;
+      try {
+        await change();
+      } catch (requestError) {
+        if (!actionable(cart)) return;
+        const message = errorCopy(requestError, "Unable to update the cart.");
+        if (hasErrorCode(requestError, ERROR_CODES.cartChanged)) {
+          await invalidate(message);
+        } else {
+          report(message);
+        }
+        return;
+      }
+      await invalidate("", card);
+    },
+    [actionable, cart, invalidate],
+  );
 
   const decreaseItem = useCallback(
     (menuItemId: number) => {
-      const cartItem = itemsByMenuId.get(menuItemId);
-
-      if (!cartItem) {
-        return Promise.resolve();
-      }
-
-      const name =
-        cart.order_items.find((line) => line.menu_item_id === menuItemId)?.menu_item_name ??
-        "A cart item";
-      return runMenuItemChange(
-        menuItemId,
-        name,
-        () => updateCartItem(cartItem.orderItemId, Math.max(cartItem.quantity - 1, 0)),
-        "Unable to update item.",
-      );
+      const item = cart.order_items.find((line) => line.menu_item_id === menuItemId);
+      if (!item) return Promise.resolve();
+      const report = (message: string) =>
+        setMenuItemError(menuItemId, item.menu_item_name, message);
+      setPendingMenuItemId(menuItemId);
+      report("");
+      return edit(
+        () => updateCartItem(item.order_item_id, Math.max(item.quantity - 1, 0), cart),
+        report,
+        { id: menuItemId, name: item.menu_item_name },
+      ).finally(() => setPendingMenuItemId((current) => (current === menuItemId ? null : current)));
     },
-    [cart, itemsByMenuId, runMenuItemChange],
+    [cart, edit, setMenuItemError],
   );
 
   const setLineQuantity = useCallback(
     (item: CartItem, nextQuantity: number) => {
       setPendingCartItemId(item.order_item_id);
-      const change =
-        nextQuantity <= 0
-          ? removeCartItem(item.order_item_id)
-          : updateCartItem(item.order_item_id, nextQuantity);
-
-      return change
-        .then(refresh)
-        .catch((requestError: unknown) =>
-          setError(errorCopy(requestError, "Unable to update cart quantity.")),
-        )
-        .finally(() => setPendingCartItemId(null));
+      return edit(
+        () =>
+          nextQuantity <= 0
+            ? removeCartItem(item.order_item_id, cart)
+            : updateCartItem(item.order_item_id, nextQuantity, cart),
+        setError,
+      ).finally(() => setPendingCartItemId(null));
     },
-    [refresh],
+    [cart, edit],
   );
 
-  /** DELETE /cart, then re-read it. */
   const removeAll = useCallback(() => {
     setClearing(true);
-    return clearCart()
-      .then(refresh)
-      .catch((requestError: unknown) =>
-        setError(errorCopy(requestError, "Unable to clear the cart.")),
-      )
-      .finally(() => setClearing(false));
-  }, [refresh]);
-
-  // Checkout empties the cart on the server; drop any read that is still in flight, and
-  // the card errors of the changes before it.
-  const clear = useCallback(() => {
-    nextCartSignal();
-    setCart(EMPTY_CART);
-    dropMenuItemErrors(lastMenuItemErrorSeq.current);
-  }, [dropMenuItemErrors, nextCartSignal]);
+    return edit(() => clearCart(cart), setError).finally(() => setClearing(false));
+  }, [cart, edit]);
 
   return {
     cart,
     error,
+    recovery,
     menuItemErrors,
     menuItemErrorList,
     itemCount,
@@ -310,7 +307,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
     removeAll,
     resolveConflict,
     dismissConflict,
-    clear,
+    refreshLatest,
     refresh,
   };
 }

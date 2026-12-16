@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.controller;
 
 
 import io.github.luc1ferxx.foodbank.model.CatalogMenuItemDto;
+import io.github.luc1ferxx.foodbank.model.CatalogRestaurantDto;
 import io.github.luc1ferxx.foodbank.model.RestaurantDto;
 import io.github.luc1ferxx.foodbank.service.CatalogService;
 import org.springframework.http.ResponseEntity;
@@ -24,6 +25,12 @@ public class MenuController {
     public MenuController(CatalogService catalogService, CatalogHttpCaching httpCaching) {
         this.catalogService = catalogService;
         this.httpCaching = httpCaching;
+    }
+
+
+    @GetMapping("/restaurants")
+    public ResponseEntity<List<CatalogRestaurantDto>> getRestaurants() {
+        return httpCaching.publicResponse(catalogService.getRestaurants());
     }
 
 

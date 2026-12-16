@@ -115,7 +115,7 @@ cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm ru
 **D8 退款执行模拟真实网关**
 - 幂等键 `gateway_key`。
 - 先 claim 并持有租约，然后在事务**外**调用网关，最后再开一个事务记录结果。
-- 失败按指数退避重试；超过次数后标记 `FAILED`，由管理员手动重试。
+- 明确未入账的可重试失败按指数退避。结果未知时先按原键查账，提交和查单分别限次。凭证冲突或次数耗尽时转 `FAILED`，由管理员核查。
 
 **D9 事件**
 - 新 topic `after-sales-events`，聚合类型 `AFTER_SALES_CASE`（aggregate_id = 售后单 id），record key = 订单 id。
@@ -347,7 +347,11 @@ if (from.holdsRider() && !to.holdsRider()) riderRepository.decrementLoad(expecte
 以下保持不动：
 - `assignRider` 的 INSERT，即 `insertAssignedIfAbsent`。
 - `RiderService` 与 `DeliveryAdminService` 的审计逻辑。
-- 锁顺序：配送行 → 骑手行（改派时按 id 顺序）→ outbox 序列行。
+- 改派和释放骑手时，先锁配送行，再锁骑手行（改派时按 id 顺序），最后锁 outbox 序列行。
+
+后续修订（第 27 节第 17 项）将首次取餐的锁顺序定为配送行 → 订单行 → 配送 outbox 序列行。
+配送状态机批准取餐后，`OrderLifecycleCommands.confirmPickup` 在同一事务中锁订单，订单已取消就返回
+409 `DELIVERY_STATUS_CONFLICT`。订单取消事务不锁配送行，由异步消费者关闭配送。
 
 `DeliveryStatus.canTransitionTo` 改为委托 `DeliveryStateMachine.DEFINITION.canMove`；`holdsRider()` 保留，它是状态本身的属性。
 
@@ -441,14 +445,15 @@ stateDiagram-v2
     CLOSED --> [*]
 ```
 
-### 5.4 退款状态机（`RefundStatus`、`RefundTrigger`、`RefundStateMachine`，actor 类型为 `OrderActor.Type`）
+### 5.4 退款状态机（`RefundStatus`、`RefundTrigger`、`RefundStateMachine`，actor 类型为 `AfterSalesActor`）
 
 | Trigger | From | To | Actors | Guard / alreadyDone |
 |---|---|---|---|---|
 | `CLAIM` | PENDING | PROCESSING | SYSTEM | （无） |
-| `RECLAIM` | PROCESSING | （stay） | SYSTEM | guard `leaseExpired`（`claimed_until <= now`） |
+| `RECLAIM` | PROCESSING | （stay） | SYSTEM | guard `leaseExpired`（`claimed_until <= now`），先查账 |
+| `DEFER_RECONCILIATION` | PROCESSING | PENDING | SYSTEM | 结果未知，退避后再查 |
 | `SUCCEED` | PROCESSING | SUCCEEDED | SYSTEM | alreadyDone `s == SUCCEEDED` |
-| `RETRY_LATER` | PROCESSING | PENDING | SYSTEM | （无） |
+| `RETRY_LATER` | PROCESSING | PENDING | SYSTEM | guard `attemptsLeft`，仍可提交 |
 | `GIVE_UP` | PROCESSING | FAILED | SYSTEM | （无） |
 | `ADMIN_RETRY` | FAILED | PENDING | ADMIN | alreadyDone `s == PENDING`；Rejected → 409 `REFUND_STATUS_CONFLICT` `"Refund is X; only FAILED refunds can be retried"` |
 
@@ -787,25 +792,29 @@ CREATE INDEX idx_merchant_after_sales_restaurant ON merchant_after_sales_cases (
 2. **claim 事务**
    - `RefundRepository.claimNextDue(now)`。
    - 状态为 PENDING 时用 `CLAIM`；状态为 PROCESSING 且租约已过期时用 `RECLAIM`（stay）。
-   - `save`：`status=PROCESSING`、`attempts+1`、`claimed_until=now+claim-timeout`。
+   - 将退款置为 `PROCESSING` 并写入 `claimed_until=now+claim-timeout`。每次只领取一次提交或查单任务。
+   - V19 通过 `refunds.reconciliation_attempts` 区分任务。正常提交时该列为空，领取提交任务时增加 `attempts`。结果未知时置为 0，领取查单任务只增加 `reconciliation_attempts`。过期租约一律先查账。
    - 记下 `(id, version, attempts)`，然后提交。
-3. **调用网关（事务外）**：`RefundGateway.refund(new RefundGatewayRequest(gatewayKey, orderId, Money amount, attempts))`。网关抛出的任何 `RuntimeException` 都按 `RetryableFailure` 处理。
+3. **在业务事务外调用网关**。提交走 `RefundGateway.refund`，查单走 `RefundGateway.lookup`，均使用原 `gatewayKey`。超时、异常和空响应都按 `Unknown` 处理。
 4. **记录事务**：先 `lockById(refundId)`。
    - 如果 `version != claimed.version`：说明租约过期，已被别的实例重新 claim。丢弃本次结果，计 `outcome=superseded`。网关是幂等的，另一次尝试会记录同一个成功结果。
    - `Succeeded(ref)` → `SUCCEED`：
      - `status=SUCCEEDED`、`provider_reference`、`succeeded_at`。
      - 然后 `AfterSalesCaseRepository.lockById(caseId)` → `REFUND_SUCCEEDED` → 售后单变为 REFUNDED，`refunded_amount = amount`，写历史（SYSTEM），发事件 `aftersales.case_refunded`。
    - `RetryableFailure`，且 `attempts < max-attempts` → `RETRY_LATER`：`status=PENDING`、`next_attempt_at = now + min(retry-backoff x 2^(attempts-1), retry-backoff-max)`、`last_error`（截断到 1000 字符）。
-   - 其他情况 → `GIVE_UP`：`status=FAILED`、`last_error`，打 ERROR 日志，计 `onlineorder.aftersales.refunds{outcome=failed}`。售后单停留在 REFUNDING，等管理员重试。
+   - 响应不确定时通过 `DEFER_RECONCILIATION` 回到 `PENDING`，按查单次数指数退避。查到账且凭证一致时走同一条 `SUCCEED` 路径。
+   - 查单明确返回 `NotFound` 且还有提交配额时，`RETRY_LATER` 安排立即用原键重提。若已无提交配额则继续限次查单，等待迟到的入账。查单超时不允许重提。
+   - 凭证冲突、明确永久失败、明确拒绝后已无提交配额或查单次数耗尽时走 `GIVE_UP`。`status=FAILED`、`last_error`，打 ERROR 日志，计 `onlineorder.aftersales.refunds{outcome=failed}`。售后单停留在 REFUNDING，等管理员重试。
 5. **管理员重试**（`POST /admin/refunds/{refundId}/retry`）
-   - `lockById` → `ADMIN_RETRY` → `status=PENDING`、`attempts=0`、`next_attempt_at=now`。
+   - `lockById` → `ADMIN_RETRY` → `status=PENDING`、`attempts=0`、`reconciliation_attempts=0`、`next_attempt_at=now`。先查账，已有凭证与本地信息不符时仍须人工处理。
    - 写审计 `refund.retry`，details 为 `{case_id, order_id, previous_attempts, last_error}`。
    - 已经是 PENDING 时返回 200 且不写审计；其他状态返回 409。
 
 **锁顺序**：记录事务的顺序是 `refunds` → `after_sales_cases` → outbox 序列行（`AFTER_SALES_CASE`）。其他持有售后单行锁的事务只会**插入新的** refunds 行，不会等待已有的 refunds 行，因此不会形成环。
 
 **模拟网关**：`SimulatedRefundGateway`（`@Component`，实现 `RefundGateway`）。
-- 正常返回 `Succeeded("SIMREF-" + sha256(gatewayKey) 的前 20 个十六进制字符)`。结果是确定的，因此天然幂等。
+- `SimulatedRefundLedger` 以独立事务写入 `simulated_refund_ledger`。网关幂等键、原支付编号和退款编号分别有唯一约束。重复请求读取已有凭证，核对订单、支付编号、金额、币种和退款编号。编号仍为 `SIMREF-` 加上 `sha256(gatewayKey)` 的前 20 个十六进制字符。
+- V19 把历史成功退款写入模拟账本。设置 `app.after-sales.refund-gateway.lose-first-response=true` 可让首次入账后返回 `Unknown`，下一次查单可取回凭证。
 - 当 `attempt <= app.after-sales.refund-gateway.fail-first-attempts`（默认 0）时，返回 `RetryableFailure("simulated gateway timeout")`，供演示和测试用。
 - 测试里可以用 `@MockitoBean RefundGateway` 替换。
 
@@ -816,6 +825,8 @@ sealed interface RefundGatewayResult {
     record Succeeded(String providerReference) implements RefundGatewayResult { }
     record RetryableFailure(String error) implements RefundGatewayResult { }
     record PermanentFailure(String error) implements RefundGatewayResult { }
+    record Unknown(String error) implements RefundGatewayResult { }
+    record NotFound() implements RefundGatewayResult { }
 }
 ```
 
@@ -845,11 +856,13 @@ sealed interface RefundGatewayResult {
       retry-backoff: ${AFTER_SALES_DEADLINE_RETRY_BACKOFF:30s}
     refund:
       max-attempts: ${AFTER_SALES_REFUND_MAX_ATTEMPTS:8}
+      max-reconciliation-attempts: ${AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS:8}
       retry-backoff: ${AFTER_SALES_REFUND_RETRY_BACKOFF:10s}
       retry-backoff-max: ${AFTER_SALES_REFUND_RETRY_BACKOFF_MAX:10m}
       claim-timeout: ${AFTER_SALES_REFUND_CLAIM_TIMEOUT:60s}
     refund-gateway:
       fail-first-attempts: ${AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS:0}
+      lose-first-response: ${AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE:false}
 ```
 
 同时更新 `app.fulfilment.listener-concurrency` 上方的注释：listener 容器从 8 个变为 10 个，仍然共享 Hikari 连接池。
@@ -1360,7 +1373,7 @@ RefundDto(Long id, Long caseId, Long orderId, @JsonFormat(shape = STRING) Long o
   5. 同一个 key 并发申请：一个成功，另一个 409 "still processing" 或返回重放结果。
   6. 管理员裁决 vs 客户撤销。
   7. 两个退款执行器并发处理同一笔退款：只成功一次，只发一个 `case_refunded` 事件。
-  8. 租约过期后重新 claim：网关以相同的 gateway_key 再被调用一次；第一次的过期结果被丢弃；只成功一次。
+  8. 租约过期后重新 claim，按原 `gateway_key` 查单。已入账则直接完成，未入账且仍有配额才可同键重提。旧执行器迟到的结果由版本校验丢弃。
   9. 已支付订单的客户取消 vs 商家拒绝：无论哪个结局都恰好一张 ORDER_CANCELLED 单，退款金额 = 订单总额。
   10. PLACED 订单取消时不开单。
 - **重放与安全**：
@@ -1410,7 +1423,7 @@ RefundDto(Long id, Long caseId, Long orderId, @JsonFormat(shape = STRING) Long o
 3. **JaCoCo 门槛是全局的**：行覆盖 0.87、分支覆盖 0.72，实测 88.6% / 73.9%。P3 新增大量代码，单元测试必须覆盖每个分支，每个步骤都要跑覆盖率。
 4. **连接池压力**：新增 2 个 listener 容器和 1 个轮询线程，共享 30 个 Hikari 连接。缓解：每个消费者只在处理记录时占用连接；轮询器是单线程。
 5. **一单一售后单是硬约束**：将来放开需要部分唯一索引（Java 迁移）、订单级累计上限（需锁 orders 行），以及通知去重的迁移。
-6. **网关调用放在事务外**：进程在调用后、记录前崩溃时，依赖租约过期后重新 claim，以及网关幂等（gateway_key）来保证不重复退款。模拟网关天然满足；接入真实网关时必须同样按幂等键去重。
+6. **网关调用放在事务外**：进程在调用后、记录前崩溃时，依赖租约过期后重新 claim，以及网关幂等（gateway_key）来保证不重复退款。模拟账本用唯一约束去重。接入真实网关时需要等效的幂等和查单能力。
 7. **CAS 行数检查把静默的丢失更新变成 500**：这是有意为之。如果线上出现 `StaleTransitionException`，说明有路径没先加锁，应当修代码，而不是重试。
 8. **商家投影存在延迟**：商家时限从开单时刻起算，而不是从投影到达时起算（与 ACCEPT 截止时间不同）。24h 远大于消费延迟，可以接受。
 9. **多实例时钟偏差**：硬截止依赖应用实例的时钟，偏差是秒级，相对小时级的时限可以忽略。
@@ -1486,7 +1499,7 @@ RefundDto(Long id, Long caseId, Long orderId, @JsonFormat(shape = STRING) Long o
 8. 退款是财务记录：`refunds → after_sales_cases`、`after_sales_cases → orders` 的外键用 `ON DELETE RESTRICT`，不级联删除。需要清表的测试先删售后相关表。
 
 **退款执行**
-9. `RECLAIM` 也计入 `attempts`；达到 `max-attempts` 时改走 `GIVE_UP`（FAILED），不再无限重领。
+9. V19 修订了租约过期后的处理。原设计将 `RECLAIM` 也计入提交次数。现在过期租约优先查单，即使最后一次提交结果丢失也可恢复。查单另有 `max-reconciliation-attempts` 次配额（默认 8）。见第 9 节。
 10. 网关调用超时 `app.after-sales.refund-gateway.timeout`（默认 10s）必须小于 `claim-timeout`（60s），启动时校验，不满足就拒绝启动。
 11. refunds 的 claim 查询加普通复合索引 `(status, next_attempt_at, id)` 和 `(status, claimed_until, id)`，H2 和 PostgreSQL 都能建，不需要部分索引。
 
@@ -1499,7 +1512,7 @@ RefundDto(Long id, Long caseId, Long orderId, @JsonFormat(shape = STRING) Long o
 
 **产品策略（已定，写进文档）**
 17. 商家超时自动同意对所有餐厅生效，包括没有商家账号或账号已停用的餐厅（平台兜底，与外卖平台一致）。
-18. 顾客在骑手取餐后取消 ACCEPTED 订单仍会全额自动退款（现有规则允许这种取消）。这是已知的资金风险，作为后续改进项记录：限制取餐后的取消。
+18. 取餐后的顾客取消规则已由[第 27 节第 17 项](0002-after-sales-implementation.md)修订。取餐和订单的取餐标记一起提交。顾客随后取消仍为 ACCEPTED 的订单，默认退一半，已取餐的库存不归还。
 
 **前端**
 19. 币种解码统一用 `fieldsOf().currency`（缺失时按 USD），删掉"缺少 currency 必须报错"的测试要求。

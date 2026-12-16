@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.model;
 
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.luc1ferxx.foodbank.entity.CartEntity;
 
 
@@ -13,11 +14,18 @@ import java.util.List;
  */
 public record CartDto(
         Long id,
+        long cartVersion,
         BigDecimal totalPrice,
         String currency,
         List<OrderItemDto> orderItems
 ) {
     public CartDto(CartEntity entity, List<OrderItemDto> orderItems) {
-        this(entity.id(), entity.totalPrice(), entity.currency(), orderItems);
+        this(entity.id(), entity.cartVersion(), entity.totalPrice(), entity.currency(), orderItems);
+    }
+
+    /** Preserve the original numeric id for old clients. New clients echo this exact decimal string. */
+    @JsonProperty("cart_id")
+    public String cartId() {
+        return id.toString();
     }
 }

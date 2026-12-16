@@ -32,7 +32,7 @@ export function OperationsPanel({
   notifications,
 }: OperationsPanelProps) {
   const tabs: [OperationsTab, string][] = [
-    ["cart", `Cart (${cart.itemCount})`],
+    ["cart", cart.recovery ? "Cart" : `Cart (${cart.itemCount})`],
     ["orders", "Orders"],
     ["notifications", `Notifications (${notifications.notifications.length})`],
   ];

@@ -7,6 +7,7 @@ import {
   ORDER_STATUSES,
 } from "../api/dto";
 import { Alert } from "../components/Alert";
+import { Countdown } from "../components/Countdown";
 import { MerchantAfterSalesList } from "../components/MerchantAfterSalesList";
 import {
   type MerchantAfterSalesFilter,
@@ -115,6 +116,15 @@ function MerchantOrderCard({
         <span className={`status-badge status-badge--${order.status}`}>{order.status}</span>
       </div>
       <p>Paid {formatDateTime(order.paid_at)}</p>
+      {order.status === "PAID" ? (
+        <p>
+          {order.accept_by ? (
+            <Countdown deadline={order.accept_by} label="Accept" />
+          ) : (
+            "No recorded acceptance deadline"
+          )}
+        </p>
+      ) : null}
       <ul>
         {order.items.map((item) => (
           <li key={item.menu_item_id}>
@@ -255,10 +265,37 @@ function MerchantOrdersSection({
           />
           Auto-refresh
         </label>
+        {merchant.waiting && (merchant.filter !== "PAID" || merchant.pageNumber > 1) ? (
+          <button className="ghost-button" type="button" onClick={() => merchant.setFilter("PAID")}>
+            Review queue
+          </button>
+        ) : null}
       </div>
 
       <Alert tone="danger">{merchant.error}</Alert>
       <Alert tone="success">{merchant.notice}</Alert>
+
+      {!merchant.forbidden && (merchant.hasNext || merchant.pageNumber > 1) ? (
+        <nav className="console__toolbar" aria-label="Order pages">
+          <button
+            className="ghost-button"
+            type="button"
+            disabled={merchant.loading || merchant.pageNumber === 1}
+            onClick={merchant.previousPage}
+          >
+            Previous page
+          </button>
+          <span>Page {merchant.pageNumber}</span>
+          <button
+            className="ghost-button"
+            type="button"
+            disabled={merchant.loading || !merchant.hasNext}
+            onClick={merchant.nextPage}
+          >
+            Next page
+          </button>
+        </nav>
+      ) : null}
 
       {!merchant.loaded ? (
         merchant.error || merchant.forbidden || locked ? null : (
@@ -266,9 +303,11 @@ function MerchantOrdersSection({
         )
       ) : merchant.orders.length === 0 ? (
         <div className="empty-state">
-          {merchant.filter === "ALL"
-            ? "No orders yet. Paid orders show up here."
-            : `No ${ORDER_STATUS_LABELS[merchant.filter].toLowerCase()} orders.`}
+          {merchant.pageNumber > 1
+            ? "No more orders on this page."
+            : merchant.filter === "ALL"
+              ? "No orders yet. Paid orders show up here."
+              : `No ${ORDER_STATUS_LABELS[merchant.filter].toLowerCase()} orders.`}
         </div>
       ) : (
         <div className="order-list console__list">

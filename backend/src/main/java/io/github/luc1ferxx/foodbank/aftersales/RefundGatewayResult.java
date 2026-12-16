@@ -10,7 +10,19 @@ import java.util.Objects;
  * left, and a permanent failure gives the refund up for an admin to look at.
  */
 public sealed interface RefundGatewayResult permits RefundGatewayResult.Succeeded,
-        RefundGatewayResult.RetryableFailure, RefundGatewayResult.PermanentFailure {
+        RefundGatewayResult.RetryableFailure, RefundGatewayResult.PermanentFailure,
+        RefundGatewayResult.Unknown, RefundGatewayResult.NotFound {
+
+    /** The provider could have credited the payment. A lookup must come before any further submission. */
+    record Unknown(String error) implements RefundGatewayResult {
+        public Unknown {
+            Objects.requireNonNull(error, "error");
+        }
+    }
+
+    /** A successful lookup found no credit for the key. */
+    record NotFound() implements RefundGatewayResult {
+    }
 
     /**
      * The gateway refunded the amount.
@@ -28,7 +40,7 @@ public sealed interface RefundGatewayResult permits RefundGatewayResult.Succeede
 
 
     /**
-     * The call failed in a way that may pass (a timeout, the gateway unavailable): try again later.
+     * The provider explicitly confirmed that no money moved and another attempt is safe.
      *
      * @param error what went wrong, kept as the refund's last_error
      */

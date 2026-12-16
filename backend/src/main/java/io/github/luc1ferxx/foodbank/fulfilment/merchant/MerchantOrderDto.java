@@ -31,7 +31,8 @@ public record MerchantOrderDto(
         List<Item> items,
         String cancelReason,
         LocalDateTime paidAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        LocalDateTime acceptBy
 ) {
 
     public record Item(

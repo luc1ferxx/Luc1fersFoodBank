@@ -42,11 +42,19 @@ public class CatalogService {
 
 
     /**
+     * The ordering page lists the restaurants first and loads only the selected restaurant's menu.
+     */
+    public List<CatalogRestaurantDto> getRestaurants() {
+        return restaurantService.getRestaurantList();
+    }
+
+
+    /**
      * Every restaurant with its menu, in the response shape of {@code GET /restaurants/menu}: a restaurant
      * without menu items has no {@code menu_items} field, as before the per-restaurant caches existed.
      */
     public List<RestaurantDto> getRestaurantsWithMenus() {
-        List<CatalogRestaurantDto> restaurants = restaurantService.getRestaurantList();
+        List<CatalogRestaurantDto> restaurants = getRestaurants();
         List<RestaurantDto> result = new ArrayList<>(restaurants.size());
         for (CatalogRestaurantDto restaurant : restaurants) {
             List<CatalogMenuItemDto> menu = menuItemService.getMenu(restaurant.id());

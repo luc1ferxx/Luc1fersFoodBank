@@ -68,6 +68,14 @@ public interface RiderRepository extends ListCrudRepository<RiderEntity, Long> {
     RiderEntity findByCustomerId(Long customerId);
 
 
+    record RiderName(Long id, String name) {
+    }
+
+
+    @Query("SELECT id, name FROM riders WHERE id IN (:ids)")
+    List<RiderName> findNamesByIds(List<Long> ids);
+
+
     @Query("SELECT * FROM riders ORDER BY id")
     List<RiderEntity> findAllOrderById();
 

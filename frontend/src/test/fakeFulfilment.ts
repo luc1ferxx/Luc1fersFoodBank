@@ -45,6 +45,7 @@ export const merchantOrderFixture = (
   items: [{ menu_item_id: 10, menu_item_name: "Whopper", price: 6.39, currency: USD, quantity: 2 }],
   cancel_reason: null,
   paid_at: "2026-10-16T12:00:00",
+  accept_by: null,
   updated_at: "2026-10-16T12:00:00",
   ...overrides,
 });
@@ -104,6 +105,7 @@ export function merchantRoutes({ state, requireRole, recordStatusChange }: FakeC
     }
     recordStatusChange(orderId, order.status, target, "MERCHANT", cancelReason);
     order.status = target;
+    order.accept_by = null;
     order.cancel_reason = cancelReason;
     order.updated_at = NOW;
     // The inbox row changed: the restaurant's other consoles read it again.
@@ -114,15 +116,41 @@ export function merchantRoutes({ state, requireRole, recordStatusChange }: FakeC
   const routes: FakeRoute[] = [
     [
       "GET",
-      /^\/merchant\/orders$/,
+      /^\/merchant\/orders(?:\/page)?$/,
       asActiveMerchant((request) => {
         const status = request.query.get("status");
-        const limit = Number(request.query.get("limit") ?? "50");
-        const orders = status
-          ? state.merchantOrders.filter((order) => order.status === status)
-          : state.merchantOrders;
-        // PAID is the backend's queue, oldest received first; the rest stay newest first.
-        return json((status === "PAID" ? orders.toReversed() : orders).slice(0, limit));
+        const limit = Math.max(1, Math.min(Number(request.query.get("limit") ?? "50"), 100));
+        const paged = request.path.endsWith("/page");
+        const cursor = paged ? request.query.get("cursor") : null;
+        const restaurant = state.user?.merchant?.restaurant_id;
+        const prefix = `${restaurant}-${status ?? "ALL"}-`;
+        if (cursor !== null && !cursor.startsWith(prefix)) {
+          return apiError(400, "Invalid merchant orders cursor");
+        }
+        // Fixtures are newest first. Count from the tail for a stable receipt id even
+        // when another order arrives or the cursor's order is accepted.
+        const inbox = state.merchantOrders.filter((row) => row.restaurant_id === restaurant);
+        const rows = inbox
+          .map((order, index) => {
+            const id = inbox.length - index;
+            const key =
+              status === "PAID"
+                ? `${order.accept_by ?? "Z"}|${String(id).padStart(10, "0")}`
+                : String(1e10 - id).padStart(10, "0");
+            return { order, key: prefix + key };
+          })
+          .filter(
+            ({ order, key }) => (!status || order.status === status) && (!cursor || key > cursor),
+          )
+          .sort((a, b) => (a.key < b.key ? -1 : 1));
+        const orders = rows.slice(0, limit).map((row) => row.order);
+        return paged
+          ? json({
+              orders,
+              waiting_count: inbox.filter((order) => order.status === "PAID").length,
+              next_cursor: rows.length > limit ? rows[limit - 1]?.key : null,
+            })
+          : json(orders);
       }),
     ],
     [
@@ -180,13 +208,21 @@ export function riderRoutes({ state, requireRole }: FakeContext) {
         code: "DELIVERY_STATUS_CONFLICT",
       });
     }
-    delivery.status = target;
     if (target === "PICKED_UP") {
-      delivery.picked_up_at = NOW;
-      // delivery.picked_up reaches the order module, which keeps the first pickup.
-      if (!state.orderPickups.has(delivery.order_id)) {
+      // A cancel can commit while the rider still sees an ASSIGNED delivery.
+      const order = state.orders.find((item) => item.id === delivery.order_id);
+      if (order?.status !== "COMPLETED") {
+        if (
+          (order?.status !== "ACCEPTED" && order?.status !== "PREPARING") ||
+          state.orderPickups.has(delivery.order_id)
+        ) {
+          return apiError(409, "The order no longer allows pickup", {
+            code: "DELIVERY_STATUS_CONFLICT",
+          });
+        }
         state.orderPickups.set(delivery.order_id, NOW);
       }
+      delivery.picked_up_at = NOW;
     } else if (target === "DELIVERED") {
       delivery.delivered_at = NOW;
       if (state.riderProfile) {
@@ -196,6 +232,7 @@ export function riderRoutes({ state, requireRole }: FakeContext) {
         );
       }
     }
+    delivery.status = target;
     if (state.riderProfile) {
       publishSignal(riderRecipient(state.riderProfile.rider_id), "rider.deliveries");
     }

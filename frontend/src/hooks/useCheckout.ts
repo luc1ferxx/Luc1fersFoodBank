@@ -1,6 +1,13 @@
 import { useCallback, useRef, useState } from "react";
-import { createIdempotencyKey } from "../api/client";
-import type { Cart, CurrentUser, Order, PaymentDetails } from "../api/dto";
+import { createIdempotencyKey, hasErrorCode } from "../api/client";
+import {
+  type Cart,
+  type CurrentUser,
+  ERROR_CODES,
+  type Order,
+  type PaymentCheckout,
+  type PaymentDetails,
+} from "../api/dto";
 import { checkoutWithPayment } from "../api/endpoints";
 import {
   errorCopy,
@@ -48,7 +55,7 @@ export const validatePaymentForm = (form: PaymentForm): string => {
 interface CheckoutOptions {
   user: CurrentUser | null;
   cart: Cart;
-  clearCart: () => void;
+  refreshCart: () => Promise<void>;
   onCheckedOut: () => void;
   requireSession: (message: string) => void;
 }
@@ -56,12 +63,12 @@ interface CheckoutOptions {
 /**
  * Demo payment checkout. A retry of the same payload reuses the Idempotency-Key of
  * the failed attempt, so a request that reached the server but lost its response
- * cannot charge twice; editing the form starts a new attempt with a new key.
+ * cannot charge twice. Editing the form or confirming another cart version starts a new attempt.
  */
 export function useCheckout({
   user,
   cart,
-  clearCart,
+  refreshCart,
   onCheckedOut,
   requireSession,
 }: CheckoutOptions) {
@@ -90,7 +97,7 @@ export function useCheckout({
       return Promise.resolve();
     }
 
-    if (!cart.order_items.length) {
+    if (!cart.cart_id || !cart.order_items.length) {
       setError("Your cart is empty.");
       return Promise.resolve();
     }
@@ -102,7 +109,9 @@ export function useCheckout({
       return Promise.resolve();
     }
 
-    const payload: PaymentDetails = {
+    const payload: PaymentCheckout = {
+      expected_cart_id: cart.cart_id,
+      expected_cart_version: cart.cart_version,
       cardholder_name: form.cardholder_name.trim(),
       card_number: form.card_number.replace(/\s+/g, ""),
       expiry: form.expiry,
@@ -125,11 +134,15 @@ export function useCheckout({
         setConfirmation(order);
         setForm(INITIAL_PAYMENT_FORM);
         resetAttempt();
-        clearCart();
         onCheckedOut();
+        return refreshCart();
       })
-      .catch((requestError: unknown) => {
+      .catch(async (requestError: unknown) => {
         setError(errorCopy(requestError, "Payment checkout failed."));
+        if (hasErrorCode(requestError, ERROR_CODES.cartChanged)) {
+          resetAttempt();
+          await refreshCart();
+        }
       })
       .finally(() => {
         setPending(false);

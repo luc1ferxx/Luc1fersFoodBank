@@ -8,6 +8,8 @@ import jakarta.validation.constraints.PositiveOrZero;
 public record UpdateCartItemBody(
         @NotNull
         @PositiveOrZero
-        Integer quantity
+        Integer quantity,
+        String expectedCartId,
+        Long expectedCartVersion
 ) {
 }

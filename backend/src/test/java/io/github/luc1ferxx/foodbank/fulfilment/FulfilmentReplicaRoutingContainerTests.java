@@ -91,6 +91,19 @@ class FulfilmentReplicaRoutingContainerTests extends FulfilmentContainerTestSupp
 
         await("the order to reach the Burger King inbox", EVENT_WAIT, () ->
                 findById(getList("/merchant/orders?status=PAID", burgerKing), "order_id", orderId) != null);
+        // A momentary replica fallback must not make this check fail. The page and count share one read.
+        await("the replica to serve the inbox page and count", EVENT_WAIT, () -> {
+            double beforePage = reads("replica-1", "replica");
+            EntityExchangeResult<Map> page = restTestClient.get()
+                    .uri(url("/merchant/orders/page?status=PAID"))
+                    .headers(requestHeaders -> requestHeaders.addAll(headers(burgerKing)))
+                    .exchange()
+                    .returnResult(Map.class);
+            Assertions.assertEquals(HttpStatus.OK, page.getStatus());
+            return reads("replica-1", "replica") > beforePage
+                    && Integer.valueOf(1).equals(page.getResponseBody().get("waiting_count"))
+                    && findById((List<?>) page.getResponseBody().get("orders"), "order_id", orderId) != null;
+        });
         EntityExchangeResult<Map> accepted = post("/merchant/orders/" + orderId + "/accept", burgerKing);
         Assertions.assertEquals(HttpStatus.OK, accepted.getStatus());
         Assertions.assertEquals("ACCEPTED", accepted.getResponseBody().get("status"));

@@ -6,7 +6,7 @@ own tables:
 
 | Module | Package | Owns | Reacts to |
 | --- | --- | --- | --- |
-| Order | `fulfilment.order` (+ `service.OrderService`) | `orders`, the order state machine | `delivery.picked_up` (records `orders.picked_up_at`), `delivery.delivered` |
+| Order | `fulfilment.order` (+ `service.OrderService`) | `orders`, the order state machine | `confirmPickup` from dispatch, `delivery.picked_up` (legacy backfill), `delivery.delivered` |
 | Merchant | `fulfilment.merchant` | `merchant_accounts`, `merchant_orders` (inbox), `merchant_after_sales_cases` (after-sales inbox) | `order.paid` and later order events; after-sales events of customer requests |
 | Timeout | `fulfilment.timeout` | `order_deadlines` | `order.created`, `order.paid`, later order events, `merchant.order_received` |
 | Dispatch | `fulfilment.dispatch` | `riders` (rider logins, on duty), `deliveries`, `dispatch_orders` | `order.accepted`, `order.cancelled` |
@@ -22,22 +22,23 @@ their events.
 > (`FULFILMENT_ACCEPT_TIMEOUT_ENABLED=true`) and cancels a paid order that no merchant accepts within `accept-timeout`
 > (`MERCHANT_TIMEOUT`), but only when the order's restaurant had at least one **active** merchant account when the
 > merchant inbox received the order. The merchant module decides that from its own `merchant_accounts` and announces
-> it as `merchant.order_received`; the timeout module sets the `ACCEPT` deadline only from that event and never reads
-> merchant tables. The deadline runs from when the inbox received the order (the event time of
-> `merchant.order_received`), not from the payment, so an inbox that lagged behind `order.paid` (a backlog, a replayed
-> dead letter) still gives the merchant the whole window instead of a deadline that is already due. A restaurant
+> it as `merchant.order_received`. In version 2 the inbox writes the same UTC `accept_by` to its own row and to
+> the event, using the later of payment and receipt plus the configured window. This covers clock skew and gives
+> the merchant the full window after an inbox backlog or a replay. The timeout consumer uses this timestamp
+> even if the window length has changed since receipt. It still derives a deadline from the two timestamps for a
+> version 1 event. It never reads merchant tables. For a staffed restaurant with the timeout disabled at receipt,
+> the version 2 event omits `accept_by` and the consumer schedules no deadline. A restaurant
 > without staff (none provisioned, or all deactivated before the order arrived) therefore
 > never gets its paid orders auto-cancelled: they stay `PAID` in its inbox until a merchant or an admin moves them, and
 > `onlineorder.fulfilment.merchant.orders_received{staffing="unstaffed"}` counts them. A deadline set while the
 > restaurant was staffed still fires if its merchant is deactivated afterwards. The payment timeout for unpaid `PLACED`
-> orders runs as before. A paid order (`PAID` or `ACCEPTED`) that is cancelled, by anyone, gets an automatic refund:
-> the cancel opens an `ORDER_CANCELLED` after-sales case and its refund of the order total in the same transaction
-> (ADR 0002 D12), and its cancellation notice, whoever cancelled, says the payment will be refunded automatically
-> (after the pickup, the customer's own cancel names the share instead).
-> Once the rider picked the order up (`delivery.picked_up`, recorded as `orders.picked_up_at` by the order-delivery
-> consumer), a customer who cancels the still `ACCEPTED` order gets only
-> `AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT` (50) percent of the total back, rounded half-even; the case still
-> requests the whole order and approves that share. An admin's cancel after the pickup still refunds the whole order.
+> orders runs as before. Cancelling a `PAID` or `ACCEPTED` order with a captured payment normally refunds the full
+> amount. The cancellation opens an `ORDER_CANCELLED` after-sales case and its refund in the same transaction
+> (ADR 0002 D12). The cancellation notice tells the customer how much will be refunded after pickup.
+> Once dispatch commits the pickup with `orders.picked_up_at`, a customer who cancels the still `ACCEPTED` order gets
+> `AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT` (50) percent of the total back, rounded half-even. The case requests
+> the whole order and approves that share. A share of 0.00 opens no case or refund. An admin's cancel after pickup
+> still refunds the whole order.
 > The after-sales poller then executes the refund through the refund gateway (simulated here) and marks the case
 > `REFUNDED`, which sends the customer a "Refund completed" notification; a refund the gateway refuses, or that keeps
 > failing, ends `FAILED` and leaves its case `REFUNDING`. An order without a captured payment (marked `PAID` by an
@@ -50,7 +51,7 @@ their events.
 POST /payments/checkout            order PAID ---------------------- order.paid
                                                                         |-> merchant: inbox row (PAID); if the restaurant has an
                                                                         |      active merchant -> merchant.order_received
-                                                                        |      `-> timeout: ACCEPT deadline = received_at + accept-timeout
+                                                                        |      `-> timeout: schedule ACCEPT when accept_by is present
                                                                         |-> timeout: PAYMENT deadline dropped
                                                                         `-> notifications: "Payment confirmed"
 POST /merchant/orders/{id}/accept  order ACCEPTED ------------------ order.accepted
@@ -59,8 +60,8 @@ POST /merchant/orders/{id}/accept  order ACCEPTED ------------------ order.accep
                                                                         |-> timeout: deadline dropped
                                                                         `-> merchant inbox, notifications
 POST /merchant/orders/{id}/preparing  order PREPARING -------------- order.preparing
-POST /rider/deliveries/{id}/picked-up delivery PICKED_UP ----------- delivery.picked_up
-                                                                        |-> order: orders.picked_up_at (a customer cancel refunds a share)
+POST /rider/deliveries/{id}/picked-up delivery PICKED_UP + order timestamp -- delivery.picked_up
+                                                                        |-> order: backfill for older writers only
                                                                         `-> notifications: "Order on the way"
 POST /rider/deliveries/{id}/delivered delivery DELIVERED ----------- delivery.delivered
                                                                         |-> order: PREPARING -> COMPLETED ---- order.completed
@@ -70,11 +71,11 @@ no accept within accept-timeout   deadline poller: PAID -> CANCELLED (MERCHANT_T
   (staffed restaurants only)
 POST /merchant/orders/{id}/reject PAID -> CANCELLED (MERCHANT_REJECTED: <reason>) ------- order.cancelled
 unpaid PLACED order               order.created -> PAYMENT deadline -> CANCELLED (PAYMENT_TIMEOUT)
-customer cancels an ACCEPTED order order.cancelled -> dispatch cancels the delivery and releases the rider
+customer cancels an ACCEPTED order order.cancelled -> dispatch cancels any open delivery and releases its rider
 ```
 
 Modules never read or write each other's tables or call each other's services; facts travel as events. The one
-synchronous seam is the order module's command API, `OrderLifecycleCommands`: merchant commands and timeouts call it
+synchronous seam is the order module's command API, `OrderLifecycleCommands`. Merchant commands and timeouts call it
 so that the order row lock, the guarded transition and the outbox write happen in the caller's transaction. A merchant
 accept and a timeout cancel therefore race on the same row lock and exactly one wins (the timeout only cancels an order
 that is still `PAID`; a late accept gets `409 ORDER_STATUS_CONFLICT`). This is a deliberate exception to "events only":
@@ -86,6 +87,27 @@ own tables.
 If the merchant never marked the order `PREPARING`, `delivery.delivered` moves it `ACCEPTED -> PREPARING -> COMPLETED`
 in one transaction, emitting both events: delivered food was prepared, and both steps are guarded transitions. A
 delivery event for a cancelled order is logged and ignored.
+
+## Pickup and cancellation
+
+On the first `ASSIGNED -> PICKED_UP` move, dispatch holds the delivery row and calls
+`OrderLifecycleCommands.confirmPickup` in the same transaction. The command locks the order, then reads the clock
+once. For `ACCEPTED` and `PREPARING` it stores the pickup time on the order. Dispatch uses that exact time for the
+delivery and its outbox event. A failed delivery update, event write or audit rolls the whole transaction back.
+Repeating a pickup on a `PICKED_UP` delivery returns it unchanged.
+
+The order lock decides a race with cancellation. A later cancellation of the still `ACCEPTED` order sees the
+pickup immediately, [refunds the customer's share](after-sales.md#automatic-refund-of-a-cancelled-paid-order) and
+keeps the stock consumed. If cancellation commits first, a new pickup gets `409 DELIVERY_STATUS_CONFLICT` even
+before dispatch receives `order.cancelled`. Cancellation never locks the delivery while holding the order lock.
+The separate `order.cancelled` consumer closes an open delivery and releases its rider without locking the order.
+If an admin already marked the order `COMPLETED`, its rider can still finish an open delivery without changing
+the order (ADR 0002 I24).
+
+The order-delivery consumer still processes `delivery.picked_up` for earlier writers. A late event cannot overwrite
+an existing pickup or change a cancelled or completed order. During an upgrade, pickups handled by older instances
+still depend on this event. To avoid that window, pause pickup and cancellation requests while replacing those
+instances and let their pending pickup events reach the order module before resuming.
 
 ## Topics and consumer groups
 
@@ -140,7 +162,8 @@ rules below, which still hold for every module when the order of two events flip
 
 | Method | Path | Role | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/merchant/orders?status=PAID&limit=50` | `MERCHANT` | The merchant's inbox (own restaurant only): newest paid first, but `PAID` oldest received first (see below) |
+| `GET` | `/merchant/orders/page?status=PAID&limit=50` | `MERCHANT` | Orders, full waiting count and an optional cursor for the merchant's restaurant |
+| `GET` | `/merchant/orders?status=PAID&limit=50` | `MERCHANT` | The original first-page array with the same filters and ordering |
 | `POST` | `/merchant/orders/{orderId}/accept` | `MERCHANT` | `PAID -> ACCEPTED` |
 | `POST` | `/merchant/orders/{orderId}/reject` | `MERCHANT` | `PAID -> CANCELLED`, body `{"reason": "..."}` (required) |
 | `POST` | `/merchant/orders/{orderId}/preparing` | `MERCHANT` | `ACCEPTED -> PREPARING` |
@@ -159,14 +182,34 @@ string, right after `order_id` (the key the paths take). The merchant inbox and 
 (v2, V14); it is absent for a row that only v1 events reached, rows from before V14 included, and the consoles then show
 the order id.
 
-The merchant inbox pages (`limit` 1-100, default 50) list newest paid first, except `status=PAID`: the orders waiting
-for an answer come as a queue, oldest received first (`merchant_orders.created_at`, when the inbox received the order,
-which the `ACCEPT` deadline runs from). A full page then leaves out the newest, not the next ones the accept timeout
-cancels, as long as every waiting order has a deadline: orders received while the restaurant had no active merchant
-(or while the accept timeout was off) have none but keep their place by arrival, so 50 of them fill the page ahead of
-orders that will time out ([docs/limitations.md](limitations.md)). The merchant console counts its "to accept" badge
-from that queue in every view, so a waiting order that a full "All orders" page leaves out still counts, and
-"New (paid)" lists it; past 50 waiting orders the badge shows 50.
+**Merchant inbox.** The console reads one page per refresh. For example, if 52 orders are waiting, a page
+of 50 can return `waiting_count: 52` and a `next_cursor`. Send that opaque string as `cursor` with the same
+status to fetch the next page. The response omits `next_cursor` at the end. The default `limit` is 50, clamped
+to 1–100. A malformed cursor or a cursor for a different restaurant or status returns 400. The authenticated
+account determines the restaurant on every request. The active-account check runs on the primary before
+a read-only repeatable-read transaction reads `orders` and `waiting_count` from one snapshot. That count covers
+all visible PAID orders for this restaurant, including those outside the filter or page, and can lag behind
+the primary on a replica. It counts the matching rows on each read, so count work grows with the backlog.
+
+The **Review queue** button opens the first `status=PAID` page. Orders with a recorded deadline come first
+by earliest `accept_by`. The rest follow in receipt order with “No recorded acceptance deadline”. The inbox
+row id breaks ties in both groups. The countdown shows the scheduled time. A merchant may still act until
+the timeout wins the order lock. The global timeout switch can also suppress a scheduled cancellation.
+Unfiltered and other status lists stay newest paid first, breaking ties by descending inbox row id.
+Each cursor holds the last returned row's sort key, so accepting that row does not skip its successor.
+Pages are live, with a fresh snapshot per request. Return to the first page to see new arrivals ahead of the
+cursor. Filtering resets the cursor. Picking **Previous page** revisits the earlier starting position.
+
+**Rollout.** V20 adds the nullable timestamp. Old rows have no record of the staffing decision or policy at
+receipt and remain undated in the queue, even if a legacy timeout is still scheduled. Drain old waiting orders
+and merchant events before switching producers if all active timers must be visible. Upgrade timeout consumers
+first to honor the version 2 timestamp across configuration changes. V20.1 adds a PostgreSQL partial index
+on the restaurant, missing-deadline flag, deadline or receipt timestamp, and id for visible PAID rows.
+H2 uses the same queries without the index. The Flyway index build holds up writes. For large tables apply
+V20 first, build the identical index from `V20_1__Merchant_queue_index` with `CREATE INDEX CONCURRENTLY`
+outside a transaction, check its definition and `pg_index.indisvalid`, then continue with V20.1.
+`MerchantQueueQueryPlanTests` uses `EXPLAIN ANALYZE` on 30,000 PostgreSQL rows to check the first page,
+the timed-to-untimed boundary and a deep undated page for index seeks without a sort or discarded prefix.
 
 Merchant commands are scoped to the merchant's restaurant (another restaurant's order is a `404`) and are idempotent:
 repeating a command whose transition already happened returns the order unchanged. A reject of an order that was

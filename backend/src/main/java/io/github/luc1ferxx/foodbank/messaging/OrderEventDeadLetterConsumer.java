@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.messaging;
 
 
 import io.github.luc1ferxx.foodbank.service.DeadLetterProcessingService;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -37,9 +38,12 @@ public class OrderEventDeadLetterConsumer {
             @Header(KafkaHeaders.RECEIVED_TOPIC) String deadLetterTopic,
             @Header(name = KafkaHeaders.DLT_ORIGINAL_TOPIC, required = false) String sourceTopic,
             @Header(name = KafkaHeaders.RECEIVED_KEY, required = false) String messageKey,
-            @Header(name = KafkaHeaders.DLT_EXCEPTION_MESSAGE, required = false) String errorMessage
+            @Header(name = KafkaHeaders.DLT_EXCEPTION_MESSAGE, required = false) String errorMessage,
+            ConsumerRecord<String, String> record
     ) {
-        deadLetterProcessingService.handle(sourceTopic, deadLetterTopic, messageKey, payload, errorMessage);
+        var header = record.headers().lastHeader(ReplayReference.HEADER);
+        ReplayReference replay = header == null ? null : ReplayReference.decode(header.value());
+        deadLetterProcessingService.handle(sourceTopic, deadLetterTopic, messageKey, payload, errorMessage, replay);
         LOGGER.warn("Stored dead-letter order event for key {} from topic {}", messageKey, sourceTopic);
     }
 }

@@ -52,7 +52,7 @@ const merchantBackend = () => {
 
 type Backend = ReturnType<typeof installFakeBackend>;
 
-/** GETs of `path`. A read of the merchant inbox is two: the list and the PAID queue the Orders tab counts. */
+/** GETs of `path`. The merchant page carries both the orders and the count. */
 const reads = (backend: Backend, path: string) => backend.callsTo("GET", path).length;
 
 /**
@@ -108,19 +108,19 @@ describe("push signals", () => {
     renderApp();
 
     await orderCard(7);
-    expect(reads(backend, "/merchant/orders")).toBe(2);
+    expect(reads(backend, "/merchant/orders/page")).toBe(1);
     const stream = await connectEventStream();
     expect(stream.url).toBe("/events/stream");
     expect(stream.recipients).toEqual(["customer:21", "restaurant:1"]);
     // Opening reads once: signals sent before the stream opened are lost.
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
     endCoalesceWindow();
 
     // Another customer pays; the inbox consumer's commit signals the restaurant.
     act(() => backend.receiveMerchantOrder(merchantOrderFixture({ order_id: 9 })));
 
     expect(await orderCard(9)).toBeInTheDocument();
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
     expect(
       within(screen.getByRole("group", { name: "Merchant sections" })).getByRole("button", {
         name: "Orders, 2 to accept",
@@ -183,7 +183,7 @@ describe("push signals", () => {
 
     await orderCard(7);
     await connectEventStream();
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
     endCoalesceWindow();
 
     // The deadline poller cancels stale orders by the thousand: one signal per change.
@@ -194,18 +194,18 @@ describe("push signals", () => {
     });
     // The first signal read at once. Checked before any real-time wait: the fake clock follows
     // real time, so on a slow runner the window could end, and read again, while a card is awaited.
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
     expect(await orderCard(9)).toBeInTheDocument();
 
     // The window ends with reads owed: one read brings everything that changed meanwhile.
     endCoalesceWindow();
     expect(await orderCard(13)).toBeInTheDocument();
-    expect(reads(backend, "/merchant/orders")).toBe(8);
+    expect(reads(backend, "/merchant/orders/page")).toBe(4);
     act(() => {
       vi.advanceTimersByTime(PUSH_SIGNAL_COALESCE_MS * 3);
     });
     await flushPromises();
-    expect(reads(backend, "/merchant/orders")).toBe(8);
+    expect(reads(backend, "/merchant/orders/page")).toBe(4);
   });
 
   it("stretches the poll to 60 seconds while the stream is open", async () => {
@@ -215,19 +215,19 @@ describe("push signals", () => {
 
     await orderCard(7);
     await connectEventStream();
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
 
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS * 3);
     });
     await flushPromises();
-    expect(reads(backend, "/merchant/orders")).toBe(4);
+    expect(reads(backend, "/merchant/orders/page")).toBe(2);
 
     // The fallback poll still catches a lost signal.
     act(() => {
       vi.advanceTimersByTime(PUSH_FALLBACK_POLL_MS - MERCHANT_POLL_MS * 3);
     });
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(6));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(3));
   });
 
   it("polls at the old interval again while the stream is down", async () => {
@@ -258,7 +258,7 @@ describe("push signals", () => {
 
     await orderCard(7);
     const stream = await connectEventStream();
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
     endCoalesceWindow();
     act(() => stream.drop());
     // A paid order while the stream is down: its signal is lost.
@@ -268,12 +268,12 @@ describe("push signals", () => {
 
     expect(await orderCard(9)).toBeInTheDocument();
     await flushPromises();
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS * 3);
     });
     await flushPromises();
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
     expect(eventStreams()).toHaveLength(1);
   });
 
@@ -288,12 +288,12 @@ describe("push signals", () => {
     const stream = await connectEventStream();
     expect(stream.readyState).toBe(stream.CLOSED);
     await flushPromises();
-    expect(reads(backend, "/merchant/orders")).toBe(2);
+    expect(reads(backend, "/merchant/orders/page")).toBe(1);
 
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
   });
 
   it("closes the stream on forbidden and shows the console's deactivation notice", async () => {
@@ -303,7 +303,7 @@ describe("push signals", () => {
 
     const paid = await orderCard(7);
     const stream = await connectEventStream();
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
     endCoalesceWindow();
 
     // An admin deactivates the merchant; the server's next re-check finds out.
@@ -315,7 +315,7 @@ describe("push signals", () => {
     expect(await screen.findByText(MERCHANT_DEACTIVATED)).toBeInTheDocument();
     expect(within(paid).getByRole("button", { name: "Accept" })).toBeDisabled();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
 
     // No new stream and no polling of the 403; Refresh still checks again.
     act(() => {
@@ -323,7 +323,7 @@ describe("push signals", () => {
     });
     await flushPromises();
     expect(eventStreams()).toHaveLength(1);
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
   });
 
   it("opens no stream for a guest", async () => {
@@ -368,9 +368,9 @@ describe("push signals", () => {
 
     await orderCard(7);
     const stream = await connectEventStream();
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
     endCoalesceWindow();
-    backend.on("GET", "/merchant/orders", () => apiError(401, "Authentication required"));
+    backend.on("GET", "/merchant/orders/page", () => apiError(401, "Authentication required"));
     act(() => backend.receiveMerchantOrder(merchantOrderFixture({ order_id: 9 })));
 
     expect(await screen.findByText(SESSION_EXPIRED_MESSAGE)).toBeInTheDocument();
@@ -441,7 +441,7 @@ describe("push signals", () => {
 
     await orderCard(7);
     const stream = await connectEventStream();
-    await waitFor(() => expect(reads(backend, "/merchant/orders")).toBe(4));
+    await waitFor(() => expect(reads(backend, "/merchant/orders/page")).toBe(2));
 
     // A signal while the tab is hidden needs no read: showing the tab reads once anyway.
     setVisibility("hidden");
@@ -450,11 +450,11 @@ describe("push signals", () => {
       vi.advanceTimersByTime(PUSH_FALLBACK_POLL_MS);
     });
     await flushPromises();
-    expect(reads(backend, "/merchant/orders")).toBe(4);
+    expect(reads(backend, "/merchant/orders/page")).toBe(2);
 
     setVisibility("visible");
     expect(await orderCard(9)).toBeInTheDocument();
-    expect(reads(backend, "/merchant/orders")).toBe(6);
+    expect(reads(backend, "/merchant/orders/page")).toBe(3);
     expect(stream.readyState).toBe(stream.OPEN);
   });
 });
