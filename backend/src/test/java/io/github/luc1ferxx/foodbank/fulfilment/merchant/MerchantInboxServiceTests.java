@@ -22,6 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -77,7 +78,9 @@ class MerchantInboxServiceTests {
                 processedEventService,
                 sequenceTracker,
                 pushSignals,
-                "merchant-events"
+                "merchant-events",
+                Duration.ofMinutes(10),
+                true
         );
         // Events built by FulfilmentTestEvents carry no sequence; the tracker applies them (EventSequenceTrackerTests).
         Mockito.lenient().when(sequenceTracker.advance(Mockito.anyString(), Mockito.any())).thenReturn(true);
@@ -90,7 +93,7 @@ class MerchantInboxServiceTests {
         Mockito.when(processedEventService.markIfUnseen("merchant-inbox-consumer", paid)).thenReturn(true);
         Mockito.when(merchantOrderRepository.insertPaidOrderIfAbsent(
                 Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any())).thenReturn(1);
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(1);
 
         service.handle(paid);
 
@@ -104,7 +107,8 @@ class MerchantInboxServiceTests {
                 Mockito.eq("USD"),
                 items.capture(),
                 Mockito.eq(LocalDateTime.of(2026, 4, 4, 12, 0)),
-                Mockito.any(LocalDateTime.class)
+                Mockito.any(LocalDateTime.class),
+                Mockito.isNull()
         );
         assertTrue(items.getValue().contains("Whopper Meal"));
         Mockito.verify(merchantOrderRepository, Mockito.never())
@@ -177,7 +181,8 @@ class MerchantInboxServiceTests {
                 Mockito.eq("EUR"),
                 items.capture(),
                 Mockito.any(),
-                Mockito.any()
+                Mockito.any(),
+                Mockito.isNull()
         );
         // The stored lines are priced in the row's currency and carry none of their own.
         assertTrue(!items.getValue().contains("currency"), items.getValue());
@@ -193,7 +198,7 @@ class MerchantInboxServiceTests {
 
         Mockito.verify(merchantOrderRepository).insertPaidOrderIfAbsent(
                 Mockito.eq(10L), Mockito.isNull(), Mockito.eq(2L), Mockito.eq(3L), Mockito.eq(new BigDecimal("10.59")),
-                Mockito.eq("USD"), Mockito.anyString(), Mockito.any(), Mockito.any());
+                Mockito.eq("USD"), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any());
     }
 
 
@@ -206,7 +211,7 @@ class MerchantInboxServiceTests {
 
         Mockito.verify(merchantOrderRepository, Mockito.never()).insertPaidOrderIfAbsent(
                 Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any());
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any());
     }
 
 
@@ -270,13 +275,13 @@ class MerchantInboxServiceTests {
         Mockito.when(processedEventService.markIfUnseen("merchant-inbox-consumer", paid)).thenReturn(true);
         Mockito.when(merchantOrderRepository.insertPaidOrderIfAbsent(
                 Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any())).thenReturn(1);
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(1);
 
         service.handle(paid);
 
         Mockito.verify(merchantOrderRepository).insertPaidOrderIfAbsent(
                 Mockito.eq(10L), Mockito.eq(ORDER_NO), Mockito.eq(2L), Mockito.eq(3L), Mockito.any(),
-                Mockito.eq("USD"), Mockito.anyString(), Mockito.any(), Mockito.any());
+                Mockito.eq("USD"), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any());
         // The insert wrote it; there is no other row to fill.
         Mockito.verify(merchantOrderRepository, Mockito.never()).recordOrderNo(Mockito.anyLong(), Mockito.any());
     }
@@ -349,7 +354,7 @@ class MerchantInboxServiceTests {
         Mockito.when(processedEventService.markIfUnseen("merchant-inbox-consumer", paid)).thenReturn(true);
         Mockito.when(merchantOrderRepository.insertPaidOrderIfAbsent(
                 Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any())).thenReturn(1);
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(1);
         Mockito.when(merchantAccountRepository.countActiveByRestaurantId(2L)).thenReturn(2);
 
         service.handle(paid);
@@ -362,7 +367,7 @@ class MerchantInboxServiceTests {
         );
         MerchantEventEnvelope event = (MerchantEventEnvelope) envelope.getValue();
         assertEquals("MERCHANT_ORDER", event.aggregateType());
-        assertEquals(1, event.eventVersion());
+        assertEquals(2, event.eventVersion());
         assertEquals("merchant.order_received", event.eventType());
         assertEquals(10L, event.aggregateId());
         assertEquals(paid.correlationId(), event.correlationId());
@@ -370,7 +375,39 @@ class MerchantInboxServiceTests {
         assertEquals(2L, event.data().restaurantId());
         assertEquals(LocalDateTime.of(2026, 4, 4, 12, 0), event.data().paidAt());
         assertEquals(2, event.data().activeMerchants());
+        LocalDateTime start = paid.occurredAt().isAfter(event.occurredAt()) ? paid.occurredAt() : event.occurredAt();
+        assertEquals(start.plusMinutes(10), event.data().acceptBy());
+        Mockito.verify(merchantOrderRepository).insertPaidOrderIfAbsent(
+                Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.eq(event.data().acceptBy()));
         Mockito.verify(metricsService).recordMerchantOrderReceived("staffed");
+    }
+
+
+    @Test
+    void clockSkew_shouldStartTheWindowAtPaymentAndDisabledTimeout_shouldAnnounceNoDeadline() {
+        LocalDateTime ahead = LocalDateTime.now().plusDays(1);
+        Mockito.when(processedEventService.markIfUnseen(Mockito.eq("merchant-inbox-consumer"),
+                Mockito.any(OrderEventEnvelope.class))).thenReturn(true);
+        Mockito.when(merchantOrderRepository.insertPaidOrderIfAbsent(
+                Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(1);
+        Mockito.when(merchantAccountRepository.countActiveByRestaurantId(2L)).thenReturn(1);
+
+        service.handle(orderEvent("order.paid", 10L, 3L, 2L, "PAID", null, ahead));
+        MerchantInboxService disabled = new MerchantInboxService(merchantOrderRepository, merchantAccountRepository,
+                outboxService, metricsService, JsonMapper.builder().build(), processedEventService, sequenceTracker,
+                pushSignals, "merchant-events", Duration.ofMinutes(10), false);
+        disabled.handle(orderEvent("order.paid", 11L, 3L, 2L, "PAID", null, ahead));
+
+        ArgumentCaptor<EventEnvelope> events = ArgumentCaptor.forClass(EventEnvelope.class);
+        Mockito.verify(outboxService, Mockito.times(2)).enqueueEvent(
+                Mockito.eq("merchant-events"), Mockito.anyString(), events.capture());
+        assertEquals(ahead.plusMinutes(10), ((MerchantEventEnvelope) events.getAllValues().getFirst()).data().acceptBy());
+        org.junit.jupiter.api.Assertions.assertNull(((MerchantEventEnvelope) events.getValue()).data().acceptBy());
+        Mockito.verify(merchantOrderRepository).insertPaidOrderIfAbsent(
+                Mockito.eq(11L), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.isNull());
     }
 
 
@@ -380,7 +417,7 @@ class MerchantInboxServiceTests {
         Mockito.when(processedEventService.markIfUnseen("merchant-inbox-consumer", paid)).thenReturn(true);
         Mockito.when(merchantOrderRepository.insertPaidOrderIfAbsent(
                 Mockito.anyLong(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any())).thenReturn(1);
+                Mockito.anyString(), Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(1);
         Mockito.when(merchantAccountRepository.countActiveByRestaurantId(2L)).thenReturn(0);
 
         service.handle(paid);
@@ -397,6 +434,6 @@ class MerchantInboxServiceTests {
 
         service.handle(paid);
 
-        Mockito.verifyNoInteractions(outboxService, merchantAccountRepository, metricsService);
+        Mockito.verifyNoInteractions(outboxService, metricsService);
     }
 }

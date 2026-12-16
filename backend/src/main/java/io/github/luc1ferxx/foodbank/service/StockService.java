@@ -50,16 +50,19 @@ public class StockService {
     private final MenuItemRepository menuItemRepository;
     private final OrderHistoryItemRepository orderHistoryItemRepository;
     private final AuditLogService auditLogService;
+    private final HotItemAdmission hotItems;
 
 
     public StockService(
             MenuItemRepository menuItemRepository,
             OrderHistoryItemRepository orderHistoryItemRepository,
-            AuditLogService auditLogService
+            AuditLogService auditLogService,
+            HotItemAdmission hotItems
     ) {
         this.menuItemRepository = menuItemRepository;
         this.orderHistoryItemRepository = orderHistoryItemRepository;
         this.auditLogService = auditLogService;
+        this.hotItems = hotItems;
     }
 
 
@@ -72,12 +75,14 @@ public class StockService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void requireInStock(List<OrderItemEntity> cartLines, Map<Long, MenuItemEntity> menuItemsById) {
         Map<Long, Integer> quantities = quantitiesByMenuItemId(cartLines);
-        for (Long menuItemId : menuItemRepository.findStockLimitedIds(quantities.keySet())) {
-            Integer remaining = menuItemRepository.findStockRemaining(menuItemId);
-            if (remaining != null && remaining < quantities.get(menuItemId)) {
-                throw outOfStock(menuItemsById.get(menuItemId));
+        var limited = menuItemRepository.findLimitedStock(quantities.keySet());
+        for (var stock : limited) {
+            if (stock.stockRemaining() < quantities.get(stock.id())) {
+                throw outOfStock(menuItemsById.get(stock.id()));
             }
         }
+        // A sold-out item gets a definitive 409 before any optional contention shedding.
+        hotItems.enter(limited);
     }
 
 

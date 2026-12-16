@@ -41,10 +41,18 @@ The test suite covers:
   holds (a `NOWAIT` probe), a cart add next to an uncommitted take, a burst of concurrent checkouts selling exactly
   what is left, and a lock timeout being a transient failure for the Kafka listeners; the service's branches
   (`StockServiceTests`)
+- cart identity checks and version conflicts, a replay after another device changed the cart, and rollback between
+  clearing the old lines and adding the new one ([cart confirmation](cart-confirmation.md))
+- the measured SELECT count per delivery page on PostgreSQL (`DeliveryPagePostgresTests`), the merchant queue
+  plans on 30,000 inbox rows (`MerchantQueueQueryPlanTests`), cursor scope and full waiting count
+- a receipt scan that distinguishes missing rows from a failed probe (`MerchantReceiptMonitorTests`), checkout
+  saturation, slot release and gradual hash worker recovery (`AdaptiveAdmissionTests`)
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
 - Kafka consumer deduplication and notification idempotency
-- dead-letter replay behavior, and dead letters that used to stall their DLT partition stored, counted and followed by
+- dead-letter replay across two attempts (`DeadLetterRedeliveryH2IntegrationTests`) and an invalid JSON replay that
+  traverses Kafka and must fail its original PostgreSQL row (`ContainerizedOrderFlowTests`)
+- dead letters that used to stall their DLT partition stored, counted and followed by
   the next record of the partition: a tombstone, U+0000 in a value, a key, an event id and the error that quotes it,
   and an event id over the schema's 200 characters, end to end on PostgreSQL and Kafka (`ContainerizedOrderFlowTests`),
   with each replacement in `DeadLetterProcessingServiceTests`
@@ -125,7 +133,7 @@ The test suite covers:
 - after-sales on PostgreSQL and H2: requests, eligibility, the second request and idempotent replays
   (`AfterSalesApi*IntegrationTests`), each timeout's outcome, answers racing their timeout, late answers refused and
   failed firings backing off (`AfterSalesDeadline*IntegrationTests`), refund retries, give-ups, reclaimed leases, a
-  stalled executor against its reclaimer and claims that skip locked rows (`RefundExecutor*IntegrationTests`),
+  stalled executor against its reclaimer, lost replies, mismatched receipts and claims that skip locked rows (`RefundExecutor*IntegrationTests`),
   automatic refunds of cancelled orders (`CancellationRefund*IntegrationTests`), arbitration and refund retries
   (`AfterSalesAdmin*IntegrationTests`), the merchant's inbox and answers
   (`MerchantAfterSales*IntegrationTests`); races run every serial order of two commands by queueing them on a
@@ -144,6 +152,21 @@ Some integration tests use Testcontainers and require Docker. Tests annotated wi
 
 The backend runs on Spring Boot 4.2; [docs/spring-boot-4-migration.md](spring-boot-4-migration.md) lists what changed from Spring Boot 3 (packages, Jackson 3, Spring Security 7, test annotations, configuration properties, the versioned session namespace, the H2 pin) for porting older code.
 
+
+## Checkout measurements
+
+[Checkout measurements](checkout-benchmarks.md) gives the commands and sample sizes for inventory SELECT counts,
+catalog response bytes and payment-to-inbox latency. The probes use disposable PostgreSQL databases. Run the large
+catalog probe on its own so it starts with the three demo restaurants. The default order flow reads the cart version
+before payment and fetches a summary list. Use `CATALOG=full CART_CONFIRM=legacy` to repeat the older request mix.
+
+## Infrastructure failures and multi-instance checkout
+
+See the [resilience lab](../load-tests/resilience/README.md) for live exercises and the
+[measurements](resilience.md) for the load model and limits of the evidence. The application tests
+for the new controls include `HotItemAdmissionTests`, `StockPostgresIntegrationTests`,
+`RefundGatewayCircuitTests`, `RefundExecutorTests` and `TwoLevelCacheTests`. CI runs the Python
+acceptance tests without starting the fault lab. A passing Java build alone provides no failover timing.
 
 ## Useful Commands
 

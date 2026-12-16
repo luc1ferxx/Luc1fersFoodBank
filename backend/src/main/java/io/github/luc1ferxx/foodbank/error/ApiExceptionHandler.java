@@ -3,6 +3,7 @@ package io.github.luc1ferxx.foodbank.error;
 
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
+import io.github.luc1ferxx.foodbank.exception.HotItemBusyException;
 import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.ids.IdGeneratorUnavailableException;
@@ -267,6 +268,14 @@ public class ApiExceptionHandler {
             HttpServletRequest request
     ) {
         return busy("Password hashing busy", ex, request);
+    }
+
+
+    @ExceptionHandler(HotItemBusyException.class)
+    public ResponseEntity<ApiErrorResponse> handleHotItemBusy(HotItemBusyException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "1")
+                .body(errorResponseFactory.create("STOCK_BUSY", ex.getMessage(), HttpStatus.SERVICE_UNAVAILABLE, request));
     }
 
 

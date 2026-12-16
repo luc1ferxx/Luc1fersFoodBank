@@ -101,6 +101,10 @@ class TwoLevelCacheTests {
 
     @Test
     void get_whenManyThreadsMissTheSameKeyAtOnce_shouldLoadOnce() throws Exception {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        new TwoLevelCacheMeterBinder(cache, Tags.empty()).bindTo(registry);
+        var active = registry.get("onlineorder.cache.waiters").tag("cache", "menu").gauge();
+        var coalesced = registry.get("onlineorder.cache.coalesced").tag("cache", "menu").functionCounter();
         int waiters = 31;
         AtomicInteger loads = new AtomicInteger();
         CountDownLatch loading = new CountDownLatch(1);
@@ -119,6 +123,8 @@ class TwoLevelCacheTests {
                 results.add(executor.submit(() -> cache.get(7L, () -> "menu-7-loaded-again-" + loads.incrementAndGet())));
             }
             awaitWaitingOnTheLoad(waiters);
+            Assertions.assertEquals(waiters, active.value());
+            Assertions.assertEquals(waiters, coalesced.count());
             release.countDown();
 
             for (Future<String> result : results) {
@@ -128,6 +134,9 @@ class TwoLevelCacheTests {
             executor.shutdownNow();
         }
 
+        Assertions.assertEquals(0, active.value());
+        Assertions.assertEquals("menu-7", cache.get(7L, () -> Assertions.fail("warm hit")));
+        Assertions.assertEquals(waiters, coalesced.count(), "completed L1 hits do not join an in-flight load");
         Assertions.assertEquals(1, loads.get(), "concurrent misses must share one database load");
         Assertions.assertEquals(1, remoteStore.gets.get(), "and one Redis read");
         Assertions.assertEquals(1, remoteStore.puts.get());
@@ -170,6 +179,8 @@ class TwoLevelCacheTests {
         for (Throwable waiterFailure : thrown) {
             Assertions.assertSame(loadFailure, waiterFailure, "every waiter gets the loader's own exception");
         }
+        Assertions.assertEquals(waiters, cache.coalescedCount());
+        Assertions.assertEquals(0, cache.waitingCallers(), "failure releases all waiters");
         Assertions.assertEquals(1, loads.get(), "the waiters do not retry the failed load");
         Assertions.assertFalse(cache.isCachedLocally(5L));
 
@@ -508,8 +519,8 @@ class TwoLevelCacheTests {
      */
     private void awaitWaitingOnTheLoad(int waiters) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (cache.getNativeCache().stats().hitCount() < waiters) {
-            Assertions.assertTrue(System.nanoTime() < deadline, "callers waiting on the load: " + cache.getNativeCache().stats().hitCount());
+        while (cache.waitingCallers() < waiters) {
+            Assertions.assertTrue(System.nanoTime() < deadline, "callers waiting on the load: " + cache.waitingCallers());
             Thread.sleep(10);
         }
     }

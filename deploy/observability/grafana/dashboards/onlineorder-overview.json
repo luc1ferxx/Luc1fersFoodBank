@@ -1,7 +1,7 @@
 {
   "uid": "onlineorder-overview",
   "title": "OnlineOrder - Service overview",
-  "description": "RED per endpoint, HikariCP, outbox, Kafka, dead letters, JVM, partitions, rate limits and push signals for the OnlineOrder service.",
+  "description": "RED per endpoint, HikariCP, outbox, Kafka, dead letters, JVM, partitions, rate limits, push signals and merchant receipt objectives for the OnlineOrder service.",
   "tags": [
     "onlineorder",
     "spring-boot"
@@ -2709,6 +2709,195 @@
         }
       ],
       "description": "Share of the selected instances that receive their own push probe (onlineorder_push_subscribed: every PUSH_PROBE_INTERVAL (30s) an instance publishes a probe on onlineorder:push:v1:probe and expects it back before the next one). Below 100% an instance is not subscribed to the channel or cannot reach Redis: it publishes fine but receives nothing, its streams get keepalives only and its consoles poll every 60 s (OnlineOrderPushSubscriptionDown after 5 minutes). A fresh instance counts as 0 only until its first probe returns."
+    },
+    {
+      "type": "stat",
+      "id": 43,
+      "title": "Merchant inbox within 2 s",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0.95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(onlineorder_fulfilment_merchant_inbox_delay_seconds_bucket{application=\"OnlineOrder\", instance=~\"$instance\", le=~\"2([.]0)?\"}[5m])) / sum(rate(onlineorder_fulfilment_merchant_inbox_delay_seconds_count{application=\"OnlineOrder\", instance=~\"$instance\"}[5m]))",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Share of fresh paid inserts within two seconds over five minutes. A stopped consumer can have no observations."
+    },
+    {
+      "type": "stat",
+      "id": 44,
+      "title": "Overdue merchant receipts",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(onlineorder_fulfilment_merchant_receipts_overdue{application=\"OnlineOrder\", instance=~\"$instance\"})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Recent payments over two seconds old still missing a visible merchant row. The latest sample covers fifteen minutes."
+    },
+    {
+      "type": "stat",
+      "id": 45,
+      "title": "Oldest receipt probe",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 120
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "time() - min(onlineorder_fulfilment_merchant_receipts_last_success_seconds{application=\"OnlineOrder\", instance=~\"$instance\"})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Seconds since the least recent successful primary check. Check this before treating a zero overdue count as recovery."
     }
   ]
 }

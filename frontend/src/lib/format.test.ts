@@ -191,6 +191,17 @@ describe("errorCopy", () => {
     );
   });
 
+  it("explains temporary stock contention and keeps the trace for support", () => {
+    const busy = new ApiError("Retry with the same key", {
+      status: 503,
+      code: "STOCK_BUSY",
+      traceId: "stock-1",
+    });
+    expect(errorCopy(busy, "Unable to pay.")).toBe(
+      "503: This item is in high demand. Wait a moment and try checkout again. Trace stock-1.",
+    );
+  });
+
   it("keeps the backend's message for other statuses, even with a Retry-After", () => {
     expect(
       errorCopy(new ApiError("Maintenance", { status: 503, retryAfter: 30 }), "Unable to pay."),

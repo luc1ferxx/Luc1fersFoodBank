@@ -199,6 +199,19 @@ jobs:
           promtool check config prometheus.yml
       - name: Observability compose file
         run: docker compose -f deploy/observability/docker-compose.yml --profile app config --quiet
+      - name: Order benchmark configuration and acceptance checks
+        run: |
+          bash -n load-tests/bench/run.sh
+          docker compose -f load-tests/bench/compose.yml --profile pod config --quiet
+          python3 -B -m unittest discover -s load-tests/bench
+      - name: Resilience lab configuration and acceptance checks
+        working-directory: load-tests/resilience
+        run: |
+          RESILIENCE_JAR="$PWD/compose.yml" docker compose -p foodbank-lab-ci -f compose.yml \
+            -f redis/compose.yml -f kafka/compose.yml config --quiet
+          python3 -B -m unittest discover
+          node --input-type=module --check < ../order-flow.js
+          node --input-type=module --check < stock/mixed.js
       - name: Grafana dashboards are valid JSON
         run: |
           for dashboard in deploy/observability/grafana/dashboards/*.json; do
@@ -222,7 +235,8 @@ jobs:
           images=$( { grep -hE '^FROM ' Dockerfile backend/Dockerfile | awk '{print $2}';
                       grep -hE '^[[:space:]]*image:[[:space:]]*[a-z]' backend/docker-compose.yml \
                         deploy/observability/docker-compose.yml load-tests/catalog-bench.compose.yml \
-                        load-tests/bench/compose.yml | awk '{print $2}'; } \
+                        load-tests/bench/compose.yml load-tests/resilience/compose.yml \
+                        load-tests/resilience/{kafka,redis}/compose.yml | awk '{print $2}'; } \
                     | grep -v '\$' | sort -u )
           missing=0
           for image in $images; do

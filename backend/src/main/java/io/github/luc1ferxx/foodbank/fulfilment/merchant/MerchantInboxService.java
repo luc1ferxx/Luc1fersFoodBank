@@ -23,6 +23,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -45,10 +46,9 @@ import java.util.function.IntSupplier;
  *
  * <p>Staffing: when order.paid adds a new PAID row and the restaurant has at least one active merchant account, the
  * module publishes merchant.order_received (merchant topic, same transaction through the outbox) with the payment
- * time. Its event time is when the order became visible here; the timeout module runs the accept deadline from that,
- * so a merchant gets the whole accept window even when this group was late. A restaurant without an active merchant
- * account gets no such event, so its paid orders are never cancelled for want of an accept nobody could give; they
- * wait in the inbox for a merchant (or an admin) like before the accept timeout existed. Staffing is decided when the
+ * time. With timeouts enabled it also stores the deadline on this row and sends it in that event. Both use the
+ * later of payment and receipt, giving the merchant a full window even after a backlog. An unstaffed restaurant
+ * gets no such event. Its paid orders wait in the inbox for a merchant or admin. Staffing is decided when the
  * inbox receives the order: a merchant deactivated before that leaves the order without a deadline, one deactivated
  * afterwards does not remove a deadline that was already set. An order.paid that only completes a row a later event
  * created (see above) publishes nothing: the order has already moved on.
@@ -70,9 +70,9 @@ public class MerchantInboxService {
 
     /**
      * The schema version of merchant.order_received written here:
-     * event-schemas/merchant-events/merchant.order_received/v1.json.
+     * event-schemas/merchant-events/merchant.order_received/v2.json.
      */
-    static final int MERCHANT_EVENT_VERSION = 1;
+    static final int MERCHANT_EVENT_VERSION = 2;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MerchantInboxService.class);
 
@@ -96,6 +96,8 @@ public class MerchantInboxService {
     private final EventSequenceTracker sequenceTracker;
     private final PushSignals pushSignals;
     private final String merchantTopic;
+    private final Duration acceptTimeout;
+    private final boolean acceptTimeoutEnabled;
 
 
     public MerchantInboxService(
@@ -107,7 +109,9 @@ public class MerchantInboxService {
             ProcessedEventService processedEventService,
             EventSequenceTracker sequenceTracker,
             PushSignals pushSignals,
-            @Value("${app.fulfilment.merchant-topic:merchant-events}") String merchantTopic
+            @Value("${app.fulfilment.merchant-topic:merchant-events}") String merchantTopic,
+            @Value("${app.fulfilment.accept-timeout:10m}") Duration acceptTimeout,
+            @Value("${app.fulfilment.accept-timeout-enabled:true}") boolean acceptTimeoutEnabled
     ) {
         this.merchantOrderRepository = merchantOrderRepository;
         this.merchantAccountRepository = merchantAccountRepository;
@@ -118,6 +122,8 @@ public class MerchantInboxService {
         this.sequenceTracker = sequenceTracker;
         this.pushSignals = pushSignals;
         this.merchantTopic = merchantTopic;
+        this.acceptTimeout = acceptTimeout;
+        this.acceptTimeoutEnabled = acceptTimeoutEnabled;
     }
 
 
@@ -167,6 +173,11 @@ public class MerchantInboxService {
         return switch (event.eventType()) {
             case FulfilmentEvents.ORDER_PAID -> {
                 LocalDateTime paidAt = event.occurredAt() == null ? now : event.occurredAt();
+                int activeMerchants = merchantAccountRepository.countActiveByRestaurantId(data.restaurantId());
+                // The same instant goes to the inbox and timeout consumer. A replay after a configuration change
+                // must not move an already announced deadline. Clock skew can put payment after receipt.
+                LocalDateTime acceptBy = activeMerchants > 0 && acceptTimeoutEnabled
+                        ? (paidAt.isAfter(now) ? paidAt : now).plus(acceptTimeout) : null;
                 int inserted = merchantOrderRepository.insertPaidOrderIfAbsent(
                         orderId,
                         data.orderNo(),
@@ -176,12 +187,17 @@ public class MerchantInboxService {
                         data.currencyCode(),
                         serializeItems(data),
                         paidAt,
-                        now
+                        now,
+                        acceptBy
                 );
                 if (inserted == 0) {
                     yield merchantOrderRepository.recordPayment(orderId, paidAt, now) + recordOrderNo(orderId, data);
                 }
-                announceIfStaffed(event, orderId, data.restaurantId(), paidAt, now);
+                // Record only newly visible paid orders. A rollback, duplicate or late backfill adds no sample.
+                if (event.occurredAt() != null) {
+                    AfterCommit.run(() -> metricsService.recordMerchantInboxDelay(paidAt, now));
+                }
+                announceIfStaffed(event, orderId, data.restaurantId(), paidAt, now, activeMerchants, acceptBy);
                 yield inserted;
             }
             case FulfilmentEvents.ORDER_ACCEPTED -> advanceOrInsert(orderId, data, "ACCEPTED", null, now,
@@ -240,9 +256,10 @@ public class MerchantInboxService {
             Long orderId,
             Long restaurantId,
             LocalDateTime paidAt,
-            LocalDateTime now
+            LocalDateTime now,
+            int activeMerchants,
+            LocalDateTime acceptBy
     ) {
-        int activeMerchants = merchantAccountRepository.countActiveByRestaurantId(restaurantId);
         if (activeMerchants == 0) {
             AfterCommit.run(() -> metricsService.recordMerchantOrderReceived("unstaffed"));
             LOGGER.info(
@@ -263,7 +280,7 @@ public class MerchantInboxService {
                 now,
                 paid.correlationId() == null ? eventId : paid.correlationId(),
                 null,
-                new MerchantEventPayload(orderId, restaurantId, paidAt, activeMerchants)
+                new MerchantEventPayload(orderId, restaurantId, paidAt, activeMerchants, acceptBy)
         );
         outboxService.enqueueEvent(merchantTopic, String.valueOf(orderId), envelope);
         AfterCommit.run(() -> metricsService.recordMerchantOrderReceived("staffed"));

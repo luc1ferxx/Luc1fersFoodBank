@@ -839,3 +839,91 @@ tests:
       - eval_time: 20m
         alertname: OnlineOrderPushStreamsRefused
         exp_alerts: []
+
+  - name: OnlineOrderMerchantReceiptSlow fires and clears
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_fulfilment_merchant_inbox_delay_seconds_count{application="OnlineOrder",instance="app"}'
+        values: '0+10x12'
+      - series: 'onlineorder_fulfilment_merchant_inbox_delay_seconds_bucket{application="OnlineOrder",instance="app",le="2.0"}'
+        values: '0+9x6 64+10x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OnlineOrderMerchantReceiptSlow
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: OnlineOrderMerchantReceiptSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Merchant inbox is missing its two-second objective
+              description: Fewer than 95% of new paid orders arrived in two seconds. Check Kafka lag, pending outbox age, password hashing and database waits.
+      - eval_time: 12m
+        alertname: OnlineOrderMerchantReceiptSlow
+        exp_alerts: []
+
+  - name: OnlineOrderMerchantReceiptMissing fires and clears
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_fulfilment_merchant_receipts_overdue{application="OnlineOrder",instance="app"}'
+        values: '0 1 1 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OnlineOrderMerchantReceiptMissing
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: OnlineOrderMerchantReceiptMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Paid orders are waiting for the merchant inbox
+              description: Recent captures still lack a visible merchant row. Check the primary with db/ops/missing_merchant_receipts.sql and inspect the order consumer before replay.
+      - eval_time: 3m
+        alertname: OnlineOrderMerchantReceiptMissing
+        exp_alerts: []
+
+  - name: OnlineOrderMerchantReceiptProbeStale fires and clears
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_fulfilment_merchant_receipts_last_success_seconds{application="OnlineOrder",instance="app"}'
+        values: '0 0 0 0 0 300'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OnlineOrderMerchantReceiptProbeStale
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: OnlineOrderMerchantReceiptProbeStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app
+            exp_annotations:
+              summary: Merchant receipt monitor is stale
+              description: The primary check has no recent successful sample. Inspect scheduler and database health on this instance.
+      - eval_time: 5m
+        alertname: OnlineOrderMerchantReceiptProbeStale
+        exp_alerts: []
+
+  - name: repeated gateway failures trigger a warning that clears after recovery
+    interval: 30s
+    input_series:
+      - series: 'onlineorder_aftersales_refund_gateway_circuit_openings_total{application="OnlineOrder",instance="app"}'
+        values: '0 1 1 2 3 4 4 4 4 4 4 4 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OnlineOrderRefundCircuitReopening
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: OnlineOrderRefundCircuitReopening
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app
+            exp_annotations:
+              summary: Refund gateway circuit keeps reopening on app
+              description: Check provider timeouts and refund backlog. The circuit pauses new claims on this instance until a probe is due.
+      - eval_time: 9m
+        alertname: OnlineOrderRefundCircuitReopening
+        exp_alerts: []

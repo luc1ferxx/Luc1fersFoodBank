@@ -16,12 +16,13 @@ import {
   type MerchantAccount,
   type MerchantAfterSalesCase,
   type MerchantOrder,
+  type MerchantOrderPage,
   type OpenAfterSalesRequest,
   type Order,
   type OrderNotification,
   type OrderStatus,
   type OrderStatusChange,
-  type PaymentDetails,
+  type PaymentCheckout,
   type Refund,
   type RefundStatus,
   type Restaurant,
@@ -38,6 +39,7 @@ import {
   decodeMerchantAccount,
   decodeMerchantAfterSalesCase,
   decodeMerchantOrder,
+  decodeMerchantOrderPage,
   decodeNotification,
   decodeOrder,
   decodeOrderStatusChange,
@@ -105,7 +107,7 @@ export const getCurrentUser = async ({ signal }: RequestControl = {}): Promise<C
 
 export const getRestaurants = async ({ signal }: RequestControl = {}): Promise<Restaurant[]> =>
   decodeArray(decodeRestaurant)(
-    await request("/restaurants/menu", { signal, fallbackMessage: "Fail to get restaurants" }),
+    await request("/restaurants", { signal, fallbackMessage: "Fail to get restaurants" }),
     "restaurants",
   );
 
@@ -123,41 +125,68 @@ export const getMenus = async (
 
 // ---- Cart ----
 
-export const getCart = async ({ signal }: RequestControl = {}): Promise<Cart> =>
+export const getCart = async ({
+  signal,
+  latest,
+}: RequestControl & { latest?: boolean } = {}): Promise<Cart> =>
   decodeCart(
-    await request("/cart", { signal, fallbackMessage: "Fail to get shopping cart data" }),
+    await request(latest ? "/cart?latest=true" : "/cart", {
+      signal,
+      fallbackMessage: "Fail to get shopping cart data",
+    }),
     "cart",
   );
 
-/** Empties the signed-in customer's cart (204, idempotent). */
-export const clearCart = async () => {
-  await request("/cart", {
+type CartSnapshot = Pick<Cart, "cart_id" | "cart_version">;
+
+const expectations = (cart: CartSnapshot) => ({
+  expected_cart_id: cart.cart_id,
+  expected_cart_version: cart.cart_version,
+});
+
+const deleteParams = (cart: CartSnapshot) =>
+  new URLSearchParams({
+    expected_cart_id: cart.cart_id,
+    expected_cart_version: String(cart.cart_version),
+  }).toString();
+
+export const clearCart = async (cart: CartSnapshot) => {
+  await request(`/cart?${deleteParams(cart)}`, {
     method: "DELETE",
     fallbackMessage: "Fail to clear the shopping cart",
   });
 };
 
 /** Fails with 409 CART_RESTAURANT_CONFLICT when the cart holds another restaurant's items. */
-export const addItemToCart = async (menuItemId: number) => {
+export const addItemToCart = async (
+  menuItemId: number,
+  cart: CartSnapshot,
+  key: string,
+  replaceCart = false,
+) => {
   await request("/cart", {
     method: "POST",
-    headers: jsonHeaders,
-    body: JSON.stringify({ menu_id: menuItemId }),
+    headers: { ...jsonHeaders, "Idempotency-Key": key },
+    body: JSON.stringify({
+      menu_id: menuItemId,
+      ...expectations(cart),
+      ...(replaceCart ? { replace_cart: true } : {}),
+    }),
     fallbackMessage: "Fail to add menu item to shopping cart",
   });
 };
 
-export const updateCartItem = async (orderItemId: number, quantity: number) => {
+export const updateCartItem = async (orderItemId: number, quantity: number, cart: CartSnapshot) => {
   await request(`/cart/items/${orderItemId}`, {
     method: "PUT",
     headers: jsonHeaders,
-    body: JSON.stringify({ quantity }),
+    body: JSON.stringify({ quantity, ...expectations(cart) }),
     fallbackMessage: "Fail to update shopping cart item",
   });
 };
 
-export const removeCartItem = async (orderItemId: number) => {
-  await request(`/cart/items/${orderItemId}`, {
+export const removeCartItem = async (orderItemId: number, cart: CartSnapshot) => {
+  await request(`/cart/items/${orderItemId}?${deleteParams(cart)}`, {
     method: "DELETE",
     fallbackMessage: "Fail to remove shopping cart item",
   });
@@ -168,7 +197,7 @@ export const removeCartItem = async (orderItemId: number) => {
 // Callers pass the same key when retrying the same payment so the backend can
 // replay the stored result instead of charging twice.
 export const checkoutWithPayment = async (
-  paymentDetails: PaymentDetails,
+  paymentDetails: PaymentCheckout,
   idempotencyKey: string = createIdempotencyKey(),
 ): Promise<Order> =>
   decodeOrder(
@@ -251,6 +280,31 @@ export const getMerchantOrders = async ({
       fallbackMessage: "Fail to load the restaurant's orders",
     }),
     "merchant_orders",
+  );
+};
+
+export const getMerchantOrderPage = async ({
+  status,
+  cursor,
+  limit = 50,
+  signal,
+}: ListControl & {
+  status?: OrderStatus | undefined;
+  cursor?: string | undefined;
+} = {}): Promise<MerchantOrderPage> => {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (status) {
+    query.set("status", status);
+  }
+  if (cursor) {
+    query.set("cursor", cursor);
+  }
+  return decodeMerchantOrderPage(
+    await request(`/merchant/orders/page?${query.toString()}`, {
+      signal,
+      fallbackMessage: "Fail to load the restaurant's orders",
+    }),
+    "merchant_order_page",
   );
 };
 

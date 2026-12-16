@@ -16,6 +16,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.security.autoconfigure.web.servlet.PathRequest;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
@@ -37,7 +38,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
@@ -121,8 +121,8 @@ public class AppConfig {
      * threads, with the context.
      */
     @Bean
-    PasswordEncoder passwordEncoder() {
-        return new OffCarrierPasswordEncoder(PasswordEncoderFactories.createDelegatingPasswordEncoder());
+    OffCarrierPasswordEncoder passwordEncoder(@Value("${app.security.password-hash-threads:0}") int threadLimit) {
+        return new OffCarrierPasswordEncoder(PasswordEncoderFactories.createDelegatingPasswordEncoder(), threadLimit);
     }
 
 
@@ -212,7 +212,7 @@ public class AppConfig {
                                 .requestMatchers(HttpMethod.GET, "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
                                 .requestMatchers(HttpMethod.GET, "/", "/index.html", "/*.json", "/*.png", "/static/**").permitAll()
                                 .requestMatchers(HttpMethod.POST, "/login", "/logout", "/signup").permitAll()
-                                .requestMatchers(HttpMethod.GET, "/restaurants/**", "/restaurant/**").permitAll()
+                                .requestMatchers(HttpMethod.GET, "/restaurants", "/restaurants/**", "/restaurant/**").permitAll()
                                 .requestMatchers(HttpMethod.GET, "/admin/outbox/events/failed").hasRole("ADMIN")
                                 .requestMatchers(HttpMethod.POST, "/admin/outbox/events/*/retry", "/admin/outbox/events/*/abandon").hasRole("ADMIN")
                                 .requestMatchers(HttpMethod.PATCH, "/admin/menu-items/*", "/admin/restaurants/*").hasRole("ADMIN")

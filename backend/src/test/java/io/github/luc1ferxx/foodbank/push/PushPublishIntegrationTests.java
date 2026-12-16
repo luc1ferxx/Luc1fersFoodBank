@@ -137,7 +137,7 @@ class PushPublishIntegrationTests {
         for (Long riderId : jdbcTemplate.queryForList("SELECT id FROM riders", Long.class)) {
             riders.put(riderId, openStream(PushRecipient.rider(riderId)));
         }
-        long orderId = NEXT_ORDER_ID.incrementAndGet();
+        long orderId = insertOrder(customerId(), "ACCEPTED");
 
         dispatchService.handle(orderEvent(FulfilmentEvents.ORDER_ACCEPTED, orderId, "ACCEPTED", null));
         Map<String, Object> delivery = jdbcTemplate.queryForMap(
@@ -191,7 +191,7 @@ class PushPublishIntegrationTests {
     void aNewNotification_shouldSignalItsCustomerAndARedeliveredOneNothing() {
         long customerId = customerService.getCustomerByEmail("demo@example.com").id();
         RecordingChannel customer = openStream(PushRecipient.customer(customerId));
-        long orderId = insertOrder(customerId);
+        long orderId = insertOrder(customerId, "PAID");
         // The after-sales notices insert with a target-less ON CONFLICT, which H2 runs too.
         AfterSalesEventEnvelope opened = afterSalesEvent(NEXT_ORDER_ID.incrementAndGet(), orderId);
 
@@ -233,12 +233,13 @@ class PushPublishIntegrationTests {
     }
 
 
-    private long insertOrder(long customerId) {
+    private long insertOrder(long customerId, String status) {
         jdbcTemplate.update("""
                         INSERT INTO orders (customer_id, total_price, status, created_at, order_no)
-                        VALUES (?, 5, 'PAID', ?, (SELECT COALESCE(MAX(order_no), 0) + 1 FROM orders))
+                        VALUES (?, 5, ?, ?, (SELECT COALESCE(MAX(order_no), 0) + 1 FROM orders))
                         """,
                 customerId,
+                status,
                 Timestamp.valueOf(LocalDateTime.now())
         );
         return jdbcTemplate.queryForObject("SELECT MAX(id) FROM orders", Long.class);

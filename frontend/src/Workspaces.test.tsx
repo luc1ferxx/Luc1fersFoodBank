@@ -71,7 +71,7 @@ describe("role-based workspaces", () => {
     expect(await screen.findByRole("button", { name: "Cart (0)" })).toBeInTheDocument();
     expect(switcher()).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Admin tools" })).not.toBeInTheDocument();
-    expect(backend.callsTo("GET", "/merchant/orders")).toHaveLength(0);
+    expect(backend.callsTo("GET", "/merchant/orders/page")).toHaveLength(0);
   });
 
   it("lets a customer who is an admin switch between ordering and the admin console", async () => {
@@ -184,7 +184,7 @@ describe("role-based workspaces", () => {
 
   it("returns an expired merchant session to the sign-in form", async () => {
     const backend = installFakeBackend({ user: merchantUser });
-    backend.on("GET", "/merchant/orders", () => apiError(401, "Authentication required"));
+    backend.on("GET", "/merchant/orders/page", () => apiError(401, "Authentication required"));
     renderApp();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(SESSION_EXPIRED_MESSAGE);

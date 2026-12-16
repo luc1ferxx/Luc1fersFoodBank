@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.service;
 
 
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -16,11 +17,9 @@ import java.util.HexFormat;
 /**
  * Persists records from the dead-letter topic.
  *
- * <p>An event envelope is identified by its event id. The first time an event is dead-lettered a row is stored;
- * every later dead letter for the same event (a duplicate delivery, or the event failing again after an operator
- * replayed it) updates that row instead of being dropped, so a replay that fails downstream is visible. Payloads
- * that are not envelopes, and envelopes whose event id is longer than the schema's 200 characters, are deduplicated by
- * content hash through the processed-events table.
+ * <p>Original deliveries are deduplicated by event id, or by content hash when the id is absent or too long.
+ * Replays carry their stored row and attempt even for invalid JSON. Only a matching attempt can write the
+ * downstream error back. A delayed copy of the original must never undo a more recent replay.
  *
  * <p>The DLT listener never skips a record, so a record this service cannot store would stall its partition. A
  * tombstone (no value) is stored with an empty payload, and U+0000 as U+FFFD.
@@ -51,12 +50,23 @@ public class DeadLetterProcessingService {
 
     @Transactional
     public void handle(String sourceTopic, String deadLetterTopic, String messageKey, String payload, String errorMessage) {
+        handle(sourceTopic, deadLetterTopic, messageKey, payload, errorMessage, null);
+    }
+
+
+    @Transactional
+    public void handle(String sourceTopic, String deadLetterTopic, String messageKey, String payload, String errorMessage,
+                       ReplayReference replay) {
         // A tombstone has no value, and the payload column is NOT NULL.
         payload = withoutNul(payload == null ? "" : payload);
         sourceTopic = withoutNul(sourceTopic);
         messageKey = withoutNul(messageKey);
         errorMessage = withoutNul(errorMessage);
         String eventId = eventIdOf(tryReadEnvelope(payload));
+        if (replay != null && deadLetterEventService.recordReplayFailure(
+                replay, sourceTopic, deadLetterTopic, messageKey, eventId, payload, errorMessage)) {
+            return;
+        }
         if (eventId != null) {
             if (deadLetterEventService.recordAgainIfKnown(sourceTopic, eventId, errorMessage)) {
                 return;

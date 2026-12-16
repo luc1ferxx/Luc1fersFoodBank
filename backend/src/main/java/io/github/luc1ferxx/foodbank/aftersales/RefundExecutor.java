@@ -35,18 +35,17 @@ import java.util.function.Supplier;
  * <ol>
  *     <li>The claim transaction takes the next due refund with FOR UPDATE SKIP LOCKED
  *     ({@link RefundRepository#claimNextDue}): a PROCESSING refund whose lease expired because its executor died or
- *     stalled (RECLAIM), or else a PENDING one whose next attempt is due (CLAIM). Either counts an attempt and leases
- *     the refund for app.after-sales.refund.claim-timeout. Before the gateway is called the refund is checked against
- *     its case and the order's payment (19.4): its case is in REFUNDING, its amount is the case's approved amount, and
- *     the payment it names captured that much at least. A refund that fails the check, or whose lease expired with no
- *     attempt left (19.9), is given up (FAILED) in this transaction instead of being called. When this transaction
+ *     stalled (RECLAIM), or else a PENDING one whose next operation is due (CLAIM). Each lease covers one
+ *     submission or one lookup. Expired leases and uncertain responses are looked up, including on the last
+ *     permitted submission. Before either operation the refund is checked against the case and capture.
+ *     A mismatch gives up the refund for manual review without calling the gateway. When this transaction
  *     fails after the claim (it rolls back), only that refund backs off: in a transaction of its own and at the version
  *     claimed, its next attempt (or its expired lease's end) moves app.after-sales.refund.retry-backoff ahead with the
  *     failure as last_error, and the refunds behind it are still executed. Once app.after-sales.refund.max-claim-failures
  *     claims of a refund failed in a row, the last one gives it up (FAILED) instead, in that transaction.</li>
  *     <li>The gateway is called outside any transaction and waited for at most app.after-sales.refund-gateway.timeout,
  *     which must be shorter than the lease (19.10, checked at startup), so another executor does not reclaim a refund
- *     whose call may still succeed. A timeout, an exception and no answer count as retryable failures. A timed-out
+ *     whose call may still succeed. A timeout, an exception or no answer schedules reconciliation. A timed-out
  *     call is interrupted; if it ignores that, it may still reach the gateway after the refund was reclaimed, which the
  *     gateway's idempotency per gateway_key makes harmless. The calls run on at most
  *     app.after-sales.refund-gateway.max-threads threads ({@link RefundGatewayThreads}), one reserved before each
@@ -64,7 +63,7 @@ import java.util.function.Supplier;
  * holds a case row only inserts a new refund and never waits for an existing one, so no cycle forms.
  *
  * <p>A result that cannot be recorded (its transaction failed) leaves the refund PROCESSING until its lease expires,
- * when it is reclaimed and the gateway called again with the same key. Every refund handled counts once in
+ * when the executor looks up the same key. Every refund handled counts once in
  * onlineorder.aftersales.refunds, after its transaction committed. The gateway threads show as the gauges
  * {@value #GATEWAY_THREADS_BUSY} and {@value #GATEWAY_THREADS_MAX}, and every run that claimed nothing because all of
  * them were held counts in onlineorder.aftersales.refund_gateway.saturated.
@@ -115,6 +114,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
     private final Settings settings;
     private final Supplier<LocalDateTime> clock;
     private final RefundGatewayThreads gatewayThreads;
+    private final RefundGatewayCircuit circuit;
     /**
      * Whether the last run ended because every gateway thread was held, so that only the start and the end of such a
      * stretch are logged.
@@ -137,14 +137,17 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             @Value("${app.after-sales.refund.retry-backoff-max:10m}") Duration retryBackoffMax,
             @Value("${app.after-sales.refund.claim-timeout:60s}") Duration claimTimeout,
             @Value("${app.after-sales.refund.max-claim-failures:10}") int maxClaimFailures,
+            @Value("${app.after-sales.refund.max-reconciliation-attempts:8}") int maxReconciliationAttempts,
             @Value("${app.after-sales.refund-gateway.timeout:10s}") Duration gatewayTimeout,
-            @Value("${app.after-sales.refund-gateway.max-threads:4}") int gatewayThreads
+            @Value("${app.after-sales.refund-gateway.max-threads:4}") int gatewayThreads,
+            @Value("${app.after-sales.refund-gateway.failure-threshold:0}") int threshold,
+            @Value("${app.after-sales.refund-gateway.open-duration:30s}") Duration cooldown
     ) {
         this(refundRepository, caseRepository, orderPaymentRepository, transitions, gateway, metricsService,
                 transactionManager,
                 new Settings(batchSize, maxAttempts, retryBackoff, retryBackoffMax, claimTimeout, gatewayTimeout,
-                        gatewayThreads, maxClaimFailures),
-                LocalDateTime::now);
+                        gatewayThreads, maxClaimFailures, maxReconciliationAttempts),
+                LocalDateTime::now, new RefundGatewayCircuit(threshold, cooldown, System::nanoTime));
     }
 
 
@@ -159,6 +162,17 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             Settings settings,
             Supplier<LocalDateTime> clock
     ) {
+        this(refundRepository, caseRepository, orderPaymentRepository, transitions, gateway, metricsService,
+                transactionManager, settings, clock, new RefundGatewayCircuit(0, Duration.ofSeconds(30), System::nanoTime));
+    }
+
+
+    RefundExecutor(RefundRepository refundRepository, AfterSalesCaseRepository caseRepository,
+                   OrderPaymentRepository orderPaymentRepository, AfterSalesTransitions transitions,
+                   RefundGateway gateway, ApplicationMetricsService metricsService,
+                   PlatformTransactionManager transactionManager, Settings settings,
+                   Supplier<LocalDateTime> clock, RefundGatewayCircuit circuit) {
+        this.circuit = circuit;
         this.refundRepository = refundRepository;
         this.caseRepository = caseRepository;
         this.orderPaymentRepository = orderPaymentRepository;
@@ -205,8 +219,11 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
                 LOGGER.info("A refund gateway thread is free again; due refunds are claimed again");
             }
             Next next;
-            try {
-                next = executeNext(thread);
+            try (var permit = circuit.acquire()) {
+                if (permit == null) {
+                    return handled;
+                }
+                next = executeNext(thread, permit);
             } finally {
                 thread.release();
             }
@@ -230,6 +247,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
 
     @Override
     public void bindTo(MeterRegistry registry) {
+        circuit.bindTo(registry);
         Gauge.builder(GATEWAY_THREADS_BUSY, this, RefundExecutor::busyGatewayThreads)
                 .description("Refund gateway threads running or reserved for a call")
                 .register(registry);
@@ -262,7 +280,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
      * Claims the next due refund and, unless the claim transaction finished it, calls the gateway for it on the
      * reserved thread and records the answer. Counts its outcome.
      */
-    private Next executeNext(RefundGatewayThreads.Reservation thread) {
+    private Next executeNext(RefundGatewayThreads.Reservation thread, RefundGatewayCircuit.Permit permit) {
         AtomicReference<RefundEntity> claimedRow = new AtomicReference<>();
         Claim claim;
         try {
@@ -288,6 +306,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
         RefundGatewayResult result;
         try {
             result = call(thread, claimed);
+            permit.record(result);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             LOGGER.info("Refund {} stopped waiting for the gateway on attempt {}; it is reclaimed after its lease "
@@ -305,6 +324,9 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             outcome = UNRECORDED;
         }
         metricsService.recordAfterSalesRefund(outcome);
+        if (claimed.reconciliationAttempts() != null) {
+            metricsService.recordAfterSalesRefundLookup(outcome);
+        }
         return Next.GO_ON;
     }
 
@@ -329,19 +351,21 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
         RefundStatus status = RefundStatus.valueOf(due.status());
         RefundTrigger trigger = status == RefundStatus.PROCESSING ? RefundTrigger.RECLAIM : RefundTrigger.CLAIM;
         Decision<RefundStatus, RefundTrigger> decision = decide(status, trigger, due, now);
-        if (decision instanceof Decision.Rejected<RefundStatus, RefundTrigger> rejected
-                && RefundStateMachine.ATTEMPTS_LEFT.equals(rejected.guard())) {
-            // Section 19.9: the last attempt's executor died or stalled; its call may have refunded, which an admin
-            // retry finds out (the gateway answers the same key with the same refund).
-            giveUp(due, status, "The lease of attempt " + due.attempts() + " expired without a result and no "
-                    + "attempt is left", due.attempts(), now);
-            return new Claim(null, FAILED);
-        }
         if (!(decision instanceof Decision.Apply<RefundStatus, RefundTrigger>)) {
             LOGGER.warn("Refund {} was claimed in {} but {} was not applied: {}", due.id(), status, trigger, decision);
             return new Claim(null, SKIPPED);
         }
-        int attempts = due.attempts() + 1;
+        // The executor might have died after the provider committed. No further submission is allowed
+        // until an authoritative lookup of the same key rules out a credit.
+        boolean lookup = trigger == RefundTrigger.RECLAIM || due.reconciliationAttempts() != null
+                || due.attempts() >= settings.maxAttempts();
+        int attempts = lookup ? due.attempts() : due.attempts() + 1;
+        int previousLookups = Objects.requireNonNullElse(due.reconciliationAttempts(), 0);
+        if (previousLookups >= settings.maxReconciliationAttempts()) {
+            giveUp(due, RefundStatus.PROCESSING, "Unknown outcome after " + previousLookups
+                    + " lookups without a recorded result. Check the gateway manually", attempts, now);
+            return new Claim(null, FAILED);
+        }
         String mismatch = mismatch(due);
         if (mismatch != null) {
             // Given up after the claim, without calling the gateway: CLAIM or RECLAIM, then GIVE_UP from PROCESSING.
@@ -349,7 +373,8 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             return new Claim(null, FAILED);
         }
         RefundEntity claimed = refundRepository.save(moved(due, RefundStatus.PROCESSING, attempts, null,
-                now.plus(settings.claimTimeout()), null, due.lastError(), null, now));
+                now.plus(settings.claimTimeout()), null, due.lastError(), null, now,
+                lookup ? previousLookups + 1 : null));
         return new Claim(claimed, null);
     }
 
@@ -365,6 +390,10 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
         Money amount = Money.of(refund.amount(), refund.currency());
         AfterSalesCaseEntity refundCase = caseRepository.findById(refund.caseId())
                 .orElseThrow(() -> new IllegalStateException("Refund " + refund.id() + " has no case"));
+        if (!refund.orderId().equals(refundCase.orderId()) || !refund.customerId().equals(refundCase.customerId())
+                || !refund.gatewayKey().equals(AfterSalesTransitions.GATEWAY_KEY_PREFIX + refundCase.id())) {
+            return "The refund does not match the order, customer or gateway key of case " + refundCase.id();
+        }
         if (!AfterSalesStatus.REFUNDING.name().equals(refundCase.status())) {
             return "Case " + refundCase.id() + " is " + refundCase.status() + ", not REFUNDING";
         }
@@ -376,6 +405,9 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
         OrderPaymentEntity payment = orderPaymentRepository.findByOrderId(refund.orderId()).orElse(null);
         if (payment == null) {
             return "Order " + refund.orderId() + " has no captured payment";
+        }
+        if (!refund.customerId().equals(payment.customerId()) || !OrderPaymentEntity.CAPTURED.equals(payment.status())) {
+            return "The payment is not a capture for the customer of this refund";
         }
         if (!payment.providerReference().equals(refund.paymentReference())) {
             return "The refund names the payment " + refund.paymentReference() + " but order " + refund.orderId()
@@ -468,19 +500,21 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
                 claimed.gatewayKey(),
                 claimed.orderId(),
                 Money.of(claimed.amount(), claimed.currency()),
-                claimed.attempts(),
+                // An admin retry starts at zero. The preliminary lookup uses the prospective first attempt.
+                Math.max(1, claimed.attempts()),
                 claimed.paymentReference()
         );
-        RefundGatewayThreads.Call call = thread.submit(() -> gateway.refund(request));
+        RefundGatewayThreads.Call call = thread.submit(() ->
+                claimed.reconciliationAttempts() == null ? gateway.refund(request) : gateway.lookup(request));
         try {
             RefundGatewayResult result = call.get(settings.gatewayTimeout());
             return result == null
-                    ? new RefundGatewayResult.RetryableFailure("The refund gateway answered nothing")
+                    ? new RefundGatewayResult.Unknown("The refund gateway answered nothing")
                     : result;
         } catch (TimeoutException ex) {
             // Interrupted; a call that ignores it keeps its thread until it returns.
             call.cancel();
-            return new RefundGatewayResult.RetryableFailure(
+            return new RefundGatewayResult.Unknown(
                     "The refund gateway did not answer within " + settings.gatewayTimeout().toMillis() + " ms");
         } catch (ExecutionException ex) {
             Throwable failure = ex.getCause();
@@ -488,7 +522,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
                 // Not a gateway answer: the refund stays leased and is reclaimed once the lease ends.
                 throw error;
             }
-            return new RefundGatewayResult.RetryableFailure(String.valueOf(failure));
+            return new RefundGatewayResult.Unknown(String.valueOf(failure));
         } catch (InterruptedException ex) {
             call.cancel();
             throw ex;
@@ -528,17 +562,33 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
                     locked.currency(), succeeded.providerReference());
             return SUCCEEDED;
         }
-        if (result instanceof RefundGatewayResult.RetryableFailure retryable
-                && decide(status, RefundTrigger.RETRY_LATER, locked, now)
+        boolean lookup = locked.reconciliationAttempts() != null;
+        boolean absent = lookup && result instanceof RefundGatewayResult.NotFound;
+        boolean rejected = !lookup && result instanceof RefundGatewayResult.RetryableFailure;
+        if ((absent || rejected) && decide(status, RefundTrigger.RETRY_LATER, locked, now)
                 instanceof Decision.Apply<RefundStatus, RefundTrigger>) {
-            LocalDateTime nextAttemptAt = now.plus(backoff(locked.attempts()));
-            refundRepository.save(moved(locked, RefundStatus.PENDING, locked.attempts(), nextAttemptAt, null, null,
-                    truncate(retryable.error()), null, now));
-            LOGGER.warn("Refund {} of case {} failed on attempt {} of {}: {}; retrying at {}", locked.id(),
-                    locked.caseId(), locked.attempts(), settings.maxAttempts(), retryable.error(), nextAttemptAt);
+            // A lookup already waited through the ambiguity backoff. A new submission takes a fresh claim
+            // and version, so a worker that lost the lease cannot issue it.
+            LocalDateTime next = absent ? now : now.plus(backoff(locked.attempts()));
+            refundRepository.save(moved(locked, RefundStatus.PENDING, locked.attempts(), next, null, null,
+                    truncate(failure(result)), null, now));
             return RETRIED;
         }
-        // A permanent failure, or a retryable one with the attempts used up.
+        if (!(result instanceof RefundGatewayResult.PermanentFailure) && !rejected) {
+            int lookups = Objects.requireNonNullElse(locked.reconciliationAttempts(), 0);
+            if (lookups < settings.maxReconciliationAttempts()) {
+                requireApplied(decide(status, RefundTrigger.DEFER_RECONCILIATION, locked, now), locked);
+                LocalDateTime next = now.plus(backoff(lookups + 1));
+                refundRepository.save(moved(locked, RefundStatus.PENDING, locked.attempts(), next, null, null,
+                        truncate(failure(result)), null, now, lookups));
+                LOGGER.warn("Refund {} needs reconciliation after submission {} and {} lookup(s), next lookup at {}",
+                        locked.id(), locked.attempts(), lookups, next);
+                return RETRIED;
+            }
+            giveUp(locked, status, "Unknown outcome after " + lookups + " lookups. Check the gateway manually: "
+                    + failure(result), locked.attempts(), now);
+            return FAILED;
+        }
         giveUp(locked, status, failure(result), locked.attempts(), now);
         return FAILED;
     }
@@ -595,6 +645,12 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
         if (result instanceof RefundGatewayResult.RetryableFailure retryable) {
             return retryable.error();
         }
+        if (result instanceof RefundGatewayResult.Unknown unknown) {
+            return unknown.error();
+        }
+        if (result instanceof RefundGatewayResult.NotFound) {
+            return "No credit found for this gateway key";
+        }
         return ((RefundGatewayResult.PermanentFailure) result).error();
     }
 
@@ -619,6 +675,23 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             LocalDateTime succeededAt,
             LocalDateTime now
     ) {
+        return moved(current, status, attempts, nextAttemptAt, claimedUntil, providerReference, lastError, succeededAt,
+                now, null);
+    }
+
+
+    private static RefundEntity moved(
+            RefundEntity current,
+            RefundStatus status,
+            int attempts,
+            LocalDateTime nextAttemptAt,
+            LocalDateTime claimedUntil,
+            String providerReference,
+            String lastError,
+            LocalDateTime succeededAt,
+            LocalDateTime now,
+            Integer reconciliationAttempts
+    ) {
         return new RefundEntity(
                 current.id(),
                 current.caseId(),
@@ -637,7 +710,9 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
                 current.version(),
                 current.createdAt(),
                 now,
-                succeededAt
+                succeededAt,
+                0,
+                reconciliationAttempts
         );
     }
 
@@ -647,7 +722,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
      * the poller's batch size), checked at startup.
      *
      * @param batchSize        refunds handled per run at most; at least 1
-     * @param maxAttempts      gateway calls a refund may make, reclaims included, before it is given up
+     * @param maxAttempts      submission attempts before only lookups are allowed
      * @param retryBackoff     the wait after the first failed attempt; it doubles with every further one. Also the
      *                         wait after a claim that failed before its call
      * @param retryBackoffMax  the longest wait between attempts
@@ -657,6 +732,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
      *                         least 1
      * @param maxClaimFailures the claims of a refund that may fail in a row after the claim, before any call, until
      *                         the last one gives the refund up; at least 1
+     * @param maxReconciliationAttempts lookup claims allowed per unknown outcome, independent of submissions
      */
     record Settings(
             int batchSize,
@@ -666,7 +742,8 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             Duration claimTimeout,
             Duration gatewayTimeout,
             int gatewayThreads,
-            int maxClaimFailures
+            int maxClaimFailures,
+            int maxReconciliationAttempts
     ) {
 
         /**
@@ -683,6 +760,9 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
             if (gatewayThreads < 1) {
                 throw new IllegalArgumentException(
                         "app.after-sales.refund-gateway.max-threads must be at least 1, got " + gatewayThreads);
+            }
+            if (maxReconciliationAttempts < 1) {
+                throw new IllegalArgumentException("app.after-sales.refund.max-reconciliation-attempts must be at least 1");
             }
             if (maxClaimFailures < 1) {
                 throw new IllegalArgumentException(
@@ -714,7 +794,7 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
                 int gatewayThreads
         ) {
             this(batchSize, maxAttempts, retryBackoff, retryBackoffMax, claimTimeout, gatewayTimeout, gatewayThreads,
-                    DEFAULT_MAX_CLAIM_FAILURES);
+                    DEFAULT_MAX_CLAIM_FAILURES, 8);
         }
 
 

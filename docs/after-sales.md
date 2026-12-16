@@ -7,7 +7,7 @@ cancelled is refunded through the same cases. The module is `io.github.luc1ferxx
 `fulfilment.merchant` and the customer notifications in `fulfilment.notification`. Migrations: `V12` (the tables,
 `order_payments` included), `V12_1` (currency checks, Java), `V12_2` (idempotency records bound to a case) and
 `V12_3` (a refund's failed claims in a row) and `V12_4` (`orders.picked_up_at`, the pickup that makes a customer's
-cancel refund only a share). Design
+cancel refund only a share). `V19` adds gateway receipts and refund reconciliation. Design
 and the record of what was built: [ADR 0002](adr/0002-after-sales-state-machine.md). To try it on H2, see
 [After-sales demo](#after-sales-demo).
 
@@ -69,6 +69,7 @@ stateDiagram-v2
     [*] --> PENDING
     PENDING --> PROCESSING: CLAIM
     PROCESSING --> PROCESSING: RECLAIM
+    PROCESSING --> PENDING: DEFER_RECONCILIATION
     PROCESSING --> SUCCEEDED: SUCCEED
     PROCESSING --> PENDING: RETRY_LATER
     PROCESSING --> FAILED: GIVE_UP
@@ -138,13 +139,25 @@ total requested, and its refund of what it approves (resolution `ORDER_CANCELLED
 pickup for a customer's cancel, which approves `AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT` (50) of it, half-even, and
 opens nothing when that is 0.00. A failure there rolls the cancel back.
 
+Pickup and cancellation use the same order row lock. The table shows what happens to an accepted order with a
+captured payment of 16.09 USD and one reserved item at the default refund share.
+
+| First commit | Customer's refund | Reserved stock | Rider's pickup |
+| --- | --- | --- | --- |
+| Pickup | 8.04 USD | Stays consumed | Succeeds even if Kafka is down |
+| Cancellation | 16.09 USD | Returned once | Rejected with `409 DELIVERY_STATUS_CONFLICT` even if the delivery still reads `ASSIGNED` |
+
+The pickup command stores `orders.picked_up_at` in the [delivery transaction](fulfilment.md#pickup-and-cancellation).
+The refund amount and the stock decision use that same timestamp. An admin cancellation still refunds the full
+payment even after pickup, without returning the consumed stock.
+
 - **It needs an `order_payments` row.** `POST /payments/checkout` records the capture (`CAPTURED`, a `SIMPAY-`
   reference) in the transaction that creates the `PAID` order. `POST /cart/checkout` creates a `PLACED` order without
   one, so an order an admin later moved to `PAID` has none, nor do orders paid before V12. Such an order, or one with a
   total of 0.00, is cancelled without a case (a missing capture is logged as a WARN) and keeps the old cancellation
-  notices; with a capture above 0.00 every cancellation notice says the payment will be refunded automatically, and
-  a customer's cancel after the pickup says how much ("8.04 USD of your 16.09 USD payment will be refunded
-  automatically.", or that nothing is).
+  notices. For a positive refund the cancellation notice says the payment will be refunded automatically.
+  A customer's cancellation after pickup names the amount ("8.04 USD of your 16.09 USD payment will be refunded
+  automatically.") or says that nothing will be refunded if the share rounds to zero.
 - A refund above the capture still opens the case, logs a WARN and counts
   `onlineorder.aftersales.cancellations.undercaptured`; the refund executor then gives that refund up before calling
   the gateway (see below), for support to refund by hand.
@@ -152,41 +165,62 @@ opens nothing when that is 0.00. A failure there rolls the cancel back.
 
 ## Refund execution
 
-A refund is inserted `PENDING` and due at once when its case enters `REFUNDING`: exactly the approved amount, against
-the order's payment (`payment_reference`), with the gateway key `after-sales-case:{caseId}`, the same for every
-attempt. The poller's refund job (`RefundExecutor`) takes one refund at a time in three parts:
+A case entering `REFUNDING` creates a due `PENDING` refund of the approved amount against the captured payment.
+Each submission, lookup and admin retry uses the same gateway key, `after-sales-case:{caseId}`.
 
-1. **Claim** (a transaction, `FOR UPDATE SKIP LOCKED`): a `PROCESSING` refund whose lease expired first (`RECLAIM`),
-   otherwise a due `PENDING` one (`CLAIM`). Either counts as an attempt and leases the refund for `claim-timeout`.
-   Before any money moves the refund is checked once more: its case is `REFUNDING`, its amount is the case's approved
-   amount, it names the order's payment, and that payment captured at least as much. A refund that fails the check, or
-   whose lease expired on its last attempt, becomes `FAILED` without a gateway call.
-2. **Gateway call**, outside any transaction, waited for at most `refund-gateway.timeout` (which must be shorter than
-   `claim-timeout`, checked at startup) on at most `refund-gateway.max-threads` threads. While every thread is held by
-   a call that outlived its timeout, nothing is claimed.
-3. **Record** (a transaction, the refund's row lock): a success makes the refund `SUCCEEDED` and the case `REFUNDED`
-   (`REFUND_SUCCEEDED`, `aftersales.case_refunded`); a retryable failure moves it back to `PENDING` after
-   `retry-backoff` x 2^(attempts - 1), at most `retry-backoff-max`, while fewer than `max-attempts` were made; a
-   permanent failure, or one with no attempt left, makes it `FAILED` with its `last_error`. A result for a refund that
-   another executor reclaimed meanwhile is discarded. A claim transaction that fails backs only that refund off by
-   `retry-backoff`, without using an attempt; once `max-claim-failures` of its claims failed in a row, the last one
-   gives it up (`FAILED`, attempts unchanged) instead of backing it off again. Any other step of the refund starts
-   that count over.
+For example, the gateway credits 8.04 USD on the last allowed submission and its response is lost. The refund
+executor schedules a lookup. When the gateway confirms that credit, the executor marks the refund `SUCCEEDED`
+and the case `REFUNDED`, with one history entry and one `aftersales.case_refunded` event. No further money moves.
 
-A `FAILED` refund leaves its case in `REFUNDING` until an operator acts: `GET /admin/refunds` (by default the
-`FAILED` ones) shows `last_error`, which customers never see, and `POST /admin/refunds/{refundId}/retry` moves the
-refund back to `PENDING`, due at once, with its attempts starting over (audited as `refund.retry`; a refund already
-`PENDING` is returned unchanged, any other status is `409 REFUND_STATUS_CONFLICT`). The gateway must be idempotent per
-gateway key, so a retry after an attempt that did refund gets the same refund back instead of paying twice.
+### Submission and lookup
 
-The gateway here is `SimulatedRefundGateway`. It refunds every request with the reference `SIMREF-` followed by the
-first 20 hex digits of the SHA-256 of the gateway key (so the same key always gets the same refund), and fails the
-first `refund-gateway.fail-first-attempts` attempts of every refund with a retryable "simulated gateway timeout". It
-never fails permanently. A real provider would implement `RefundGateway`. Case ids are unique only within one
-database, so after a restore from an older backup, or in a second environment on the same gateway account, a new case
-can repeat an earlier case's key, and the provider would answer its refund as a replay of the earlier one instead of
-paying it. Before a real provider is connected, the key must also carry something unique to the database or
-environment.
+1. **Claim.** A short transaction takes an expired `PROCESSING` lease first (`RECLAIM`) or a due `PENDING` refund
+   (`CLAIM`) with `FOR UPDATE SKIP LOCKED`. The executor checks the case, order, customer, payment reference,
+   approved amount, currency and capture before contacting the gateway. A mismatch goes to `FAILED` for review.
+   A successful claim takes a lease for `claim-timeout` and increments the row version.
+2. **Gateway.** One claim covers one submission or one lookup outside the business transaction. Both operations
+   use the same bounded threads and timeout. When all threads are still busy, the executor claims nothing.
+3. **Record.** A second transaction locks the refund and discards the result if the claimed version has changed.
+   A verified success also locks the case and takes `REFUND_SUCCEEDED` through `AfterSalesTransitions`. A local
+   rollback undoes all three changes to the case, history and outbox and leaves the refund leased. The next
+   executor looks up the original key after expiry, including on the last submission.
+
+`refunds.reconciliation_attempts` tracks an uncertain outcome without adding a public status. A null value is
+normal processing. Zero schedules the first lookup and a positive number counts lookup claims. A pending lookup
+uses the same due-time index as a submission. Expiry of a processing lease always requires a lookup.
+
+| Gateway outcome | Next action |
+| --- | --- |
+| Verified credit | Commit the refund and case together. |
+| Timeout, exception, missing reply or unconfirmed lookup | Schedule a lookup with exponential backoff (`DEFER_RECONCILIATION`). |
+| Lookup found no credit and submissions remain | Schedule a new submission with the original key under a fresh lease (`RETRY_LATER`). |
+| Lookup found no credit after the last permitted submission | Keep checking within the lookup budget in case the credit arrives late. |
+| Provider explicitly rejected the submission as retryable without moving money | Retry with exponential backoff while submissions remain. |
+| Receipt mismatch, permanent refusal or exhausted budget | Mark the refund `FAILED` for manual review and leave the case `REFUNDING`. |
+
+Both budgets start at eight by default. Backoff starts at `retry-backoff`, doubles and is capped at
+`retry-backoff-max`. A claim transaction that rolls back backs off only that refund by `retry-backoff` without
+using a submission or lookup. After `max-claim-failures` consecutive failed claims the refund goes to `FAILED`.
+
+`GET /admin/refunds` defaults to failed refunds and includes `last_error`, which customers never see. Check the
+receipt before intervening. `POST /admin/refunds/{refundId}/retry` resets both budgets, makes a lookup due at once
+and audits `refund.retry`. A repeat while pending returns the same refund unchanged. Any other status gives
+`409 REFUND_STATUS_CONFLICT`. A mismatch that remains after an admin retry still requires manual review.
+
+### Simulated provider and rollout
+
+`SimulatedRefundGateway` writes `simulated_refund_ledger` in an independent primary transaction. The ledger shares
+the application's database and survives an executor restart on PostgreSQL. The in-memory H2 profile loses both
+sets of tables when the application exits. Unique keys enforce one credit per gateway key and per payment
+reference, consistent with the single refund per order. A repeated submission reads the existing receipt.
+The gateway checks order ID, payment reference, amount, currency and the expected `SIMREF-` reference (the first
+20 hex digits of the key's SHA-256). Conflicting receipts require manual review.
+
+Stop old refund pollers before applying V19. The migration copies earlier successful simulations into the
+ledger. Earlier failed refunds still need an admin retry. Once all writers support lookups, resume the pollers.
+An old executor would ignore the lookup marker. A real provider needs durable per-key idempotency and lookup,
+including a way to distinguish a missing record from an unavailable lookup. Give each environment and restored
+database a distinct key namespace before connecting a shared provider account, since case IDs can repeat.
 
 ## After-sales APIs
 
@@ -277,16 +311,18 @@ others:
 | `app.after-sales.poller.batch-size` (`AFTER_SALES_POLL_BATCH_SIZE`) | `100` | Cases fired, and refunds executed, per tick |
 | `app.after-sales.poller.retry-backoff` (`AFTER_SALES_DEADLINE_RETRY_BACKOFF`) | `30s` | Delay before a deadline whose firing failed is tried again |
 | `app.after-sales.poller.tick-budget` (`AFTER_SALES_POLL_TICK_BUDGET`) | `5s` | Time a tick may spend claiming, deadlines and refunds together (one item at least each) |
-| `app.after-sales.refund.max-attempts` (`AFTER_SALES_REFUND_MAX_ATTEMPTS`) | `8` | Gateway calls before a refund is given up (a reclaim counts) |
+| `app.after-sales.refund.max-attempts` (`AFTER_SALES_REFUND_MAX_ATTEMPTS`) | `8` | Submission attempts per refund, excluding lookups |
+| `app.after-sales.refund.max-reconciliation-attempts` (`AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS`) | `8` | Lookup claims per uncertain outcome |
 | `app.after-sales.refund.retry-backoff` (`AFTER_SALES_REFUND_RETRY_BACKOFF`) | `10s` | First wait after a failed call, doubling per attempt; also the back-off of a failed claim |
 | `app.after-sales.refund.retry-backoff-max` (`AFTER_SALES_REFUND_RETRY_BACKOFF_MAX`) | `10m` | Longest wait between attempts |
 | `app.after-sales.refund.claim-timeout` (`AFTER_SALES_REFUND_CLAIM_TIMEOUT`) | `60s` | Lease of a claimed refund |
 | `app.after-sales.refund.max-claim-failures` (`AFTER_SALES_REFUND_MAX_CLAIM_FAILURES`) | `10` | Failed claims in a row before a refund is given up (no attempt used up) |
 | `app.after-sales.refund-gateway.timeout` (`AFTER_SALES_REFUND_GATEWAY_TIMEOUT`) | `10s` | Wait for one gateway call; must be shorter than `claim-timeout` |
 | `app.after-sales.refund-gateway.max-threads` (`AFTER_SALES_REFUND_GATEWAY_MAX_THREADS`) | `4` | Gateway calls running at once, timed-out ones included |
-| `app.after-sales.refund-gateway.fail-first-attempts` (`AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS`) | `0` | Simulated gateway: fail the first N attempts of every refund (retryable) |
+| `app.after-sales.refund-gateway.fail-first-attempts` (`AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS`) | `0` | Reject the first N simulated submissions before crediting |
+| `app.after-sales.refund-gateway.lose-first-response` (`AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE`) | `false` | Lose the response after a new simulated credit commits |
 
-Startup refuses a time limit, back-off or budget that is not positive, `max-attempts`, `max-claim-failures` or
+Startup refuses a time limit, back-off or budget that is not positive, `max-attempts`, `max-reconciliation-attempts`, `max-claim-failures` or
 `max-threads` below 1, a negative `fail-first-attempts`, `retry-backoff-max` below `retry-backoff`, and a gateway
 timeout not shorter than `claim-timeout`. `poller.interval` and `poller.batch-size` are not checked: an interval below
 1 ms runs as 1 ms, a batch size below 1 as 1. The `demo` profile (`application-demo.yml`) sets the demo values above.
@@ -301,6 +337,8 @@ Metrics (tag values are lower case):
   refused (only when the clock went back), `failed` one that rolled back and backs off.
 - `onlineorder.aftersales.refunds{outcome=succeeded|retried|failed|superseded|unrecorded|skipped|backed_off}`:
   `failed` refunds wait for an admin retry; `backed_off` is a claim transaction that failed.
+- `onlineorder.aftersales.refund_lookups{outcome}` counts lookups within the refund totals above.
+  A `succeeded` lookup completed a previously unconfirmed refund.
 - `onlineorder.aftersales.refund_gateway.threads.busy` and `.threads.max` (gauges), and
   `onlineorder.aftersales.refund_gateway.saturated`: runs that claimed nothing because every gateway thread was held by
   a call past its timeout (alert `OnlineOrderRefundGatewaySaturated`).
@@ -339,6 +377,12 @@ refund gateway.
 Add `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS=2` to watch the refund fail twice and back off (10 s, then 20 s)
 before it succeeds. The same steps work in the UI (`npm start`): the admin console's "Order tools" for step 2 and the
 order list's "Request a refund" for step 3.
+
+To reproduce an ambiguous payment result, set `AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE=true` and
+`AFTER_SALES_REFUND_MAX_ATTEMPTS=1` at startup. Pay and cancel an order. The first credit commits while
+the refund returns to `PENDING` for a lookup. After the default 10-second backoff, check that the case reads
+`REFUNDED` and the refund still has `attempts=1`. In this demo, the ledger and the refund each have one row
+for the key.
 
 What `h2` cannot show: with Kafka off there is no outbox publisher and no consumer. The merchant's after-sales inbox is
 filled from `after-sales-events`, so it stays empty and merchants cannot answer a request (their commands are `404`);

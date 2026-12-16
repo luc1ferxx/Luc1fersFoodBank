@@ -13,7 +13,7 @@ import java.util.Objects;
  * @param gatewayKey       the idempotency key, the same for every attempt of a refund ("after-sales-case:" + case id)
  * @param orderId          the order whose payment is refunded
  * @param amount           the amount to refund, the case's approved amount, more than zero
- * @param attempt          the number of this call among the refund's attempts, from 1 (a reclaim counts as one)
+ * @param attempt          submission number, from 1. Lookups ignore it and only read the gateway key.
  * @param paymentReference the capture to refund (order_payments.provider_reference)
  */
 public record RefundGatewayRequest(

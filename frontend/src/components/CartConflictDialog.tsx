@@ -3,9 +3,8 @@ import type { CartState } from "../hooks/useCart";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 /**
- * Shown when an add was refused with 409 CART_RESTAURANT_CONFLICT: offers to clear
- * the cart (DELETE /cart) and add the item again. Clearing waits while a checkout of
- * that cart is in flight, like the cart's own Clear cart button.
+ * A confirmed restaurant switch replaces the displayed cart in one guarded POST.
+ * Wait for an in-flight checkout to finish before accepting confirmation.
  */
 export function CartConflictDialog({
   cart,
@@ -28,7 +27,7 @@ export function CartConflictDialog({
     <ConfirmDialog
       title="Start a new cart?"
       confirmLabel="Clear cart & add"
-      pendingLabel="Clearing cart..."
+      pendingLabel="Switching restaurants..."
       pending={cart.conflictPending}
       confirmDisabled={checkoutPending}
       error={cart.conflictError}

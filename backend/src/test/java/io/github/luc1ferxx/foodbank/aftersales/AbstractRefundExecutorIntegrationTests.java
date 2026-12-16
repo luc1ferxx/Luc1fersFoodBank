@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.aftersales;
 
 
+import io.github.luc1ferxx.foodbank.audit.AuditActor;
 import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.contract.EventContracts;
@@ -18,6 +19,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -102,6 +105,12 @@ abstract class AbstractRefundExecutorIntegrationTests {
 
     @Autowired
     RefundExecutor refundExecutor;
+
+    @Autowired
+    SimulatedRefundLedger ledger;
+
+    @Autowired
+    AfterSalesAdminService admin;
 
     @Autowired
     EventContracts eventContracts;
@@ -246,7 +255,7 @@ abstract class AbstractRefundExecutorIntegrationTests {
 
     /**
      * An executor that died after its claim leaves the refund PROCESSING; once the lease ran out the next executor
-     * reclaims it as another attempt and calls the gateway with the same key. A lease still running is left alone.
+     * checks the key before resubmission. A lease still running is left alone.
      */
     @Test
     void expiredLease_shouldBeReclaimedWithTheSameGatewayKey() {
@@ -258,8 +267,8 @@ abstract class AbstractRefundExecutorIntegrationTests {
         LocalDateTime leaseEnd = LocalDateTime.now().plusDays(1).withNano(0);
         leaseAsIfClaimed(refundOf(leased.id()).id(), 1, leaseEnd);
 
-        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
-
+        Assertions.assertEquals(2, refundExecutor.runDueRefunds(), "a lookup then a submission");
+        Mockito.verify(gateway).lookup(request(stalled, 1));
         assertSucceeded(abandoned, 2);
         Mockito.verify(gateway).refund(new RefundGatewayRequest(stalled.gatewayKey(), abandoned.orderId(),
                 Money.of(abandoned.approvedAmount(), abandoned.currency()), 2, stalled.paymentReference()));
@@ -270,26 +279,165 @@ abstract class AbstractRefundExecutorIntegrationTests {
     }
 
 
-    /**
-     * Section 19.9: an expired lease with the attempts used up is not reclaimed but given up, without another call;
-     * the case stays in REFUNDING.
-     */
     @Test
-    void expiredLease_withTheAttemptsUsedUp_shouldBeGivenUpWithoutACall() {
+    void expiredLastAttempt_withNoCredit_shouldBoundLookupsAndEscalateWithoutAnotherSubmission() {
         Customer erin = customer("refund-exhausted-");
         AfterSalesCaseEntity refunding = cancelledCase(erin);
         RefundEntity stalled = refundOf(refunding.id());
+        int limit = refundExecutor.settings().maxReconciliationAttempts();
         leaseAsIfClaimed(stalled.id(), refundExecutor.settings().maxAttempts(), LocalDateTime.now().minusSeconds(1));
-        double failedBefore = refundCount(RefundExecutor.FAILED);
 
-        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+        for (int lookup = 1; lookup <= limit; lookup++) {
+            Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+            if (lookup < limit) {
+                RefundEntity pending = refundOf(refunding.id());
+                Assertions.assertEquals("PENDING", pending.status());
+                Assertions.assertEquals(lookup, pending.reconciliationAttempts());
+                Assertions.assertEquals(0, refundExecutor.runDueRefunds(), "backoff before next lookup");
+                makeDue(stalled.id());
+            }
+        }
 
-        Assertions.assertEquals("FAILED|8|The lease of attempt 8 expired without a result and no attempt is left|null",
-                state(refundOf(refunding.id())));
+        RefundEntity failed = refundOf(refunding.id());
+        Assertions.assertEquals("FAILED", failed.status());
+        Assertions.assertTrue(failed.lastError().contains("Check the gateway manually"));
+        Mockito.verify(gateway, Mockito.times(limit)).lookup(request(stalled, 8));
         Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
         Assertions.assertEquals("REFUNDING", reload(refunding.id()).status());
-        Assertions.assertEquals(failedBefore + 1, refundCount(RefundExecutor.FAILED));
         Assertions.assertEquals(0, refundExecutor.runDueRefunds());
+    }
+
+
+    @Test
+    void responseLostAfterLastCredit_shouldReconcileAfterExecutorRestart() {
+        AfterSalesCaseEntity refunding = cancelledCase(customer("refund-lost-"));
+        RefundEntity refund = refundOf(refunding.id());
+        jdbcTemplate.update("UPDATE refunds SET attempts = 7 WHERE id = ?", refund.id());
+        RefundExecutor first = executor(new SimulatedRefundGateway(ledger, 0, true), transitions);
+        try {
+            Assertions.assertEquals(1, first.runDueRefunds());
+        } finally {
+            first.destroy();
+        }
+        RefundEntity unknown = refundOf(refunding.id());
+        Assertions.assertEquals("PENDING", unknown.status());
+        Assertions.assertEquals(8, unknown.attempts());
+        Assertions.assertEquals(0, unknown.reconciliationAttempts());
+        Assertions.assertEquals("REFUNDING", reload(refunding.id()).status());
+        assertOneCredit(refund);
+        makeDue(refund.id());
+
+        double before = meterRegistry.counter("onlineorder.aftersales.refund_lookups", "outcome", "succeeded").count();
+        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+        Assertions.assertEquals(before + 1, meterRegistry.counter(
+                "onlineorder.aftersales.refund_lookups", "outcome", "succeeded").count());
+        Mockito.verify(gateway).lookup(request(refund, 8));
+        Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
+        assertSucceeded(refunding, 8);
+        assertOneCredit(refund);
+    }
+
+
+    @Test
+    void caseCommitFailureOnFinalAttempt_shouldRollBackHistoryAndEventButKeepCredit() {
+        AfterSalesCaseEntity refunding = cancelledCase(customer("refund-rollback-"));
+        RefundEntity refund = refundOf(refunding.id());
+        jdbcTemplate.update("UPDATE refunds SET attempts = 7 WHERE id = ?", refund.id());
+        AfterSalesTransitions failing = Mockito.mock(AfterSalesTransitions.class);
+        Mockito.doAnswer(invocation -> {
+            transitions.fire(invocation.getArgument(0), invocation.getArgument(1));
+            throw new IllegalStateException("lost the database at commit");
+        }).when(failing).fire(Mockito.any(), Mockito.any());
+        RefundExecutor first = executor(gateway, failing);
+        try {
+            Assertions.assertEquals(1, first.runDueRefunds());
+        } finally {
+            first.destroy();
+        }
+        Mockito.verify(failing).fire(Mockito.any(), Mockito.any());
+        assertOneCredit(refund);
+        Assertions.assertEquals("PROCESSING|8|null|null", state(refundOf(refunding.id())));
+        Assertions.assertEquals(refunding, reload(refunding.id()));
+        Assertions.assertEquals(List.of("aftersales.case_opened"), eventTypes(refunding.id()));
+        jdbcTemplate.update("UPDATE refunds SET claimed_until = ? WHERE id = ?", LocalDateTime.now().minusMinutes(1),
+                refund.id());
+
+        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+        Mockito.verify(gateway).refund(request(refund, 8));
+        Mockito.verify(gateway).lookup(request(refund, 8));
+        assertSucceeded(refunding, 8);
+        assertOneCredit(refund);
+    }
+
+
+    @ParameterizedTest
+    @ValueSource(strings = {"amount = 0.01", "currency = 'EUR'", "currency = 'ZZZ'", "payment_reference = 'other'",
+            "provider_reference = 'wrong'", "order_id = -1"})
+    void differentReceipt_shouldStayForManualReviewEvenAfterAdminRetry(String corruption) {
+        Customer customer = customer("refund-drift-");
+        AfterSalesCaseEntity refunding = cancelledCase(customer);
+        RefundEntity refund = refundOf(refunding.id());
+        Assertions.assertInstanceOf(RefundGatewayResult.Succeeded.class, gateway.refund(request(refund, 1)));
+        jdbcTemplate.update("UPDATE simulated_refund_ledger SET " + corruption + " WHERE gateway_key = ?",
+                refund.gatewayKey());
+        leaseAsIfClaimed(refund.id(), 1, LocalDateTime.now().minusMinutes(1));
+        Mockito.clearInvocations(gateway);
+
+        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+        Assertions.assertEquals("FAILED", refundOf(refunding.id()).status());
+        admin.retryRefund(refund.id(), AuditActor.admin(customer.id()));
+        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+
+        RefundEntity failed = refundOf(refunding.id());
+        Assertions.assertEquals("FAILED", failed.status());
+        Assertions.assertTrue(failed.lastError().contains("receipt mismatch"));
+        Assertions.assertEquals("REFUNDING", reload(refunding.id()).status());
+        Assertions.assertEquals(List.of("aftersales.case_opened"), eventTypes(refunding.id()));
+        Mockito.verify(gateway, Mockito.times(2)).lookup(Mockito.any());
+        Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
+        assertOneCredit(refund);
+    }
+
+
+    @Test
+    void simulatedCredit_shouldSurviveCallerRollbackAndRejectConflictingKeysOrAmounts() {
+        AfterSalesCaseEntity refunding = cancelledCase(customer("refund-independent-"));
+        RefundEntity refund = refundOf(refunding.id());
+        RefundGatewayRequest request = request(refund, 1);
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            Assertions.assertInstanceOf(RefundGatewayResult.Succeeded.class, gateway.refund(request));
+            tx.setRollbackOnly();
+        });
+
+        Assertions.assertEquals(gateway.lookup(request), gateway.refund(request));
+        Assertions.assertInstanceOf(RefundGatewayResult.PermanentFailure.class, gateway.refund(
+                new RefundGatewayRequest(request.gatewayKey(), request.orderId(), Money.of("0.01", "USD"), 2,
+                        request.paymentReference())));
+        Assertions.assertInstanceOf(RefundGatewayResult.PermanentFailure.class, gateway.refund(
+                new RefundGatewayRequest(request.gatewayKey() + "-other", request.orderId(), request.amount(), 2,
+                        request.paymentReference())));
+        assertOneCredit(refund);
+        Assertions.assertEquals(1, refundExecutor.runDueRefunds());
+        assertSucceeded(refunding, 1);
+    }
+
+
+    private RefundExecutor executor(RefundGateway provider, AfterSalesTransitions writer) {
+        return new RefundExecutor(refundRepository, caseRepository, orderPaymentRepository, writer, provider,
+                metricsService, transactionManager, refundExecutor.settings(), LocalDateTime::now);
+    }
+
+
+    static RefundGatewayRequest request(RefundEntity refund, int attempt) {
+        return new RefundGatewayRequest(refund.gatewayKey(), refund.orderId(), Money.of(refund.amount(),
+                refund.currency()), attempt, refund.paymentReference());
+    }
+
+
+    void assertOneCredit(RefundEntity refund) {
+        Assertions.assertEquals(1, jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM simulated_refund_ledger WHERE gateway_key = ? OR payment_reference = ?
+                """, Integer.class, refund.gatewayKey(), refund.paymentReference()));
     }
 
 
@@ -333,12 +481,12 @@ abstract class AbstractRefundExecutorIntegrationTests {
         RefundEntity stalledRefund = refundOf(stalled.id());
         leaseAsIfClaimed(stalledRefund.id(), 1, LocalDateTime.now().minusSeconds(1));
 
-        Assertions.assertEquals(2, refundExecutor.runDueRefunds());
+        Assertions.assertEquals(3, refundExecutor.runDueRefunds());
 
-        ArgumentCaptor<RefundGatewayRequest> calls = ArgumentCaptor.forClass(RefundGatewayRequest.class);
-        Mockito.verify(gateway, Mockito.times(2)).refund(calls.capture());
-        Assertions.assertEquals(List.of(stalledRefund.gatewayKey(), refundOf(pending.id()).gatewayKey()),
-                calls.getAllValues().stream().map(RefundGatewayRequest::gatewayKey).toList());
+        var calls = Mockito.inOrder(gateway);
+        calls.verify(gateway).lookup(request(stalledRefund, 1));
+        calls.verify(gateway).refund(request(refundOf(pending.id()), 1));
+        calls.verify(gateway).refund(request(stalledRefund, 2));
         assertSucceeded(stalled, 2);
         assertSucceeded(pending, 1);
     }
@@ -396,7 +544,7 @@ abstract class AbstractRefundExecutorIntegrationTests {
         makeDue(pendingBefore.id());
         Assertions.assertEquals(1, jdbcTemplate.update("UPDATE refunds SET claimed_until = ? WHERE id = ?",
                 LocalDateTime.now().minusSeconds(1), leaseBefore.id()));
-        Assertions.assertEquals(2, refundExecutor.runDueRefunds());
+        Assertions.assertEquals(3, refundExecutor.runDueRefunds(), "two submissions and one lookup");
         assertSucceeded(failingLease, 2);
         assertSucceeded(failingPending, 1);
         Assertions.assertEquals(0, refundOf(failingLease.id()).claimFailures(), "a step starts the count over");

@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 
 
@@ -53,6 +54,8 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
     private final CacheErrorHandler errorHandler;
     private final RemoteCacheCircuitBreaker circuitBreaker;
 
+    private final LongAdder coalesced = new LongAdder();
+    private final AtomicInteger waiters = new AtomicInteger();
     private final LongAdder remoteHits = new LongAdder();
     private final LongAdder remoteMisses = new LongAdder();
     private final LongAdder remoteErrors = new LongAdder();
@@ -151,6 +154,16 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
             if (loaded != null && asyncLocalCache.asMap().get(cacheKey) == mine) {
                 writeBack(key, cacheKey, loaded);
             }
+        } else if (!future.isDone()) {
+            // Caffeine calls both a finished L1 hit and joining a pending load a hit. Count only
+            // callers that observe a pending entry. The loader can finish just before join().
+            coalesced.increment();
+            waiters.incrementAndGet();
+            try {
+                return (T) fromStoreValue(join(future));
+            } finally {
+                waiters.decrementAndGet();
+            }
         }
         return (T) fromStoreValue(join(future));
     }
@@ -239,6 +252,16 @@ public class TwoLevelCache extends AbstractValueAdaptingCache {
      */
     public RemoteCacheCircuitBreaker getRemoteCircuitBreaker() {
         return circuitBreaker;
+    }
+
+
+    long coalescedCount() {
+        return coalesced.sum();
+    }
+
+
+    int waitingCallers() {
+        return waiters.get();
     }
 
 

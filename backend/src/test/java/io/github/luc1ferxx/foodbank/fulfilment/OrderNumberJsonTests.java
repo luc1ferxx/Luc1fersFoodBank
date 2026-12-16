@@ -67,7 +67,7 @@ class OrderNumberJsonTests {
 
     private static MerchantOrderDto merchantOrder(Long orderNo) {
         return new MerchantOrderDto(10L, orderNo, 1L, 3L, "PAID", new BigDecimal("10.59"), "USD", List.of(), null,
-                ASSIGNED_AT, ASSIGNED_AT);
+                ASSIGNED_AT, ASSIGNED_AT, null);
     }
 
 

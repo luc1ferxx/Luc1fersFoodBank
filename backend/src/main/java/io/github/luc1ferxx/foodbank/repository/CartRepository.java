@@ -21,10 +21,19 @@ public interface CartRepository extends ListCrudRepository<CartEntity, Long> {
 
 
     /**
-     * Sets the cart's total and currency. The currency can only change while the cart has no lines: every line
-     * references its cart's (id, currency).
+     * The last cart write of every change, including a checkout. Even a change that keeps the same total
+     * invalidates the previous confirmation.
      */
     @Modifying
-    @Query("UPDATE carts SET total_price = :totalPrice, currency = :currency WHERE id = :cartId")
+    @Query("""
+            UPDATE carts SET total_price = :totalPrice, currency = :currency, cart_version = cart_version + 1
+            WHERE id = :cartId
+            """)
     void updateTotal(Long cartId, BigDecimal totalPrice, String currency);
+
+
+    /** Before inserting the first line in another currency. The add's updateTotal advances the version once. */
+    @Modifying
+    @Query("UPDATE carts SET total_price = 0, currency = :currency WHERE id = :cartId")
+    void changeEmptyCartCurrency(Long cartId, String currency);
 }

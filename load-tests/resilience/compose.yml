@@ -1,0 +1,76 @@
+# Only for run.py. All names and volumes are scoped to its fresh, random Compose project.
+x-env: &app-env
+  SPRING_PROFILES_ACTIVE: sentinel
+  MANAGEMENT_SERVER_PORT: "8081"
+  DATABASE_URL: jdbc:postgresql://db:5432/onlineorder
+  DATABASE_POOL_MAX_SIZE: ${POOL_PER_APP:-10}
+  KAFKA_BOOTSTRAP_SERVERS: kafka1:9092,kafka2:9092,kafka3:9092
+  KAFKA_ORDER_TOPIC_REPLICAS: "3"
+  KAFKA_ORDER_TOPIC_PARTITIONS: ${LAB_PARTITIONS:-3}
+  # The application creates topics with RF=3. Keep the per-group concurrency constant across tests.
+  KAFKA_LISTENER_CONCURRENCY: "3"
+  FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/demo
+  SECURITY_RATE_LIMIT_ENABLED: "${LAB_QUOTAS:-false}"
+  ADMISSION_ENABLED: "true"
+  ADMISSION_CHECKOUT_WAIT_MS: "${LAB_CHECKOUT_WAIT_MS:-250}"
+  STOCK_HOT_ITEM_IDS: "${HOT_IDS-1}"
+  STOCK_HOT_ITEM_CONCURRENCY: ${HOT_LIMIT:-2}
+  FULFILMENT_ACCEPT_TIMEOUT: 2h
+  AFTER_SALES_REFUND_GATEWAY_FAILURE_THRESHOLD: "1"
+  AFTER_SALES_REFUND_GATEWAY_OPEN_DURATION: 8s
+  AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS: "1"
+  AFTER_SALES_REFUND_RETRY_BACKOFF: 2s
+  PUSH_PROBE_INTERVAL: 2s
+  CACHE_L1_TTL: 2m
+  CLEANUP_INITIAL_DELAY_MS: "3600000"
+
+x-app: &app
+  image: eclipse-temurin:21.0.13.1_2-jre-noble
+  user: "65534:65534"
+  read_only: true
+  tmpfs:
+    - /tmp:size=128m,mode=1777
+  cpus: 2
+  mem_limit: 1g
+  memswap_limit: 1g
+  volumes:
+    - type: bind
+      source: ${RESILIENCE_JAR:?run via run.py with a local bootJar}
+      target: /app.jar
+      read_only: true
+      bind:
+        create_host_path: false
+  entrypoint: ["java", "-XX:ActiveProcessorCount=2", "-Xms128m", "-Xmx448m", "-XX:+ExitOnOutOfMemoryError", "-Djava.io.tmpdir=/tmp", "-jar", "/app.jar"]
+  ports:
+    - "127.0.0.1::8080"
+    - "127.0.0.1::8081"
+  stop_grace_period: 20s
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: onlineorder
+      POSTGRES_PASSWORD: secret
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d onlineorder"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  app1:
+    <<: *app
+    environment:
+      <<: *app-env
+      APP_IDS_WORKER_ID: "41"
+  app2:
+    <<: *app
+    environment:
+      <<: *app-env
+      APP_IDS_WORKER_ID: "42"
+  app3:
+    <<: *app
+    environment:
+      <<: *app-env
+      APP_IDS_WORKER_ID: "43"

@@ -1,0 +1,8 @@
+# Opt in with SPRING_PROFILES_ACTIVE=sentinel. The defaults address the private Compose lab.
+# All Redis clients, including Spring Session and Pub/Sub, share Boot's Lettuce connection factory.
+spring:
+  data:
+    redis:
+      sentinel:
+        master: ${REDIS_SENTINEL_MASTER:foodbank}
+        nodes: ${REDIS_SENTINEL_NODES:sentinel1:26379,sentinel2:26379,sentinel3:26379}

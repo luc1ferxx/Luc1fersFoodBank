@@ -46,7 +46,9 @@ public class PaymentService {
             metricsService.recordCheckoutFailure(ex.getClass().getSimpleName());
             throw ex;
         }
-        return cartService.checkoutWithIdempotency(customerId, "PAID", idempotencyKey, buildRequestHash(customerId, body));
+        return cartService.checkoutWithIdempotency(
+                customerId, "PAID", idempotencyKey, buildRequestHash(customerId, body),
+                new CartExpectation(body.expectedCartId(), body.expectedCartVersion()));
     }
 
 

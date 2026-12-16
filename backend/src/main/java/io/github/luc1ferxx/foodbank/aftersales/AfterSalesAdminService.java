@@ -234,7 +234,7 @@ public class AfterSalesAdminService {
 
     /**
      * Retries a FAILED refund (POST /admin/refunds/{refundId}/retry): under its row lock it becomes PENDING, due now,
-     * with no attempt made, and the executor calls the gateway again with the same key. A refund already PENDING (a
+     * with no attempt made, and the executor checks the original key before any new submission. A refund already PENDING (a
      * repeated retry) is answered unchanged; any other status is 409 REFUND_STATUS_CONFLICT. Only a refund that moved
      * is audited, with the attempts and the error the retry leaves behind.
      */
@@ -316,7 +316,9 @@ public class AfterSalesAdminService {
                 failed.version(),
                 failed.createdAt(),
                 now,
-                null
+                null,
+                0,
+                0
         );
     }
 

@@ -515,7 +515,7 @@ class AfterSalesAdminServiceTests {
                 details);
         Assertions.assertEquals(new RefundEntity(REFUND_ID, CASE_ID, ORDER_ID, CUSTOMER_ID, "after-sales-case:501",
                 "SIMPAY-1", new BigDecimal("16.09"), "USD", "PENDING", 0, NOW, null, null,
-                "simulated gateway timeout", 9L, NOW.minusHours(2), NOW, null), saved.getValue());
+                "simulated gateway timeout", 9L, NOW.minusHours(2), NOW, null, 0, 0), saved.getValue());
         Assertions.assertEquals(new RefundDto(REFUND_ID, CASE_ID, ORDER_ID, ORDER_NO, new BigDecimal("16.09"), "USD",
                 "PENDING", 0, "simulated gateway timeout", null, NOW, NOW.minusHours(2), null), retried);
     }

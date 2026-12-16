@@ -128,7 +128,8 @@ class WebConfigIntegrationTests {
         Assertions.assertNotNull(restaurantId, "the h2 profile seeds the demo restaurants");
         Map<String, Long> before = sessionCommands();
 
-        for (String path : List.of("/", HASHED_FILE, DEMO_PICTURE, "/restaurants/menu", "/restaurant/" + restaurantId + "/menu")) {
+        for (String path : List.of("/", HASHED_FILE, DEMO_PICTURE, "/restaurants", "/restaurants/menu",
+                "/restaurant/" + restaurantId + "/menu")) {
             Assertions.assertEquals(200, get(path, "Cookie", session).statusCode(), path);
         }
         Assertions.assertEquals(404, get(MISSING_FILE, "Cookie", session).statusCode());

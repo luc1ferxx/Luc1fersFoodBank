@@ -7,6 +7,7 @@ import io.github.luc1ferxx.foodbank.model.OrderDto;
 import io.github.luc1ferxx.foodbank.model.OrderHistoryItemDto;
 import io.github.luc1ferxx.foodbank.model.OrderItemDto;
 import io.github.luc1ferxx.foodbank.model.PaymentCheckoutBody;
+import io.github.luc1ferxx.foodbank.service.CartExpectation;
 import io.github.luc1ferxx.foodbank.service.CartService;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import io.github.luc1ferxx.foodbank.service.PaymentService;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.JsonNode;
@@ -21,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.util.List;
 
 
@@ -55,6 +58,141 @@ abstract class AbstractCurrencyCheckoutIntegrationTests {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+
+    @Test
+    void changingTheCartEvenAtTheSamePrice_shouldRequireConfirmationAndKeepSuccessfulReplaysSafe() {
+        long customer = signUp();
+        long restaurant = insertRestaurant("EUR");
+        long mint = insertMenuItem(restaurant, "Mint", "1.50", "EUR");
+        long sugar = insertMenuItem(restaurant, "Sugar", "1.50", "EUR");
+        Assertions.assertEquals(0L, cartService.getCart(customer).cartVersion());
+        cartService.addMenuItemToCart(customer, mint);
+        CartDto original = cartService.getCart(customer);
+        Assertions.assertEquals(1L, original.cartVersion(), "changing currency and adding is a single edit");
+        long line = original.orderItems().getFirst().orderItemId();
+        cartService.updateOrderItemQuantity(customer, line, 1);
+        Assertions.assertEquals(original, cartService.getCart(customer));
+        cartService.updateOrderItemQuantity(customer, line, 0);
+        cartService.updateOrderItemQuantity(customer, line, 0);
+        cartService.clearCart(customer);
+        Assertions.assertEquals(2L, cartService.getCart(customer).cartVersion(), "no-op deletes keep the version");
+        cartService.addMenuItemToCart(customer, sugar);
+        CartDto changed = cartService.getLatestCart(customer);
+        Assertions.assertEquals(3L, changed.cartVersion());
+        Assertions.assertEquals(original.totalPrice(), changed.totalPrice());
+
+        String key = "confirm-" + customer;
+        ConflictException conflict = Assertions.assertThrows(ConflictException.class,
+                () -> paymentService.payAndCheckout(customer, key, confirm(original)));
+        Assertions.assertEquals(CartService.CART_CHANGED, conflict.getCode());
+        Assertions.assertEquals(changed, cartService.getCart(customer));
+        Assertions.assertEquals(0, countRows("SELECT COUNT(*) FROM orders WHERE customer_id = ?", customer));
+        Assertions.assertEquals(0, countRows("SELECT COUNT(*) FROM idempotency_requests WHERE customer_id = ?", customer));
+
+        OrderDto order = paymentService.payAndCheckout(customer, key, confirm(changed));
+        Assertions.assertEquals(sugar, order.items().getFirst().menuItemId());
+        Assertions.assertEquals(4L, cartService.getCart(customer).cartVersion());
+        // The first response was lost. Another device already started a new cart before the retry arrived.
+        cartService.addMenuItemToCart(customer, mint);
+        CartDto next = cartService.getCart(customer);
+        Assertions.assertEquals(order.id(), paymentService.payAndCheckout(customer, key, confirm(changed)).id());
+        Assertions.assertThrows(ConflictException.class, () -> paymentService.payAndCheckout(customer, key, confirm(next)));
+        Assertions.assertThrows(ConflictException.class, () -> paymentService.payAndCheckout(customer, key, CARD));
+        Assertions.assertEquals(next, cartService.getCart(customer));
+        Assertions.assertEquals(1, countRows("SELECT COUNT(*) FROM orders WHERE customer_id = ?", customer));
+        Assertions.assertEquals(1, countRows("SELECT COUNT(*) FROM order_payments WHERE order_id = ?", order.id()));
+        Assertions.assertEquals(1, countRows(
+                "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = 'order.paid'", order.id()));
+    }
+
+
+    private int countRows(String sql, long id) {
+        return jdbcTemplate.queryForObject(sql, Integer.class, id);
+    }
+
+
+    private static PaymentCheckoutBody confirm(CartDto cart) {
+        return new PaymentCheckoutBody(CARD.cardholderName(), CARD.cardNumber(), CARD.expiry(), CARD.cvv(),
+                cart.cartId(), cart.cartVersion());
+    }
+
+
+    @Test
+    void confirmedSwitch_shouldRollBackTheClearOnInsertFailureAndReplayWithoutClearingAgain() {
+        long customer = signUp();
+        long coffee = insertMenuItem(insertRestaurant("EUR"), "Coffee", "1.50", "EUR");
+        long tea = insertMenuItem(insertRestaurant("JPY"), "Tea", "150", "JPY");
+        cartService.addMenuItemToCart(customer, coffee);
+        CartDto original = cartService.getCart(customer);
+        CartExpectation expected = CartExpectation.edit(original.cartId(), original.cartVersion());
+        String key = "switch-" + customer;
+        // Fail only this test's new line, after the delete and currency change in the real transaction.
+        jdbcTemplate.execute("ALTER TABLE order_items ADD CONSTRAINT reject_test_tea CHECK (menu_item_id <> " + tea + ")");
+        try {
+            RuntimeException failure = Assertions.assertThrows(RuntimeException.class,
+                    () -> cartService.addMenuItemToCart(customer, tea, true, expected, key));
+            SQLException sql = Assertions.assertInstanceOf(SQLException.class, NestedExceptionUtils.getMostSpecificCause(failure));
+            Assertions.assertTrue(sql.getSQLState().startsWith("23"), "expected an integrity constraint violation");
+            Assertions.assertEquals(original, cartService.getCart(customer));
+            Assertions.assertEquals(0, countRows("SELECT COUNT(*) FROM idempotency_requests WHERE customer_id = ?", customer));
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE order_items DROP CONSTRAINT reject_test_tea");
+        }
+        cartService.addMenuItemToCart(customer, tea, true, expected, key);
+        CartDto switched = cartService.getCart(customer);
+        Assertions.assertEquals("JPY", switched.currency());
+        Assertions.assertEquals(1, switched.orderItems().size());
+        Assertions.assertEquals(tea, switched.orderItems().getFirst().menuItemId());
+        Assertions.assertEquals(original.cartVersion() + 1, switched.cartVersion());
+
+        CartExpectation now = CartExpectation.edit(switched.cartId(), switched.cartVersion());
+        cartService.addMenuItemToCart(customer, tea, false, now, "again");
+        cartService.addMenuItemToCart(customer, tea, false, now, "again");
+        cartService.addMenuItemToCart(customer, tea, true, expected, key);
+        Assertions.assertEquals(2, cartService.getCart(customer).orderItems().getFirst().quantity());
+        Assertions.assertEquals(switched.cartVersion() + 1, cartService.getCart(customer).cartVersion());
+        Assertions.assertThrows(ConflictException.class,
+                () -> cartService.addMenuItemToCart(customer, tea, false, expected, key));
+        Assertions.assertThrows(ConflictException.class,
+                () -> cartService.addMenuItemToCart(customer, coffee, true, expected, key));
+        Assertions.assertThrows(ConflictException.class,
+                () -> cartService.addMenuItemToCart(customer, tea, true, now, key));
+        Assertions.assertEquals(2, countRows("SELECT COUNT(*) FROM idempotency_requests WHERE customer_id = ?", customer));
+    }
+
+
+    @Test
+    void anExpectationFromAnotherAccount_shouldFailEvenAtTheSameVersionAndPrice() {
+        long alice = signUp();
+        long bob = signUp();
+        long coffee = insertMenuItem(insertRestaurant("USD"), "Coffee", "2.00", "USD");
+        long tea = insertMenuItem(insertRestaurant("USD"), "Tea", "2.00", "USD");
+        cartService.addMenuItemToCart(alice, coffee);
+        cartService.addMenuItemToCart(bob, coffee);
+        CartDto seen = cartService.getCart(alice);
+        CartDto other = cartService.getCart(bob);
+        Assertions.assertEquals(seen.cartVersion(), other.cartVersion());
+        CartExpectation wrong = CartExpectation.edit(seen.cartId(), seen.cartVersion());
+        long line = other.orderItems().getFirst().orderItemId();
+        List<Runnable> commands = List.of(
+                () -> cartService.addMenuItemToCart(bob, coffee, false, wrong, "add"),
+                () -> cartService.addMenuItemToCart(bob, tea, true, wrong, "switch"),
+                () -> cartService.updateOrderItemQuantity(bob, line, 3, wrong),
+                () -> cartService.updateOrderItemQuantity(bob, line, 0, wrong),
+                () -> cartService.clearCart(bob, wrong),
+                () -> cartService.placeOrder(bob, "place", wrong),
+                () -> paymentService.payAndCheckout(bob, "pay", confirm(seen))
+        );
+        for (Runnable command : commands) {
+            ConflictException rejected = Assertions.assertThrows(ConflictException.class, command::run);
+            Assertions.assertEquals(CartService.CART_CHANGED, rejected.getCode());
+        }
+        Assertions.assertEquals(seen, cartService.getCart(alice));
+        Assertions.assertEquals(other, cartService.getCart(bob));
+        Assertions.assertEquals(0, countRows("SELECT COUNT(*) FROM orders WHERE customer_id = ?", bob));
+        Assertions.assertEquals(0, countRows("SELECT COUNT(*) FROM idempotency_requests WHERE customer_id = ?", bob));
+    }
 
 
     @Test

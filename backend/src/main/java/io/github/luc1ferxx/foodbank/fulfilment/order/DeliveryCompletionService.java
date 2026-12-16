@@ -16,9 +16,9 @@ import java.util.Set;
 
 
 /**
- * The order module's reaction to delivery events (order-delivery consumer group): delivery.picked_up records the
- * pickup on the order (see {@link OrderLifecycleCommands#recordPickup}), so a customer cancel afterwards refunds only
- * part of it, and delivery.delivered completes the order (see {@link OrderLifecycleCommands#completeDeliveredOrder}).
+ * The order module's reaction to delivery events (order-delivery consumer group): delivery.picked_up backfills
+ * pickups from older dispatch writers (new pickups commit with the delivery through
+ * {@link OrderLifecycleCommands#confirmPickup}). delivery.delivered completes the order.
  * The processed_events mark and the order's write commit together, so a redelivered event is applied once. Both are
  * safe out of order: a pickup is recorded only while none is, and a delivered order ignores a late pickup's effect.
  */
@@ -77,7 +77,7 @@ public class DeliveryCompletionService {
                 throw new IllegalArgumentException("Pickup event is missing its time");
             }
             if (!orderLifecycleCommands.recordPickup(orderId, event.occurredAt(), actor)) {
-                LOGGER.info("Pickup of order {} not recorded: unknown order, cancelled or completed already, or pickup "
+                LOGGER.debug("Pickup of order {} not recorded: unknown order, cancelled or completed already, or pickup "
                         + "already recorded (delivery {})", orderId, event.aggregateId());
             }
             return;

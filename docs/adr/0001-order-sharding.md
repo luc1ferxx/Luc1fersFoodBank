@@ -10,8 +10,9 @@
 
 Everything lives in one PostgreSQL database today: the order domain, the catalog, customers and staff, the
 fulfilment modules (merchant, timeout, dispatch), the outbox, the consumers' deduplication marks, the audit trails.
-Checkout is one local ACID transaction (cart row lock, order, item snapshots, history row, outbox event, idempotency
-record; docs/correctness.md "Correctness Model"), and the fulfilment modules already talk to the order module only through Kafka
+Checkout is one [local ACID transaction](../correctness.md#checkout) (cart row lock and version check when supplied,
+order, item snapshots, history row, outbox event, idempotency record and stock reservation for limited items).
+The fulfilment modules already talk to the order module only through Kafka
 events plus one synchronous seam, `OrderLifecycleCommands`.
 
 ### What the repository measured
@@ -91,7 +92,7 @@ detail, order history, notifications, idempotency records (`UNIQUE (customer_id,
 `customer_id` as the key, checkout stays one local transaction on one shard, exactly as today, and every customer
 request routes with the customer id from the session. The exception is the stock of limited items, one global row per
 menu item that every customer's checkout writes: checkout's take and a cancel's give-back become a global reservation
-that the order's event confirms or a cancel releases (**Stock** under the seams below).
+that the order's event confirms or a cancellation before pickup releases (**Stock** under the seams below).
 
 Rejected keys:
 
@@ -133,8 +134,12 @@ the session); deleting customers becomes an event (`customer.deleted`) that each
 ### Synchronous seams to remove first
 
 - **`OrderLifecycleCommands`.** Merchant accept/reject/preparing (`MerchantOrderService`), the deadline poller
-  (`OrderDeadlineProcessor.cancelIfStillIn`) and delivery completion (`DeliveryCompletionService`) call the order module
-  synchronously, inside their own transaction, so today the merchant inbox row and the order row change atomically.
+  (`OrderDeadlineProcessor.cancelIfStillIn`), pickup (`DispatchService`) and delivery completion (`DeliveryCompletionService`)
+  call the order module synchronously in their own transactions. Dispatch and the order module commit both pickup
+  timestamps together. A split must still [serialize pickup with cancellation](../fulfilment.md#pickup-and-cancellation)
+  on the order shard before the rider gets a successful pickup response. Waiting for `delivery.picked_up` would
+  let a cancellation return stock and refund the whole payment after pickup.
+  Today the merchant inbox row and the order row also change atomically.
   Across databases that needs either a distributed transaction (rejected) or a saga: the module records its intent
   locally and emits an event through its outbox (`merchant.order_accept_requested`), the order shard's consumer
   applies the guarded transition (row lock, status check, history row, `order.accepted` on its outbox), and the
@@ -146,11 +151,11 @@ the session); deleting customers becomes an event (`customer.deleted`) that each
   `deliveries` already store `customer_id`; `order_deadlines` needs it (from the event payload, which carries it).
 - **Same-transaction cross-module writes** (audit rows written by staff actions that also touch order data) follow
   the same pattern: the order-side change and its audit row commit on the shard; staff-side rows commit globally.
-- **Stock** (V15, docs/correctness.md "Stock"). Checkout takes stock from `menu_items` and a cancel gives it back
+- **Stock** (V15, docs/correctness.md "Stock"). Checkout takes stock from `menu_items` and a pre-pickup cancel gives it back
   inside the order's transaction, so the counter and the order commit together. With `menu_items` global and the
   order on a shard, that becomes reserve then confirm: checkout reserves the stock in the global database (a
   reservation per order, with an expiry), the order commits on its shard, and the order's event confirms the
-  reservation; a cancel or the expiry releases it.
+  reservation. An unconfirmed reservation can expire. A cancellation returns stock only before pickup.
 
 ### ID strategy
 

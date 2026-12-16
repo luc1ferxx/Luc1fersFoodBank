@@ -63,9 +63,11 @@ public interface DeadLetterEventRepository extends ListCrudRepository<DeadLetter
                 END,
                 updated_at = :updatedAt
             WHERE id = :id
+              AND replay_attempts = :claimAttempt
             """)
     int markDeadLetteredAgain(
             Long id,
+            int claimAttempt,
             String replayedStatus,
             String replayingStatus,
             String failedStatus,

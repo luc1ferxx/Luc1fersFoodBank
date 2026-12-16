@@ -1,5 +1,5 @@
 import type { CurrencyCode } from "./currency";
-import { type Decoder, decodeString, fieldsOf } from "./decode";
+import { DecodeError, type Decoder, decodeString, fieldsOf } from "./decode";
 
 /*
  * Request and response shapes of the backend API (snake_case, from the global Jackson
@@ -28,6 +28,8 @@ export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
 
 /** Machine-readable `code` values of backend error bodies that the UI reacts to. */
 export const ERROR_CODES = {
+  /** The cart changed before a write or checkout (409). */
+  cartChanged: "CART_CHANGED",
   /** POST /cart: the cart already holds items of another restaurant (409). */
   cartRestaurantConflict: "CART_RESTAURANT_CONFLICT",
   /** POST /admin/merchants and /admin/riders: the email already has a login (409). */
@@ -45,6 +47,7 @@ export const ERROR_CODES = {
   refundStatusConflict: "REFUND_STATUS_CONFLICT",
   /** The rate limiter refused the request (429, with a Retry-After header). */
   rateLimited: "RATE_LIMITED",
+  stockBusy: "STOCK_BUSY",
 } as const;
 
 /** The OrderStatus spelled by `value` (e.g. a <select> value), or null. */
@@ -138,7 +141,7 @@ export const decodeCurrentUser: Decoder<CurrentUser> = (value, path) => {
 
 // ---- Catalog ----
 
-/** GET /restaurants/menu (RestaurantDto; its menu_items are not used by the UI). */
+/** GET /restaurants (CatalogRestaurantDto). Menus are loaded on selection. */
 export interface Restaurant {
   id: number;
   name: string;
@@ -217,6 +220,9 @@ export const decodeCartItem: Decoder<CartItem> = (value, path) => {
 
 /** GET /cart (CartDto). An empty cart keeps the currency it last had. */
 export interface Cart {
+  /** The exact decimal BIGINT identity, even past JavaScript's safe integer range. */
+  cart_id: string;
+  cart_version: number;
   total_price: number;
   currency: CurrencyCode;
   order_items: CartItem[];
@@ -224,7 +230,17 @@ export interface Cart {
 
 export const decodeCart: Decoder<Cart> = (value, path) => {
   const f = fieldsOf(value, path);
+  const version = f.number("cart_version");
+  if (!Number.isSafeInteger(version) || version < 0) {
+    throw new DecodeError(`${path}.cart_version`, "a non-negative safe integer", version);
+  }
+  const cartId = f.string("cart_id");
+  if (!/^[1-9]\d{0,18}$/.test(cartId) || BigInt(cartId) > 9223372036854775807n) {
+    throw new DecodeError(`${path}.cart_id`, "a positive decimal BIGINT string", cartId);
+  }
   return {
+    cart_id: cartId,
+    cart_version: version,
     total_price: f.optionalNumber("total_price") ?? 0,
     currency: f.currency("currency"),
     order_items: f.arrayOrEmpty("order_items", decodeCartItem),
@@ -233,12 +249,18 @@ export const decodeCart: Decoder<Cart> = (value, path) => {
 
 // ---- Orders ----
 
-/** POST /payments/checkout body (PaymentCheckoutBody). */
+/** The customer enters just these fields in the demo payment form. */
 export interface PaymentDetails {
   cardholder_name: string;
   card_number: string;
   expiry: string;
   cvv: string;
+}
+
+/** The current UI always confirms the exact cart snapshot displayed with the form. */
+export interface PaymentCheckout extends PaymentDetails {
+  expected_cart_id: string;
+  expected_cart_version: number;
 }
 
 /** An item of a placed order (OrderHistoryItemDto). */
@@ -390,6 +412,7 @@ export interface MerchantOrder {
   cancel_reason: string | null;
   paid_at: string | null;
   updated_at: string | null;
+  accept_by: string | null;
 }
 
 export const decodeMerchantOrder: Decoder<MerchantOrder> = (value, path) => {
@@ -406,6 +429,26 @@ export const decodeMerchantOrder: Decoder<MerchantOrder> = (value, path) => {
     cancel_reason: f.optionalString("cancel_reason"),
     paid_at: f.optionalString("paid_at"),
     updated_at: f.optionalString("updated_at"),
+    accept_by: f.optionalString("accept_by"),
+  };
+};
+
+export interface MerchantOrderPage {
+  orders: MerchantOrder[];
+  waiting_count: number;
+  next_cursor: string | null;
+}
+
+export const decodeMerchantOrderPage: Decoder<MerchantOrderPage> = (value, path) => {
+  const f = fieldsOf(value, path);
+  const count = f.number("waiting_count");
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new DecodeError(`${path}.waiting_count`, "a non-negative safe integer", count);
+  }
+  return {
+    orders: f.array("orders", decodeMerchantOrder),
+    waiting_count: count,
+    next_cursor: f.optionalString("next_cursor"),
   };
 };
 

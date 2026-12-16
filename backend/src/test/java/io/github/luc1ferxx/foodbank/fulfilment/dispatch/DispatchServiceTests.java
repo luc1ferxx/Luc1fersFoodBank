@@ -3,9 +3,11 @@ package io.github.luc1ferxx.foodbank.fulfilment.dispatch;
 
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
+import io.github.luc1ferxx.foodbank.fulfilment.order.OrderLifecycleCommands;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.EventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
+import io.github.luc1ferxx.foodbank.model.OrderActor;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import io.github.luc1ferxx.foodbank.service.EventSequenceTracker;
 import io.github.luc1ferxx.foodbank.service.OrderEventOutboxService;
@@ -57,6 +59,9 @@ class DispatchServiceTests {
     private RiderRepository riderRepository;
 
     @Mock
+    private OrderLifecycleCommands orderLifecycleCommands;
+
+    @Mock
     private OrderEventOutboxService outboxService;
 
     @Mock
@@ -80,6 +85,7 @@ class DispatchServiceTests {
                 deliveryRepository,
                 dispatchOrderRepository,
                 riderRepository,
+                orderLifecycleCommands,
                 outboxService,
                 processedEventService,
                 sequenceTracker,
@@ -321,6 +327,8 @@ class DispatchServiceTests {
      */
     @Test
     void movesAndReassignment_shouldKeepTheDeliverysOrderNumber() {
+        Mockito.when(orderLifecycleCommands.confirmPickup(ORDER_ID, OrderActor.rider(3L)))
+                .thenReturn(Optional.of(LocalDateTime.now()));
         Mockito.when(deliveryRepository.lockByIdAndRiderId(7L, 3L)).thenReturn(numbered(delivery(7L, "ASSIGNED")));
         Mockito.when(deliveryRepository.lockById(8L)).thenReturn(numbered(delivery(8L, "PICKED_UP")));
         Mockito.when(riderRepository.findById(3L)).thenReturn(Optional.of(rider(3L, "Alice")));
@@ -491,6 +499,9 @@ class DispatchServiceTests {
 
     @Test
     void advanceForRider_onTheRidersOwnDelivery_shouldMakeTheSameGuardedTransition() {
+        LocalDateTime pickup = LocalDateTime.of(2026, 12, 12, 13, 59);
+        Mockito.when(orderLifecycleCommands.confirmPickup(ORDER_ID, OrderActor.rider(3L)))
+                .thenReturn(Optional.of(pickup));
         Mockito.when(deliveryRepository.lockByIdAndRiderId(7L, 3L)).thenReturn(delivery(7L, "ASSIGNED"));
         Mockito.when(riderRepository.findById(3L)).thenReturn(Optional.of(rider(3L, "Alice")));
         Mockito.when(deliveryRepository.compareAndSetStatus(
@@ -500,12 +511,40 @@ class DispatchServiceTests {
         DeliveryEntity pickedUp = service.advanceForRider(3L, 7L, DeliveryStatus.PICKED_UP);
 
         Assertions.assertEquals("PICKED_UP", pickedUp.status());
-        Assertions.assertNotNull(pickedUp.pickedUpAt());
+        Assertions.assertEquals(pickup, pickedUp.pickedUpAt());
+        Assertions.assertEquals(pickup, pickedUp.updatedAt());
         Mockito.verify(deliveryRepository, Mockito.never()).lockById(Mockito.anyLong());
         Mockito.verify(riderRepository, Mockito.never()).decrementLoad(Mockito.anyLong(), Mockito.any());
         Mockito.verify(outboxService).enqueueEvent(
                 Mockito.eq("delivery-events"), Mockito.eq("10"), Mockito.argThat(event -> "DELIVERY".equals(event.aggregateType())
-                        && Long.valueOf(7L).equals(event.aggregateId()) && "delivery.picked_up".equals(event.eventType())));
+                        && Long.valueOf(7L).equals(event.aggregateId()) && "delivery.picked_up".equals(event.eventType())
+                        && pickup.equals(event.occurredAt())));
+    }
+
+
+    @Test
+    void aRefusedPickup_shouldLeaveTheDeliveryAndOutboxUntouched() {
+        Mockito.when(deliveryRepository.lockById(7L)).thenReturn(delivery(7L, "ASSIGNED"));
+        Mockito.when(orderLifecycleCommands.confirmPickup(ORDER_ID, OrderActor.rider(3L))).thenReturn(Optional.empty());
+
+        ConflictException refused = Assertions.assertThrows(ConflictException.class, () -> service.markPickedUp(7L));
+
+        Assertions.assertEquals("DELIVERY_STATUS_CONFLICT", refused.getCode());
+        Assertions.assertEquals("The order no longer allows pickup", refused.getMessage());
+        Mockito.verify(deliveryRepository).lockById(7L);
+        Mockito.verifyNoMoreInteractions(deliveryRepository);
+        Mockito.verifyNoInteractions(riderRepository, outboxService, pushSignals);
+    }
+
+
+    @Test
+    void aRepeatedPickup_shouldNotAskTheOrderAgain() {
+        DeliveryEntity delivery = delivery(7L, "PICKED_UP");
+        Mockito.when(deliveryRepository.lockByIdAndRiderId(7L, 3L)).thenReturn(delivery);
+
+        Assertions.assertSame(delivery, service.advanceForRider(3L, 7L, DeliveryStatus.PICKED_UP));
+
+        Mockito.verifyNoInteractions(orderLifecycleCommands, riderRepository, outboxService, pushSignals);
     }
 
 
@@ -804,13 +843,36 @@ class DispatchServiceTests {
     void getDeliveries_forARider_shouldListTheirOpenDeliveries() {
         Mockito.when(deliveryRepository.findByRiderIdAndStatuses(3L, java.util.List.of("ASSIGNED", "PICKED_UP"), 50))
                 .thenReturn(java.util.List.of(delivery(7L, "ASSIGNED")));
-        Mockito.when(riderRepository.findById(3L)).thenReturn(Optional.of(rider(3L, "Alice")));
+        Mockito.when(riderRepository.findNamesByIds(java.util.List.of(3L)))
+                .thenReturn(java.util.List.of(new RiderRepository.RiderName(3L, "Alice")));
 
         java.util.List<DeliveryDto> deliveries = service.getDeliveries(null, 3L, 50);
 
         Assertions.assertEquals(1, deliveries.size());
         Assertions.assertEquals("Alice", deliveries.get(0).riderName());
         Mockito.verify(deliveryRepository, Mockito.never()).findRecent(Mockito.anyInt());
+    }
+
+
+    @Test
+    void recentDeliveries_batchDistinctRidersOnceAndKeepThePageOrder() {
+        Mockito.when(deliveryRepository.findRecent(100)).thenReturn(java.util.List.of(
+                delivery(11L, "ASSIGNED"), delivery(7L, "PICKED_UP")));
+        Mockito.when(riderRepository.findNamesByIds(java.util.List.of(3L)))
+                .thenReturn(java.util.List.of(new RiderRepository.RiderName(3L, "Alice")));
+
+        var page = service.getDeliveries(null, null, 101);
+        Assertions.assertEquals(java.util.List.of("ASSIGNED", "PICKED_UP"),
+                page.stream().map(DeliveryDto::status).toList());
+        Assertions.assertTrue(page.stream().allMatch(row -> "Alice".equals(row.riderName())));
+        Mockito.verify(riderRepository, Mockito.only()).findNamesByIds(java.util.List.of(3L));
+    }
+
+
+    @Test
+    void emptyPage_doesNotQueryRiders() {
+        Assertions.assertTrue(service.getDeliveries(100L, null, 50).isEmpty());
+        Mockito.verifyNoInteractions(riderRepository);
     }
 
 

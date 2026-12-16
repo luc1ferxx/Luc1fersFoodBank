@@ -467,7 +467,8 @@ abstract class AbstractAfterSalesAdminIntegrationTests {
                 .andExpect(jsonPath("$.message").value("Refund is PROCESSING; only FAILED refunds can be retried"));
         jdbcTemplate.update("""
                 UPDATE refunds
-                SET status = 'SUCCEEDED', claimed_until = NULL, provider_reference = 'SIMREF-test',
+                SET status = 'SUCCEEDED', claimed_until = NULL, reconciliation_attempts = NULL,
+                    provider_reference = 'SIMREF-test',
                     succeeded_at = ?, version = version + 1
                 WHERE id = ?
                 """, LocalDateTime.now(), refundId);

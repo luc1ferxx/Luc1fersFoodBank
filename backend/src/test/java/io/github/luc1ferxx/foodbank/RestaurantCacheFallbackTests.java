@@ -45,6 +45,7 @@ import java.math.BigDecimal;
 import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
+import java.util.stream.LongStream;
 
 
 /**
@@ -82,6 +83,24 @@ class RestaurantCacheFallbackTests {
         Mockito.when(menuItemRepository.findByRestaurantIdOrderById(1L)).thenReturn(List.of(
                 new MenuItemEntity(10L, 1L, "Whopper", "Flame grilled burger", new BigDecimal("6.39"), "", "USD")
         ));
+    }
+
+
+    @Test
+    void browsingWhenRedisIsUnavailable_shouldLoadTheListAndOnlyTheSelectedMenuOnce() {
+        Mockito.when(restaurantRepository.findAllOrderById()).thenReturn(LongStream.rangeClosed(1, 100)
+                .mapToObj(id -> new RestaurantEntity(id, "Restaurant " + id, null, null, null, "USD"))
+                .toList());
+
+        Assertions.assertEquals(100, catalogService.getRestaurants().size());
+        Mockito.verifyNoInteractions(menuItemRepository);
+        Assertions.assertEquals("Whopper", catalogService.getMenu(1L).getFirst().name());
+        Assertions.assertEquals(100, catalogService.getRestaurants().size());
+        Assertions.assertEquals("Whopper", catalogService.getMenu(1L).getFirst().name());
+
+        Mockito.verify(restaurantRepository).findAllOrderById();
+        Mockito.verify(menuItemRepository).findByRestaurantIdOrderById(1L);
+        Mockito.verifyNoMoreInteractions(restaurantRepository, menuItemRepository);
     }
 
 

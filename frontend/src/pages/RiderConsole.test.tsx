@@ -6,6 +6,7 @@ import {
   deliveryFixture,
   idempotencyKeys,
   installFakeBackend,
+  orderFixture,
   orderNoFor,
   requestJson,
   riderUser,
@@ -34,6 +35,7 @@ const setRiderActive = (backend: ReturnType<typeof installFakeBackend>, active: 
 
 const riderBackend = () => {
   const backend = installFakeBackend({ user: riderUser });
+  backend.state.orders = [orderFixture({ id: 101, status: "ACCEPTED" })];
   backend.state.deliveries = [deliveryFixture({ delivery_id: 5, order_id: 101 })];
   if (backend.state.riderProfile) {
     backend.state.riderProfile.active_deliveries = 1;
@@ -116,6 +118,7 @@ describe("rider console", () => {
   it("falls back to the order id for a delivery without an order number", async () => {
     const backend = installFakeBackend({ user: riderUser });
     // Order 100 is from before order numbers reached dispatch: the backend sends none.
+    backend.state.orders = [orderFixture({ id: 100, status: "PREPARING", order_no: null })];
     backend.state.deliveries = [deliveryFixture({ delivery_id: 6, order_id: 100, order_no: null })];
     const user = renderApp();
 
@@ -164,6 +167,21 @@ describe("rider console", () => {
     expect(
       await screen.findByText("No active deliveries. New assignments show up here."),
     ).toBeInTheDocument();
+  });
+
+  it("refuses pickup if the order was cancelled before dispatch heard about it", async () => {
+    const backend = riderBackend();
+    const user = renderApp();
+    const delivery = await deliveryCard(5);
+    backend.state.orders = [orderFixture({ id: 101, status: "CANCELLED" })];
+
+    await user.click(within(delivery).getByRole("button", { name: "Picked up" }));
+
+    expect(await within(delivery).findByRole("alert")).toHaveTextContent(
+      "409: The order no longer allows pickup",
+    );
+    expect(backend.state.deliveries[0]?.status).toBe("ASSIGNED");
+    expect(backend.state.orderPickups.has(101)).toBe(false);
   });
 
   it("reports another rider's delivery as not found", async () => {

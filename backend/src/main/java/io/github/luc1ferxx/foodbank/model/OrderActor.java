@@ -8,8 +8,8 @@ import java.util.Objects;
  * Who caused an order status change, recorded in order_status_history with the change.
  *
  * @param type the kind of actor
- * @param id   the customers.id of a CUSTOMER, ADMIN or MERCHANT actor; the riders.id of a RIDER (the order module only
- *             learns the rider from the delivery event); null for SYSTEM (timeouts, migrations) and when unknown
+ * @param id   the customers.id of a CUSTOMER, ADMIN or MERCHANT actor; the riders.id of a RIDER (from the pickup
+ *             command or delivery event); null for SYSTEM (timeouts, migrations) and when unknown
  */
 public record OrderActor(Type type, Long id) {
 

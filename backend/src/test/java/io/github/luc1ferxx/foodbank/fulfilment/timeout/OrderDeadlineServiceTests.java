@@ -97,6 +97,26 @@ class OrderDeadlineServiceTests {
 
 
     @Test
+    void versionTwo_shouldUseTheAnnouncedDeadlineEvenIfTheTimeoutChangedOrWasOffAtReceipt() {
+        Mockito.when(processedEventService.markIfUnseen(
+                Mockito.eq("order-timeout-merchant-consumer"), Mockito.anyString(), Mockito.anyString(),
+                Mockito.anyString(), Mockito.anyString(), Mockito.anyLong())).thenReturn(true);
+        LocalDateTime due = OCCURRED_AT.plusMinutes(3);
+
+        service.handle(new MerchantEventEnvelope(
+                "timed", 2, "merchant.order_received", "MERCHANT_ORDER", 10L, OCCURRED_AT, "timed", null,
+                new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1, due)));
+        service.handle(new MerchantEventEnvelope(
+                "untimed", 2, "merchant.order_received", "MERCHANT_ORDER", 11L, OCCURRED_AT, "untimed", null,
+                new MerchantEventPayload(11L, 2L, OCCURRED_AT, 1, null)));
+
+        Mockito.verify(orderDeadlineRepository).insertIfAbsent(
+                Mockito.eq(10L), Mockito.eq("ACCEPT"), Mockito.eq(due), Mockito.any());
+        Mockito.verifyNoMoreInteractions(orderDeadlineRepository);
+    }
+
+
+    @Test
     void merchantOrderReceived_longAfterThePayment_shouldStillGiveTheMerchantTheWholeWindow() {
         // The merchant group handled order.paid 25 minutes late (a backlog or a replayed dead letter): measured from
         // the payment, the deadline would already be due when the order first shows up in the inbox.

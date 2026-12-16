@@ -4,6 +4,7 @@
 # SLOs behind the rules:
 #   - availability: fewer than 1% of requests answer 5xx
 #   - latency: 99% of requests complete within 500ms (the le="0.5" SLO bucket of http.server.requests)
+#   - merchant inbox: at least 95% of newly inserted paid orders arrive within two seconds
 # Validate with: promtool check rules alerts.yml && promtool test rules alerts.test.yml
 groups:
   - name: onlineorder-slo-recording
@@ -305,6 +306,16 @@ groups:
           summary: After-sales refund claims keep failing
           description: '{{ $value | humanize }} refund claim(s) failed and backed off in the last 5 minutes, and claims have kept failing for 15 minutes. These refunds wait without using up attempts; one is given up (FAILED) once 10 of its claims failed in a row. Find them with GET /admin/refunds?status=PENDING or status=PROCESSING (last_error "The claim of attempt ... failed") and the WARN log "The claim of refund ... failed" (docs/operations.md section 12).'
 
+      # An idle open circuit can stay open until the next eligible refund. Alert on repeated openings.
+      - alert: OnlineOrderRefundCircuitReopening
+        expr: sum by (instance) (increase(onlineorder_aftersales_refund_gateway_circuit_openings_total{application="OnlineOrder"}[5m])) >= 3
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Refund gateway circuit keeps reopening on {{ $labels.instance }}
+          description: Check provider timeouts and refund backlog. The circuit pauses new claims on this instance until a probe is due.
+
       # Every refund gateway thread is held by a call that outlived app.after-sales.refund-gateway.timeout and ignored
       # its interrupt, so the executor claims no refund: each poller tick that finds no free thread counts once (about
       # one a second). The counter is registered at zero on startup. A few minutes of it is a gateway that hangs.
@@ -402,3 +413,37 @@ groups:
         annotations:
           summary: Push streams are refused with 503 on {{ $labels.instance }}
           description: '{{ $value | humanize }} push stream(s) were refused in the last 5 minutes on {{ $labels.instance }}, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too) or has been shutting down for longer than its grace period (docs/operations.md section 13).'
+
+      - alert: OnlineOrderMerchantReceiptSlow
+        expr: |
+          (
+            sum(rate(onlineorder_fulfilment_merchant_inbox_delay_seconds_bucket{application="OnlineOrder",le=~"2([.]0)?"}[5m]))
+            / sum(rate(onlineorder_fulfilment_merchant_inbox_delay_seconds_count{application="OnlineOrder"}[5m]))
+          ) < 0.95
+          and sum(increase(onlineorder_fulfilment_merchant_inbox_delay_seconds_count{application="OnlineOrder"}[5m])) >= 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Merchant inbox is missing its two-second objective
+          description: Fewer than 95% of new paid orders arrived in two seconds. Check Kafka lag, pending outbox age, password hashing and database waits.
+
+      - alert: OnlineOrderMerchantReceiptMissing
+        expr: |
+          max(onlineorder_fulfilment_merchant_receipts_overdue{application="OnlineOrder"}) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Paid orders are waiting for the merchant inbox
+          description: Recent captures still lack a visible merchant row. Check the primary with db/ops/missing_merchant_receipts.sql and inspect the order consumer before replay.
+
+      - alert: OnlineOrderMerchantReceiptProbeStale
+        expr: |
+          time() - max by (instance) (onlineorder_fulfilment_merchant_receipts_last_success_seconds{application="OnlineOrder"}) > 120
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Merchant receipt monitor is stale
+          description: The primary check has no recent successful sample. Inspect scheduler and database health on this instance.

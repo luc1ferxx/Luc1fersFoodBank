@@ -661,6 +661,42 @@ class OrderLifecycleCommandsTests {
 
 
     @Test
+    void confirmPickup_shouldRefuseAnUnknownOrderAndRequireTheRider() {
+        Assertions.assertThrows(IllegalStateException.class,
+                () -> orderService.confirmPickup(ORDER_ID, OrderActor.system()));
+        Mockito.verifyNoInteractions(orderRepository);
+        Assertions.assertTrue(orderService.confirmPickup(ORDER_ID, OrderActor.rider(4L)).isEmpty());
+        Mockito.verify(orderRepository).lockById(ORDER_ID);
+        Mockito.verifyNoMoreInteractions(orderRepository);
+    }
+
+
+    @ParameterizedTest
+    @CsvSource({"PLACED,false", "PAID,false", "CANCELLED,false", "COMPLETED,true"})
+    void confirmPickup_withoutAnActiveOrder_shouldOnlyLetAnAdminCompletedDeliveryFinish(
+            String status, boolean allowed
+    ) {
+        Mockito.when(orderRepository.lockById(ORDER_ID)).thenReturn(order(status, RESTAURANT_ID));
+        Assertions.assertEquals(allowed, orderService.confirmPickup(ORDER_ID, OrderActor.rider(4L)).isPresent());
+        Mockito.verify(orderRepository).lockById(ORDER_ID);
+        Mockito.verifyNoMoreInteractions(orderRepository);
+    }
+
+
+    @Test
+    void confirmPickup_shouldRefuseANewMoveThatCannotRecordItsTimestamp() {
+        Mockito.when(orderRepository.lockById(ORDER_ID)).thenReturn(order("ACCEPTED", RESTAURANT_ID));
+        Mockito.when(orderRepository.recordPickup(Mockito.eq(ORDER_ID), Mockito.any())).thenReturn(0);
+
+        Assertions.assertTrue(orderService.confirmPickup(ORDER_ID, OrderActor.rider(4L)).isEmpty());
+
+        InOrder steps = Mockito.inOrder(orderRepository);
+        steps.verify(orderRepository).lockById(ORDER_ID);
+        steps.verify(orderRepository).recordPickup(Mockito.eq(ORDER_ID), Mockito.any());
+    }
+
+
+    @Test
     void everyCommand_shouldRequireTheActor() {
         // No overload may default the actor: a merchant or rider command that forgot it would record SYSTEM.
         for (Method command : OrderLifecycleCommands.class.getMethods()) {

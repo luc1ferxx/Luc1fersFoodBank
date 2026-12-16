@@ -191,6 +191,13 @@ class FulfilmentPostgresIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.order_id == %d)]".formatted(order.orderId())).isEmpty());
 
+        mockMvc.perform(get("/merchant/orders/page").param("status", "PAID").session(burgerKing))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orders[?(@.order_id == %d)].accept_by".formatted(order.orderId())).isNotEmpty());
+        mockMvc.perform(get("/merchant/orders/page").session(sgdTofu))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orders[?(@.order_id == %d)]".formatted(order.orderId())).isEmpty());
+
         mockMvc.perform(post("/merchant/orders/{id}/accept", order.orderId()).session(sgdTofu))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
@@ -320,6 +327,9 @@ class FulfilmentPostgresIntegrationTests {
         MockHttpSession customer = login(order.customerEmail(), "demo123");
         MockHttpSession admin = login("demo@example.com", "demo123");
 
+        mockMvc.perform(get("/merchant/orders/page")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/merchant/orders/page").session(customer)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/merchant/orders/page").session(admin)).andExpect(status().isForbidden());
         mockMvc.perform(get("/merchant/orders").session(customer))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
@@ -1245,7 +1255,7 @@ class FulfilmentPostgresIntegrationTests {
                 PaidOrder order = paidOrderAt("Burger King");
                 Long deliveryId = dispatchTo(order, aliceId);
                 dispatchService.markPickedUp(deliveryId);
-                // The order module does not know about the pick-up: an ACCEPTED order can still be cancelled.
+                // The order knows about the pickup but stays ACCEPTED and can still be cancelled.
                 orderService.idempotentCancelOrder(order.customerId(), order.orderId(), UUID.randomUUID().toString());
                 OrderEventEnvelope cancelled = latestOrderEvent(order.orderId(), "order.cancelled");
                 List<String> eventsBefore = deliveryEventTypes(deliveryId);
@@ -1352,6 +1362,8 @@ class FulfilmentPostgresIntegrationTests {
         Assertions.assertEquals(List.of("ACCEPT"), deadlineTypes(order.orderId()));
         LocalDateTime dueAt = jdbcTemplate.queryForObject(
                 "SELECT due_at FROM order_deadlines WHERE order_id = ?", LocalDateTime.class, order.orderId());
+        Assertions.assertEquals(dueAt, jdbcTemplate.queryForObject(
+                "SELECT accept_by FROM merchant_orders WHERE order_id = ?", LocalDateTime.class, order.orderId()));
         LocalDateTime expectedDueAt = latestMerchantEvent(order.orderId()).occurredAt().plusMinutes(10);
         Assertions.assertTrue(
                 java.time.Duration.between(expectedDueAt, dueAt).abs().toMillis() < 1,
@@ -1495,6 +1507,8 @@ class FulfilmentPostgresIntegrationTests {
         deliverOrderEvent(unstaffed.orderId(), "order.paid", orderDeadlineService::handle);
         deliverOrderEvent(unstaffed.orderId(), "order.paid", merchantInboxService::handle);
         Assertions.assertEquals(0, merchantEventCount(unstaffed.orderId()));
+        Assertions.assertNull(jdbcTemplate.queryForObject(
+                "SELECT accept_by FROM merchant_orders WHERE order_id = ?", LocalDateTime.class, unstaffed.orderId()));
         Assertions.assertTrue(deadlineTypes(unstaffed.orderId()).isEmpty());
 
         // The deadline set while the restaurant was staffed still fires; the unstaffed order is left alone.

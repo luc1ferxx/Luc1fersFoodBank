@@ -255,6 +255,7 @@ alerts; every dashboard query evaluated.
 - HTTP per endpoint: requests/s, 5xx ratio, p95 and p99 latency (with trace exemplars), responses by status,
   checkout results.
 - HikariCP: active, idle, pending, max; acquire p99 and timeouts.
+- Merchant receipts (section 17), with the fraction within two seconds, overdue payments and probe freshness.
 - Outbox, Kafka, dead letters: backlog by status, oldest pending age, publish results, consumer lag (max per client
   and per partition), dead letters stored and by replay status.
 - JVM and Tomcat: heap, GC pause share, CPU, platform threads and virtual-thread pinning, connections.
@@ -290,6 +291,7 @@ alerts; every dashboard query evaluated.
 | `OnlineOrderDbReplicaUnavailable` | a read replica gets no reads for 5m (lagging, unreachable or not a standby) | warning |
 | `OnlineOrderRefundsGivenUp` | an after-sales refund became `FAILED` in the last 15m, including the first one after a start; retry with `POST /admin/refunds/{id}/retry` (section 12) | warning |
 | `OnlineOrderRefundsBackingOff` | refund claims failed (`outcome="backed_off"`) in every 5m window for 15m; a refund is given up only after 10 failed claims in a row (section 12) | warning |
+| `OnlineOrderRefundCircuitReopening` | one instance has repeatedly reopened its refund circuit over the last five minutes (section 12) | warning |
 | `OnlineOrderRefundGatewaySaturated` | every refund gateway thread was held by a hung call in every 5m window for 10m; no refund is claimed meanwhile (section 12, "A hung gateway") | warning |
 | `OnlineOrderAfterSalesDeadlinesFailing` | after-sales deadlines failed and backed off (`outcome="failed"`) in every 5m window for 15m; their cases stay past their deadline (section 12, "Deadlines") | warning |
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
@@ -1082,6 +1084,13 @@ its place in the payload, key, error, source topic and event id; and an envelope
 schema's 200 characters (one of a few kB is too long for its index, SQL state 54000), without an `event_id`, so it is
 deduplicated by content like a tombstone or any other payload that is not an envelope.
 
+**Replay upgrade.** Pause operator replays and drain existing sends and their dead letters before replacing
+the listeners. Resume once all producers and consumers preserve `onlineorder-dlt-replay`. An untagged
+original can update a pending row only before its first replay. Review `dead_letter.failure_ignored` in
+`audit_log` for late failures or records that did not match their reference. Compare the send attempt
+with `dead_letter_events.replay_attempts` and check each consumer before taking action. The broker
+acknowledgment does not confirm downstream success.
+
 **Stale events.** `onlineorder_events_stale_skipped_total{consumer}` rising after a dead-letter replay is expected:
 the replayed event was older than what the merchant inbox, dispatch or timeout consumer already applied for the order.
 Their positions live in `consumer_aggregate_sequences` and are deleted with `processed_events`
@@ -1588,25 +1597,19 @@ side.
 - The after-sales poller (`AfterSalesPoller`, thread `after-sales-poller`, not the shared scheduler) runs on every
   instance; its claims use `FOR UPDATE SKIP LOCKED`, so two instances never take the same case or refund. Each tick
   fires the due deadlines, then executes the due refunds one at a time:
-  1. The claim transaction takes an expired lease first, else the most overdue `PENDING` refund, counts an attempt and
-     leases it (`PROCESSING`) for `refund.claim-timeout`. Before the lease it checks the refund against its case and
-     the order's `order_payments` row: the case is `REFUNDING`, the refund is its approved amount, and the payment it
-     names captured at least that much. A refund that fails the check is given up here, without a call.
-  2. The gateway call runs outside any transaction, on one of `refund-gateway.max-threads` threads (`refund-gateway-N`),
-     and is waited for at most `refund-gateway.timeout`.
-  3. The record transaction marks the refund `SUCCEEDED` and its case `REFUNDED` (event `aftersales.case_refunded`).
-     A retryable failure goes back to `PENDING` for `retry-backoff` x 2^(attempts - 1), at most `retry-backoff-max`; a
-     permanent failure, or the failure of the last of `max-attempts`, makes it `FAILED` with `last_error`. The case
-     stays `REFUNDING`; no event or notification is sent for a `FAILED` refund.
-- With the defaults a gateway that keeps failing gives a refund up about 21 minutes after its first attempt: 8 attempts,
-  10s, 20s, 40s, 80s, 160s, 320s and 600s apart.
-- The gateway must be idempotent per `gateway_key`: a call that outlived its timeout may still arrive, and a refund
-  whose executor died is reclaimed after its lease and called again with the same key. `SimulatedRefundGateway`, the
-  implementation in this repository, is idempotent: it answers `SIMREF-` and a hash of the key. It fails the first
-  `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS` (0) attempts of every refund as retryable, for demos and tests. A
-  real gateway has to deduplicate on the key too, and before one is connected the key needs a part unique to the
-  database or environment: case ids repeat after a restore from an older backup and across environments
-  (docs/after-sales.md "Refund execution").
+  1. Lock and validate the refund, approved case and captured payment, then lease the row. A submission increments
+     `attempts`. A lookup increments `reconciliation_attempts`. Each uses one batch slot.
+  2. Call the gateway outside the business transaction. Submission and lookup share the bounded thread pool
+     and timeout. The simulated gateway stores a credit under the stable key in an independent transaction.
+  3. Record a matching result and the case transition together. A lost reply, expired lease or manual retry
+     schedules a lookup before another submission. Only a confirmed absence with submission budget remaining
+     allows a new submission under the same key. A mismatched receipt or exhausted budget requires review.
+     Inspect the order, payment reference, refund key, amount and currency before retrying a failed refund.
+
+V19 adds the reconciliation column and seeds `simulated_refund_ledger` from successful refunds. Stop older
+refund workers before migration and keep them off after the switch. The ledger shares the database. A real
+provider would need a key unique across environment restores and an authoritative lookup contract.
+See [refund execution](after-sales.md#refund-execution) for failure modes and a lost-response exercise.
 
 | Setting (`app.after-sales.*`) | Default | Variable |
 | --- | --- | --- |
@@ -1615,19 +1618,21 @@ side.
 | `poller.batch-size` | at most 100 cases, then 100 refunds per tick | `AFTER_SALES_POLL_BATCH_SIZE` |
 | `poller.tick-budget` | 5s per tick, for the deadlines and then the refunds | `AFTER_SALES_POLL_TICK_BUDGET` |
 | `poller.retry-backoff` | 30s before a deadline that failed to fire is tried again | `AFTER_SALES_DEADLINE_RETRY_BACKOFF` |
-| `refund.max-attempts` | 8 gateway calls, a reclaim after an expired lease included | `AFTER_SALES_REFUND_MAX_ATTEMPTS` |
+| `refund.max-attempts` | 8 submission attempts. Reclaim looks up the previous result first | `AFTER_SALES_REFUND_MAX_ATTEMPTS` |
 | `refund.retry-backoff` | 10s, doubled after every further failed call; a failed claim waits 10s, never doubled | `AFTER_SALES_REFUND_RETRY_BACKOFF` |
 | `refund.retry-backoff-max` | 10m | `AFTER_SALES_REFUND_RETRY_BACKOFF_MAX` |
 | `refund.claim-timeout` | 60s lease of a claimed refund | `AFTER_SALES_REFUND_CLAIM_TIMEOUT` |
 | `refund.max-claim-failures` | 10 claims failed in a row (`backed_off`) before the last one gives the refund up, no attempt used up; at least 1 | `AFTER_SALES_REFUND_MAX_CLAIM_FAILURES` |
 | `refund-gateway.timeout` | 10s; must be below `refund.claim-timeout` | `AFTER_SALES_REFUND_GATEWAY_TIMEOUT` |
 | `refund-gateway.max-threads` | 4 gateway calls at once, calls that outlived their timeout included | `AFTER_SALES_REFUND_GATEWAY_MAX_THREADS` |
+| `refund.max-reconciliation-attempts` | 8 lookups per reconciliation budget | `AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS` |
+| `refund-gateway.lose-first-response` | false, demo only. Commit the first credit and suppress its reply | `AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE` |
 | `refund-gateway.fail-first-attempts` | 0: `SimulatedRefundGateway` fails the first N attempts of every refund (retryable); demos and tests only, never negative | `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS` |
 | `request-window`, `merchant-response-timeout`, `customer-response-timeout`, `arbitration-timeout` | 24h, 24h, 48h, 72h | `AFTER_SALES_REQUEST_WINDOW`, `AFTER_SALES_MERCHANT_RESPONSE_TIMEOUT`, `AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT`, `AFTER_SALES_ARBITRATION_TIMEOUT` |
 | `picked-up-cancel-refund-percent` | 50: the share of the total a customer's cancel after the pickup refunds (0-100, half-even; 0 refunds nothing); an admin's cancel always refunds in full | `AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT` |
 | `topic`, `merchant-group`, `notification-group` | `after-sales-events`, `onlineorder-merchant-aftersales`, `onlineorder-aftersales-notification` | `KAFKA_AFTER_SALES_TOPIC`, `AFTER_SALES_MERCHANT_GROUP`, `AFTER_SALES_NOTIFICATION_GROUP` |
 
-The application does not start when `refund.max-attempts`, `refund.max-claim-failures` or `refund-gateway.max-threads`
+The application does not start when `refund.max-attempts`, `refund.max-reconciliation-attempts`, `refund.max-claim-failures` or `refund-gateway.max-threads`
 is below 1, `refund-gateway.fail-first-attempts` is negative, a time limit, backoff, timeout or the tick budget is not
 positive, `retry-backoff-max` is below `retry-backoff`, or `refund-gateway.timeout` is not below
 `refund.claim-timeout`. `poller.interval` and `poller.batch-size` are not checked: an interval below 1 ms runs as 1 ms,
@@ -1646,6 +1651,7 @@ Kafka on. The Kubernetes overlays do not set it.
 
 | Metric (Prometheus name) | Meaning |
 | --- | --- |
+| `onlineorder_aftersales_refund_lookups_total{outcome}` | Lookup subset of refund outcomes. A successful lookup recovered an unconfirmed refund |
 | `onlineorder_aftersales_refunds_total{outcome}` | Refunds the executor handled, counted after their transaction committed: `succeeded`, `retried` (waits for its backoff), `failed` (given up), `superseded` (another instance reclaimed it after the lease ended; this result was discarded), `unrecorded` (the result could not be recorded, or the wait was interrupted at shutdown; reclaimed after the lease), `skipped` (claimed but not due after all; ends the run), `backed_off` (the claim transaction failed) |
 | `onlineorder_aftersales_cancellations_undercaptured_total` | Paid orders cancelled with a refund (the total, or a share after the pickup) above their captured payment |
 | `onlineorder_aftersales_refund_gateway_threads_busy`, `..._threads_max` | Refund gateway threads running or reserved for a call (calls that outlived their timeout included), and `refund-gateway.max-threads` |
@@ -1672,13 +1678,14 @@ curl -sS -f "$BASE_URL/admin/refunds?status=FAILED&limit=100" -b "$ADMIN_COOKIE"
 
 `status` is `PENDING`, `PROCESSING`, `SUCCEEDED` or `FAILED` in any letter case (`FAILED` when left out, 400 for an
 unknown status), `limit` 1-100 (50), newest first. Each entry has `case_id`, `order_id`, `order_no`, `attempts` and
-`last_error`; the ERROR log line "Refund ... gave up after N attempt(s): ..." has the same error. With read replicas
+`last_error`. Attempts count submissions only. The ERROR log line "Refund ... gave up after N attempt(s): ..." has the same error. With read replicas
 the list may be up to `max-lag` behind (section 11).
 
 | `last_error` | Cause | What to do |
 | --- | --- | --- |
-| the gateway's error, for example "The refund gateway did not answer within 10000 ms" | a permanent failure, or the last of `max-attempts` retryable ones | fix the gateway side, then retry |
-| "The lease of attempt N expired without a result and no attempt is left" | the instance making the last attempt died or stalled; that call may have refunded | retry: the gateway answers the same key with the same refund |
+| Gateway rejection | Permanent failure or the last confirmed rejection | Resolve the cause and retry the same key |
+| Unknown outcome after repeated lookups | An earlier call may have credited the customer | Compare the ledger and payment before any manual action. Retry starts with a lookup. |
+| Receipt mismatch | The returned reference, order, payment, amount or currency disagrees | Stop automatic submission and reconcile the records manually |
 | "Case ... is ..., not REFUNDING", "The refund of ... is not the approved amount ...", "Order ... has no captured payment", "The refund names the payment ... but order ... was paid by ...", "The refund of ... exceeds the ... captured by payment ..." | the refund does not match its case or the order's payment; checked before every call, so nothing was paid | a retry fails the same way: correct the data, or refund the customer by hand |
 | "10 claims failed in a row; the last one: The claim of attempt N failed: ..." | its claim transaction failed `max-claim-failures` times in a row before any call, so nothing was paid (see "Refunds that keep backing off" below) | fix that cause, then retry |
 
@@ -1688,8 +1695,8 @@ Then retry it:
 curl -sS -f -X POST "$BASE_URL/admin/refunds/<id>/retry" -b "$ADMIN_COOKIE"
 ```
 
-The refund becomes `PENDING`, due at once, with its attempts reset, and the next tick calls the gateway with the same
-`gateway_key`; `last_error` stays until that attempt. The audit log has `refund.retry` with `case_id`, `order_id`,
+The refund becomes `PENDING`, due at once, with its attempts reset, and the next tick looks up the same
+`gateway_key` before any submission; `last_error` stays until that attempt. The audit log has `refund.retry` with `case_id`, `order_id`,
 `previous_attempts` and `last_error`. A refund that is already `PENDING` answers 200 unchanged and is not audited again;
 `PROCESSING` or `SUCCEEDED` answers 409 `REFUND_STATUS_CONFLICT`, an unknown id 404. The retry takes no
 `Idempotency-Key`.
@@ -1742,8 +1749,23 @@ unreachable) is not counted: the run ends, and the poller logs "After-sales refu
 with the stack trace once, then "After-sales refund poll failed N times in a row: ..." per failed tick, and "After-sales
 refund poll resumed after N failed poll(s)" once it works again.
 
-**A hung gateway.** A call that does not answer within `refund-gateway.timeout` counts as a retryable failure and is
-interrupted; one that ignores the interrupt keeps its thread. Once all `max-threads` threads are held that way, no
+**Repeated gateway failures.** Set `AFTER_SALES_REFUND_GATEWAY_FAILURE_THRESHOLD` to a positive number of
+consecutive unknown or retryable results to open the circuit. The default is zero (disabled). Each instance
+shares one circuit between refund submissions and provider lookups. An open circuit skips new claims without
+spending attempts. Calls already in progress can finish. After `AFTER_SALES_REFUND_GATEWAY_OPEN_DURATION`
+(default `30s`) the next eligible refund probes the gateway. A definite answer, including a permanent
+business rejection or a lookup that found no record, closes the circuit. Another uncertain or retryable
+result restarts the cooldown. A delayed answer from before the trip cannot close the new circuit.
+
+Monitor `onlineorder_aftersales_refund_gateway_circuit_open`, `..._openings_total` and `..._blocked_total`.
+Blocked polls count scheduler ticks, not refunds. The gauge can stay open with an empty queue until a probe
+has work. The warning tests for repeated openings instead. Inspect overdue refunds and provider errors before
+changing either setting. To revert, set the threshold to zero and restart. Outstanding work still uses the
+same gateway key and reconciliation path. Run the [isolated exercise](../load-tests/resilience/README.md)
+with `--only circuit` to check pausing, concurrent order placement and recovery against the simulated ledger.
+
+**A hung gateway.** A call that does not answer within `refund-gateway.timeout` leaves the outcome unknown and
+schedules reconciliation. The call is interrupted. A call ignoring the interrupt keeps its thread. Once all `max-threads` threads are held that way, no
 refund is claimed, so none uses up an attempt, until one of them returns: WARN "All 4 refund gateway threads are held
 by calls that did not return within their timeout; ...", then INFO "A refund gateway thread is free again; ...".
 Meanwhile `onlineorder_aftersales_refund_gateway_threads_busy` equals `onlineorder_aftersales_refund_gateway_threads_max`,
@@ -2090,6 +2112,11 @@ as V16 commits.
 How many request and listener threads a pod runs, how they share the database pool, and what changes with requests
 on virtual threads.
 
+The historical order-flow measurements in this section used the full menu list and unversioned checkout.
+To repeat that mix set `CATALOG=full CART_CONFIRM=legacy`. The current default fetches a restaurant list,
+one menu and the cart version before payment. See [checkout measurements](checkout-benchmarks.md) for
+the JFR comparison and the optional inbox latency gate. Keep the request mix fixed when measuring a thread cap.
+
 ### Connections: listener threads and the pool
 
 With Kafka on, a pod runs 10 listener containers: the order consumer and the dead-letter listener
@@ -2230,9 +2257,12 @@ carrier too (pinned). Three request paths did that and no longer do:
 Password hashing is kept off the carriers. A BCrypt hash or check is CPU work that would keep its carrier for its
 whole length, so the `PasswordEncoder` bean (`OffCarrierPasswordEncoder`) runs every hash and check on platform
 threads of its own, `password-hash-N`, while the request's virtual thread waits parked in `Future.get`, which frees
-its carrier: a login's check, a signup's hash and the hash of a new staff login. The threads are as many as the JVM
-sees CPUs, started on demand and ended after 60 s idle. 32 more passwords per thread wait in their queue, so a pod
-takes 33 per CPU at a time, 66 with 2 CPUs. One more is refused at once: the login, the signup or the staff
+its carrier: a login's check, a signup's hash and the hash of a new staff login. By default the pool uses one
+thread per CPU visible to the JVM, started on demand and ended after 60 s idle. `PASSWORD_HASH_THREADS`
+(`app.security.password-hash-threads`) is a startup cap. Zero keeps the default, a positive value limits
+workers to the smaller of that value and the CPU count, and a negative value fails startup. The queue stays
+at 32 places per CPU, so a 2-CPU pod takes 66 passwords at the default and 65 with one worker. A lower cap
+can make logins wait longer. One more is refused at once: the login, the signup or the staff
 provisioning answers `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and logs "Password hashing busy, answered 503:
 ..." (section 1), and no account is written and no failed attempt counted. A login and a signup hold no pooled
 connection while they wait for a thread (the signup hashes before its transaction begins, and the login's check runs
@@ -2390,3 +2420,82 @@ How to see it:
 With the switch on, `tomcat_threads_config_max_threads`, `tomcat_threads_busy_threads` and
 `tomcat_threads_current_threads` read -1 for 8080, where Tomcat has no pool of its own, and `jvm_threads_*` count
 platform threads only. `tomcat_connections_*` and the request metrics are unchanged.
+
+## 17. Merchant receipts and admission
+
+### Observe the whole path
+
+The operational objective is 95% of new paid inbox rows within two seconds. The timer records the difference
+between the paid event timestamp and the inbox insertion timestamp only after commit. It excludes duplicate
+deliveries, late payments filling an existing row, absent timestamps and negative durations. It cannot measure
+client rendering or missing rows. Keep clocks synchronized across instances.
+
+| Alert | Trigger and action |
+| --- | --- |
+| `OnlineOrderMerchantReceiptSlow` | Over five minutes fewer than 95% arrived within two seconds, with at least 20 estimated observations, sustained for two minutes. Compare consumer lag, oldest unpublished event age, DB waits and hash worker utilization. |
+| `OnlineOrderMerchantReceiptMissing` | At least one overdue payment in the latest samples for a minute. Inspect the primary and consumer, even when the timer is quiet. |
+| `OnlineOrderMerchantReceiptProbeStale` | An instance has no successful sample in over 120 seconds for a minute. Check the scheduler and primary before relying on the count. |
+
+The Kafka-enabled monitor checks the primary every 30 seconds after a 10-second initial delay. It counts payments
+from the previous 15 minutes older than two seconds without a matching merchant row with `paid_at`. Each instance
+observes the same database. Use the maximum count, never a sum. A failed read retains the previous count and success
+timestamp. A sustained count need not refer to the same order. An older missing row can age out. Use
+[the full audit query](../backend/src/main/resources/db/ops/missing_merchant_receipts.sql) for historical reconciliation.
+Review the order, outbox, Kafka group and dead letters before retrying. No automatic replay runs on an alert.
+
+Prometheus publishes `onlineorder_fulfilment_merchant_inbox_delay_seconds_bucket` (including `le="2.0"`),
+`onlineorder_fulfilment_merchant_receipts_overdue` and `onlineorder_fulfilment_merchant_receipts_last_success_seconds`.
+The overview dashboard shows the three together. Before applying V18 on a large existing PostgreSQL table, build
+the index outside a transaction and verify its definition and validity. V18 skips the existing name.
+
+```sql
+CREATE INDEX CONCURRENTLY idx_payment_receipt_watch ON order_payments (captured_at, order_id);
+SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
+WHERE indexrelid = 'idx_payment_receipt_watch'::regclass;
+```
+
+For V19 stop older refund workers first (section 12). For V20 and V20.1 see the
+[merchant inbox rollout](fulfilment.md) before upgrading producers.
+
+### Optional per-instance admission
+
+`ADMISSION_ENABLED` defaults to `false`. Test a canary under the expected login rate and CPU quota.
+With it enabled the process checks its CPU utilization, the primary Hikari pool's waiting clients and the
+largest reported Kafka consumer lag once a second. Two consecutive readings with CPU at least 70%, two
+or more waiters or at least 100 lagging records reduce the BCrypt thread target by a quarter of its ceiling
+(rounded down, at least one) to a floor of half the original ceiling rounded up. `PASSWORD_HASH_THREADS` can
+cap that ceiling. The bounded waiting queue stays the same size.
+
+The two checkout POSTs share a fair semaphore sized to 75% of the primary pool. Pressure reduces the limit
+to two thirds of that ceiling (22 to 14 for a 30-connection pool). The limit controls requests entering the
+controllers. It reserves no physical connections and never interrupts an admitted transaction. A request
+waiting past `ADMISSION_CHECKOUT_WAIT_MS` (default 250, range 0–2000) gets `503 SERVICE_UNAVAILABLE`
+and `Retry-After: 1`. Zero means no waiting when all slots are taken. Retry the same body and key.
+Raising the wait lets short bursts queue before the transaction. It also delays rejection under sustained
+overload. Compare the approximate queue length `onlineorder_admission_checkout_waiting`, checkout P99
+and refusals under the same load. Leave enough time in the caller's timeout for the transaction itself.
+Redis quotas and the hashing queue limit operate independently.
+
+Five calm samples restore one hash worker and one eighth of the checkout ceiling (at least one slot).
+Calm means CPU below 55% or unavailable, no pool waiters, lag below 20 and no queued hashes. A missing lag or
+pool metric contributes zero. The limits are local to each JVM and may diverge. Track
+`onlineorder_admission_hash_workers`, `onlineorder_admission_hash_waiting`, `onlineorder_admission_checkout_limit`
+and `onlineorder_admission_checkout_rejected_total` alongside login P99, successful orders per second and receipts.
+Compare [local measurements](checkout-benchmarks.md) before changing defaults. To disable, unset the flag and restart.
+
+## 18. Optional controls and failover exercises
+
+- Leave `STOCK_HOT_ITEM_IDS` empty for no additional per-item admission. For a known limited item, configure
+  its numeric ID (comma-separated for several) and choose `STOCK_HOT_ITEM_CONCURRENCY` (default 2 per item
+  per instance). A busy item causes an immediate `503 STOCK_BUSY`. Reuse the same key after the retry hint.
+  Monitor this outcome separately from a global admission refusal or `409 OUT_OF_STOCK`. A cap can add
+  retries without improving latency, so compare [mixed traffic](../load-tests/resilience/stock/README.md)
+  with `--hot-limit 0` before enabling it. Unset the IDs and restart to revert.
+- The optional `sentinel` profile needs `REDIS_SENTINEL_MASTER`, `REDIS_SENTINEL_NODES` and reachable
+  addresses for data nodes. The defaults name lab services. Verify credentials and routing separately
+  for any external deployment. [Redis recovery](../load-tests/resilience/redis/README.md) explains the
+  replication window, Pub/Sub resubscription and cache counters. For a return to a direct endpoint,
+  confirm the current primary and its address before removing the profile and restarting.
+- For refund settings and the reopening alert, see section 12. For broker quorum, minimum ISR, consumer
+  ownership and checks on outbox recovery, see [Kafka failover](../load-tests/resilience/kafka/README.md).
+  These exercises use their own isolated deployment and leave the default Compose topology unchanged.

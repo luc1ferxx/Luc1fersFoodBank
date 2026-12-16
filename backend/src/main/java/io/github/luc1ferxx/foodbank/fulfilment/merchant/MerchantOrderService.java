@@ -74,30 +74,51 @@ public class MerchantOrderService {
     }
 
 
-    /**
-     * The merchant's inbox page, newest paid first, except PAID: the orders waiting for an answer come oldest received
-     * first, the next ones the accept timeout cancels at the top of the page. The account check runs first, outside
-     * any transaction, so it reads the primary and a deactivation takes effect on the next request whatever the
-     * replica lag; the page itself is a read-only transaction (a replica read when replicas are configured).
-     */
+    /** The legacy list keeps its array shape and does not pay for a count. */
     public List<MerchantOrderDto> getOrders(Long merchantCustomerId, String status, int limit) {
         Long restaurantId = requireRestaurantId(merchantCustomerId);
-        int normalizedLimit = Math.max(1, Math.min(limit, 100));
-        String normalizedStatus = status == null || status.isBlank() ? null : OrderStatus.normalize(status).name();
-        List<MerchantOrderEntity> orders = readOnlyTransactions.read("MerchantOrderService.getOrders", () -> {
-            if (normalizedStatus == null) {
-                return merchantOrderRepository.findPageByRestaurantId(restaurantId, normalizedLimit);
-            }
-            if (OrderStatus.PAID.name().equals(normalizedStatus)) {
-                return merchantOrderRepository.findQueueByRestaurantId(restaurantId, normalizedLimit);
-            }
-            return merchantOrderRepository.findPageByRestaurantIdAndStatus(
-                    restaurantId,
-                    normalizedStatus,
-                    normalizedLimit
-            );
-        });
+        String filter = normalizeFilter(status);
+        List<MerchantOrderEntity> orders = readOnlyTransactions.read("MerchantOrderService.getOrders",
+                () -> findPage(restaurantId, filter, null, Math.clamp(limit, 1, 100)));
         return orders.stream().map(this::toDto).toList();
+    }
+
+
+    /**
+     * Check the account on the primary before the read-only transaction. The rows and total then
+     * share one snapshot, including on a replica. Fetch one extra row to detect the next page.
+     */
+    public MerchantOrderPage getOrderPage(Long merchantCustomerId, String status, int limit, String cursor) {
+        Long restaurantId = requireRestaurantId(merchantCustomerId);
+        String filter = normalizeFilter(status);
+        MerchantOrderCursor after = MerchantOrderCursor.decode(cursor, restaurantId, filter);
+        int size = Math.clamp(limit, 1, 100);
+        record Snapshot(List<MerchantOrderEntity> rows, long waiting) {}
+        Snapshot page = readOnlyTransactions.readSnapshot("MerchantOrderService.getOrderPage", () -> new Snapshot(
+                findPage(restaurantId, filter, after, size + 1), merchantOrderRepository.countWaiting(restaurantId)));
+        String next = page.rows().size() > size ? MerchantOrderCursor.encode(filter, page.rows().get(size - 1)) : null;
+        return new MerchantOrderPage(page.rows().stream().limit(size).map(this::toDto).toList(), page.waiting(), next);
+    }
+
+
+    private String normalizeFilter(String status) {
+        return status == null || status.isBlank() ? null : OrderStatus.normalize(status).name();
+    }
+
+
+    private List<MerchantOrderEntity> findPage(
+            Long restaurantId, String filter, MerchantOrderCursor after, int limit
+    ) {
+        if (filter == null) {
+            return after == null ? merchantOrderRepository.findPageByRestaurantId(restaurantId, limit)
+                    : merchantOrderRepository.findNextPage(restaurantId, after.at(), after.id(), limit);
+        }
+        if (OrderStatus.PAID.name().equals(filter)) {
+            return after == null ? merchantOrderRepository.findQueueByRestaurantId(restaurantId, limit)
+                    : merchantOrderRepository.findQueueAfter(restaurantId, after.undated(), after.at(), after.id(), limit);
+        }
+        return after == null ? merchantOrderRepository.findPageByRestaurantIdAndStatus(restaurantId, filter, limit)
+                : merchantOrderRepository.findNextPageByStatus(restaurantId, filter, after.at(), after.id(), limit);
     }
 
 
@@ -176,7 +197,8 @@ public class MerchantOrderService {
                 inboxOrder.paidAt(),
                 inboxOrder.createdAt(),
                 now,
-                inboxOrder.currency()
+                inboxOrder.currency(),
+                null
         ));
     }
 
@@ -204,7 +226,8 @@ public class MerchantOrderService {
                 readItems(entity.items(), entity.currency()),
                 entity.cancelReason(),
                 entity.paidAt(),
-                entity.updatedAt()
+                entity.updatedAt(),
+                "PAID".equals(entity.status()) ? entity.acceptBy() : null
         );
     }
 

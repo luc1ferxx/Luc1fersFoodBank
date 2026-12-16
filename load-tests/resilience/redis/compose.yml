@@ -1,0 +1,77 @@
+# Disposable Sentinel lab. No host ports, credentials or persistent named volumes.
+# Keep the service names aligned with the application-sentinel profile and failover.py.
+x-redis: &redis
+  image: redis:7.4-alpine
+  user: redis
+  healthcheck:
+    test: ["CMD-SHELL", "redis-cli --raw ping | grep -qx PONG"]
+    interval: 2s
+    timeout: 2s
+    retries: 20
+  # A fresh pair starts with redis1 primary. On restart follow Sentinel's elected
+  # primary before serving traffic. Starting the failed node writable would leave
+  # a window for writes that disappear as soon as it starts replicating again.
+  command:
+    - /bin/sh
+    - -ec
+    - |
+      set -- redis-server --appendonly yes --repl-diskless-sync-delay 0
+      if [ -e /data/initialized ]; then
+        leader=$$(for s in sentinel1 sentinel2 sentinel3; do
+          timeout 2 redis-cli -h "$$s" -p 26379 --raw SENTINEL get-master-addr-by-name foodbank | head -1
+        done | sort | uniq -c | awk '$$1 >= 2 && $$2 ~ /^[0-9.]+$$/ {print $$2}')
+        test -n "$$leader"
+        if [ "$$leader" != "$$(hostname -i)" ]; then
+          set -- "$$@" --replicaof "$$leader" 6379
+        fi
+      elif [ "$$NODE" = redis2 ]; then
+        set -- "$$@" --replicaof redis1 6379
+      fi
+      touch /data/initialized
+      exec "$$@"
+
+x-sentinel: &sentinel
+  image: redis:7.4-alpine
+  user: redis
+  depends_on:
+    redis1: { condition: service_healthy }
+    redis2: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD-SHELL", "redis-cli -p 26379 --raw SENTINEL ckquorum foodbank | grep -q '^OK'"]
+    interval: 2s
+    timeout: 2s
+    retries: 25
+  # Sentinel must be able to rewrite its own configuration as the topology changes.
+  command:
+    - /bin/sh
+    - -ec
+    - |
+      if [ ! -e /data/sentinel.conf ]; then
+        # Use a single address form. Mixing names with replicas announced by IP
+        # can make Sentinel discover the same node twice on a second promotion.
+        initial=$$(getent hosts redis1 | awk 'NR == 1 {print $$1}')
+        test -n "$$initial"
+        cat >/data/sentinel.conf <<CONF
+      port 26379
+      sentinel monitor foodbank $$initial 6379 2
+      sentinel down-after-milliseconds foodbank 3000
+      sentinel failover-timeout foodbank 15000
+      sentinel parallel-syncs foodbank 1
+      CONF
+      fi
+      exec redis-server /data/sentinel.conf --sentinel
+
+services:
+  redis1:
+    <<: *redis
+    environment:
+      NODE: redis1
+  redis2:
+    <<: *redis
+    environment:
+      NODE: redis2
+    depends_on:
+      redis1: { condition: service_healthy }
+  sentinel1: *sentinel
+  sentinel2: *sentinel
+  sentinel3: *sentinel

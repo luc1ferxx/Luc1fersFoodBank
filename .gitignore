@@ -58,3 +58,5 @@ backend/src/main/resources/public/
 ### Load tests ###
 # One directory per measured run of load-tests/bench/run.sh.
 load-tests/bench/runs/
+load-tests/resilience/runs/
+load-tests/resilience/**/__pycache__/

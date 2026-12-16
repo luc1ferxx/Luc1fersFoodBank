@@ -8,6 +8,7 @@ import {
   deferred,
   demoUser,
   installFakeBackend,
+  idempotencyKeys,
   requestJson,
 } from "../test/fakeBackend";
 import { flushPromises, menuCard, renderApp } from "../test/helpers";
@@ -93,7 +94,7 @@ describe("adding an item from another restaurant", () => {
     expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
   });
 
-  it("clears the cart, retries the add, and shows the new cart on confirm", async () => {
+  it("switches restaurants in a single guarded POST after confirmation", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const user = renderApp();
 
@@ -108,60 +109,76 @@ describe("adding an item from another restaurant", () => {
     expect(methodsAndPaths(backend)).toEqual([
       "GET /cart",
       "POST /cart",
-      "GET /cart",
-      "DELETE /cart",
       "POST /cart",
       "GET /cart",
     ]);
-    expect(backend.callsTo("POST", "/cart").map(requestJson)).toEqual([
-      { menu_id: 20 },
-      { menu_id: 20 },
+    const expected = { expected_cart_id: backend.state.cart.cart_id, expected_cart_version: 0 };
+    const commands = backend.callsTo("POST", "/cart");
+    expect(commands.map(requestJson)).toEqual([
+      { menu_id: 20, ...expected },
+      { menu_id: 20, ...expected, replace_cart: true },
     ]);
+    expect(new Set(idempotencyKeys(commands)).size).toBe(2);
+    expect(backend.state.cart.cart_version).toBe(1);
   });
 
-  it("keeps the dialog and the cart when clearing fails, and succeeds on retry", async () => {
+  it("keeps the original cart and the switch key on failure, then succeeds on retry", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
-    backend.on("DELETE", "/cart", () =>
+    const user = renderApp();
+    const dialog = await addFromAnotherRestaurant(user);
+    backend.on("POST", "/cart", () =>
       apiError(503, "Cart service unavailable", { traceId: "trace-61" }),
     );
-    const user = renderApp();
-
-    const dialog = await addFromAnotherRestaurant(user);
-    await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
-
+    const confirm = within(dialog).getByRole("button", { name: "Clear cart & add" });
+    await user.click(confirm);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "503: Cart service unavailable Trace trace-61.",
     );
     expect(backend.state.cart.order_items).toEqual([whopperLine]);
-    expect(backend.callsTo("POST", "/cart")).toHaveLength(1);
-
-    await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
+    await user.click(confirm);
     expect(await screen.findByRole("button", { name: "Pay $11.00" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const keys = idempotencyKeys(backend.callsTo("POST", "/cart"));
+    expect(keys[1]).toBeTruthy();
+    expect(keys[2]).toBe(keys[1]);
+    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
   });
 
-  it("reports a failed add after the cart was cleared and shows the empty cart", async () => {
+  it("replays a lost switch response without clearing a later edit or adding twice", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const user = renderApp();
-
     const dialog = await addFromAnotherRestaurant(user);
-    backend.on("POST", "/cart", () => apiError(503, "Menu service unavailable"));
-    await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
+    backend.on("POST", "/cart", async (request) => {
+      await backend.fetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      });
+      return apiError(503, "Response lost");
+    });
+    const confirm = within(dialog).getByRole("button", { name: "Clear cart & add" });
+    await user.click(confirm);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Response lost");
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 20 }) });
+    await user.click(confirm);
+    expect(await screen.findByRole("button", { name: "Pay $22.00" })).toBeInTheDocument();
+    expect(backend.state.cart.cart_version).toBe(2);
+    expect(backend.state.cart.order_items[0]?.quantity).toBe(2);
+    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
+  });
 
-    // The dialog's add was asked for on the Dan Dan Noodles card, and it emptied the cart:
-    // the card and the Cart tab say so.
-    const message =
-      "Your cart was cleared, but Dan Dan Noodles was not added. 503: Menu service unavailable";
-    expect(await within(menuCard("Dan Dan Noodles")).findByRole("alert")).toHaveTextContent(
-      message,
-    );
-    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
-      expect.stringContaining(message),
-      expect.stringContaining(message),
-    ]);
+  it("rejects a switch when another tab changed the cart after the dialog opened", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const dialog = await addFromAnotherRestaurant(user);
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
+    expect(await screen.findByRole("button", { name: "Pay $19.17" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Your cart changed");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByText("Your cart is empty. Checkout is disabled.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cart (0)" })).toBeInTheDocument();
+    expect(backend.state.cart.order_items[0]?.quantity).toBe(3);
+    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
+    expect(backend.callsTo("GET", "/cart").at(-1)?.query.get("latest")).toBe("true");
   });
 
   it("shows other add failures as errors without the dialog", async () => {
@@ -184,7 +201,7 @@ describe("adding an item from another restaurant", () => {
 describe("a menu card's error when the card is not on screen", () => {
   const browsing = () => screen.getByRole("region", { name: "Restaurant and menu browsing" });
 
-  it("shows the dialog's failed add above another restaurant's menu", async () => {
+  it("keeps a failed switch in its dialog even after the customer changed menus", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const add = deferred();
     backend.on("POST", "/cart", () => add.promise);
@@ -205,11 +222,12 @@ describe("a menu card's error when the card is not on screen", () => {
     backend.on("POST", "/cart", () => apiError(503, "Menu service unavailable"));
     await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
 
-    const message =
-      "Your cart was cleared, but Dan Dan Noodles was not added. 503: Menu service unavailable";
-    expect(await within(browsing()).findByRole("alert")).toHaveTextContent(message);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByText("Your cart is empty. Checkout is disabled.")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "503: Menu service unavailable",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Pay $12.78" })).toBeInTheDocument();
+    expect(backend.state.cart.order_items).toEqual([whopperLine]);
   });
 
   it("names the item above the menu until its card is shown again", async () => {
@@ -320,10 +338,10 @@ describe("the clear-cart dialog as a modal", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
     expect(await screen.findByRole("button", { name: "Pay $11.00" })).toBeInTheDocument();
-    expect(backend.callsTo("POST", "/cart").map(requestJson)).toEqual([
+    expect(backend.callsTo("POST", "/cart").map(requestJson)).toMatchObject([
       { menu_id: 20 },
       { menu_id: 30 },
-      { menu_id: 20 },
+      { menu_id: 20, replace_cart: true },
     ]);
   });
 
@@ -356,7 +374,7 @@ describe("the clear-cart dialog as a modal", () => {
 
     await user.click(confirm);
     expect(await screen.findByRole("button", { name: "Pay $11.00" })).toBeInTheDocument();
-    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(1);
+    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
   });
 });
 

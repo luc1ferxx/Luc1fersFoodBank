@@ -260,6 +260,25 @@ class ContainerizedOrderFlowTests {
         Assertions.assertEquals(5, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM dead_letter_events WHERE message_key IN (?, ?)",
                 Integer.class, key, key + "\uFFFD"));
+
+        // This payload has no event id and its content hash was already consumed. Only the replay
+        // header surviving the broker and the recoverer can associate the new failure with its row.
+        Long rawId = jdbcTemplate.queryForObject(
+                "SELECT id FROM dead_letter_events WHERE message_key = ?", Long.class, key + "\uFFFD");
+        String cookie = extractSessionCookie(login());
+        EntityExchangeResult<Map> replay = restTestClient.post()
+                .uri(url("/dead-letters/" + rawId + "/replay"))
+                .headers(headers -> headers.addAll(headersWithCookie(cookie)))
+                .exchange()
+                .returnResult(Map.class);
+        Assertions.assertEquals(HttpStatus.OK, replay.getStatus());
+        await(Duration.ofSeconds(60), () -> jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM dead_letter_events
+                WHERE id = ? AND replay_attempts = 1 AND replay_status = 'REPLAY_FAILED'
+                  AND last_replay_error IS NOT NULL
+                """, Integer.class, rawId) == 1);
+        Assertions.assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_events WHERE message_key = ?", Integer.class, key + "\uFFFD"));
     }
 
 

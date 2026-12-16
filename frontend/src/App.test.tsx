@@ -62,7 +62,11 @@ describe("guest browsing and auth", () => {
     expect(await screen.findByRole("heading", { name: "Burger Barn" })).toBeInTheDocument();
     expect(await screen.findByText("Whopper")).toBeInTheDocument();
     expect(screen.getByText("Guest browsing")).toBeInTheDocument();
-    expect(backend.callsTo("GET", "/restaurants/menu")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/restaurants")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/restaurants/menu")).toHaveLength(0);
+    expect(backend.callsTo("GET", "/restaurant/1/menu")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/restaurant/2/menu")).toHaveLength(0);
+    expect(backend.callsTo("GET", "/restaurant/3/menu")).toHaveLength(0);
     expect(backend.callsTo("GET", "/cart")).toHaveLength(0);
     expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(0);
     // A guest's 401 from /me is not an expired session.
@@ -157,11 +161,74 @@ describe("cart and checkout", () => {
     expect(within(stepper).getByText("1")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cart (1)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pay $6.39" })).toBeEnabled();
-    expect(requestJson(backend.callsTo("POST", "/cart")[0])).toEqual({ menu_id: 10 });
+    expect(requestJson(backend.callsTo("POST", "/cart")[0])).toEqual({
+      menu_id: 10,
+      expected_cart_id: "9007199254740993",
+      expected_cart_version: 0,
+    });
 
     await user.click(within(stepper).getByRole("button", { name: "Increase Whopper" }));
     await waitFor(() => expect(within(stepper).getByText("2")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Pay $12.78" })).toBeInTheDocument();
+    const adds = backend.callsTo("POST", "/cart");
+    expect(adds.map(requestJson)).toMatchObject([
+      { expected_cart_version: 0 },
+      { expected_cart_version: 1 },
+    ]);
+    expect(new Set(idempotencyKeys(adds)).size).toBe(2);
+  });
+
+  it("retries an add after a lost response with the same key and exactly one new unit", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    const user = renderApp();
+    backend.on("POST", "/cart", async (request) => {
+      await backend.fetch(request.url, {
+        method: "POST",
+        headers: request.headers,
+        body: request.body,
+      });
+      return apiError(503, "Response lost");
+    });
+    const add = await screen.findByRole("button", { name: "Add to cart" });
+    await user.click(add);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Response lost");
+    await user.click(add);
+    expect(await screen.findByRole("button", { name: "Pay $6.39" })).toBeInTheDocument();
+    const keys = idempotencyKeys(backend.callsTo("POST", "/cart"));
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+    expect(backend.state.cart.cart_version).toBe(1);
+    expect(backend.state.cart.order_items[0]?.quantity).toBe(1);
+  });
+
+  it.each(["Increase Whopper", "Remove Whopper", "Clear cart"])(
+    "refreshes instead of applying a stale %s to another device's new cart",
+    async (action) => {
+      const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+      const user = renderApp();
+      await screen.findByRole("button", { name: "Pay $12.78" });
+      const tab = screen.getByRole("region", { name: "Cart and payment checkout" });
+      await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+      await user.click(within(tab).getByRole("button", { name: action }));
+      expect(await screen.findByRole("button", { name: "Pay $19.17" })).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("Your cart changed");
+      expect(backend.state.cart.order_items[0]?.quantity).toBe(3);
+      expect(backend.callsTo("GET", "/cart").at(-1)?.query.get("latest")).toBe("true");
+    },
+  );
+
+  it("blocks checkout and edits if a different cart has the same version", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    backend.state.cart.cart_id = "9007199254740992";
+    await user.click(pay);
+    expect(await screen.findByRole("button", { name: "Reload page" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Pay / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear cart" })).not.toBeInTheDocument();
+    expect(backend.state.orders).toHaveLength(0);
+    expect(backend.state.cart.order_items).toEqual([whopperLine]);
   });
 
   it("prices a restaurant's menu, cart and order in the restaurant's currency", async () => {
@@ -201,12 +268,16 @@ describe("cart and checkout", () => {
     await user.click(payButton);
 
     expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
-    expect(screen.getByText("Your cart is empty. Checkout is disabled.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your cart is empty. Checkout is disabled."),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Card number")).toHaveValue("");
 
     const checkoutCalls = backend.callsTo("POST", "/payments/checkout");
     expect(idempotencyKeys(checkoutCalls)).toEqual([expect.any(String)]);
     expect(requestJson(checkoutCalls[0])).toEqual({
+      expected_cart_id: "9007199254740993",
+      expected_cart_version: 0,
       cardholder_name: "Demo User",
       card_number: "4242424242424242",
       expiry: "12/30",
@@ -247,6 +318,125 @@ describe("cart and checkout", () => {
     // The internal id stays in the API paths and never reaches the customer.
     expect(screen.queryByText(/Order #100\b/)).toBeNull();
     expect(backend.callsTo("GET", "/orders/100/history")).toHaveLength(1);
+  });
+
+  it("keeps the paid order visible but blocks stale cart actions until a primary read succeeds", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    const read = deferred();
+    backend.on("GET", "/cart", () => read.promise);
+    await user.click(pay);
+    expect(await screen.findByText("Loading the latest cart…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear cart" })).not.toBeInTheDocument();
+
+    // Another session has already started a new cart. Never offer to clear it using the old view.
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    await act(async () => {
+      read.resolve(apiError(503, "Cart unavailable"));
+      await read.promise;
+    });
+    const reload = await screen.findByRole("button", { name: "Reload cart" });
+    expect(screen.getByText("Order confirmation")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Cart unavailable");
+    expect(screen.queryByRole("button", { name: /^Pay / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear cart" })).not.toBeInTheDocument();
+    expect(within(menuCard("Whopper")).getByRole("button", { name: "Add to cart" })).toBeDisabled();
+
+    await user.click(reload);
+    expect(await screen.findByRole("button", { name: "Pay $6.39" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Card number")).toHaveValue("");
+    expect(backend.callsTo("GET", "/cart").at(-1)?.query.get("latest")).toBe("true");
+    expect(backend.callsTo("POST", "/payments/checkout")).toHaveLength(1);
+    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
+    expect(backend.state.cart.order_items[0]?.quantity).toBe(1);
+  });
+
+  it("ignores late cart reads after CART_CHANGED and only retries payment on reconfirmation", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    const before = json(backend.state.cart);
+    const slowRead = deferred();
+    backend.on("GET", "/cart", () => slowRead.promise);
+    await user.click(screen.getByRole("button", { name: "Admin console" }));
+    await user.click(screen.getByRole("button", { name: "Order food" }));
+    await waitFor(() => expect(backend.callsTo("GET", "/cart")).toHaveLength(2));
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    backend.on("GET", "/cart", () => apiError(503, "Primary unavailable"));
+    await user.click(pay);
+    const reload = await screen.findByRole("button", { name: "Reload cart" });
+    expect(screen.getByText(/Your cart changed/)).toBeInTheDocument();
+    expect(backend.callsTo("GET", "/cart")[1]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      slowRead.resolve(before);
+      await slowRead.promise;
+    });
+    await flushPromises();
+    expect(screen.queryByRole("button", { name: /^Pay / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear cart" })).not.toBeInTheDocument();
+
+    await user.click(reload);
+    const confirm = await screen.findByRole("button", { name: "Pay $19.17" });
+    expect(backend.callsTo("GET", "/cart").at(-1)?.query.get("latest")).toBe("true");
+    expect(backend.callsTo("POST", "/payments/checkout")).toHaveLength(1);
+    expect(backend.state.orders).toHaveLength(0);
+    await user.click(confirm);
+    expect(await screen.findByText("Order confirmation")).toBeInTheDocument();
+    expect(new Set(idempotencyKeys(backend.callsTo("POST", "/payments/checkout"))).size).toBe(2);
+    expect(backend.state.orders[0]?.items[0]?.quantity).toBe(3);
+  });
+
+  it("refreshes a changed cart from the primary and waits for a new confirmation", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    // Another session adds a third Whopper while this tab still shows two.
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    await user.click(pay);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your cart changed. Review it");
+    const confirm = await screen.findByRole("button", { name: "Pay $19.17" });
+    expect(backend.callsTo("GET", "/cart").at(-1)?.query.get("latest")).toBe("true");
+    expect(backend.state.orders).toHaveLength(0);
+    expect(backend.callsTo("POST", "/payments/checkout")).toHaveLength(1);
+    await user.click(confirm);
+    expect(await screen.findByText("Order confirmation")).toBeInTheDocument();
+    const calls = backend.callsTo("POST", "/payments/checkout");
+    expect(calls.map(requestJson)).toMatchObject([
+      { expected_cart_version: 0 },
+      { expected_cart_version: 1 },
+    ]);
+    expect(new Set(idempotencyKeys(calls)).size).toBe(2);
+    expect(backend.state.orders[0]?.items[0]?.quantity).toBe(3);
+  });
+
+  it("replays a lost checkout response without hiding the new cart from another session", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    backend.on("POST", "/payments/checkout", async (request) => {
+      // Commit the first request, then simulate a lost response.
+      await backend.fetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      });
+      return apiError(503, "Response lost");
+    });
+    await user.click(pay);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Response lost");
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    await user.click(pay);
+    expect(await screen.findByText("Order confirmation")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Pay $6.39" })).toBeInTheDocument();
+    expect(backend.state.cart.order_items[0]?.quantity).toBe(1);
+    expect(backend.state.orders).toHaveLength(1);
+    expect(new Set(idempotencyKeys(backend.callsTo("POST", "/payments/checkout"))).size).toBe(1);
+    expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
   });
 
   it("shows a checkout error and retries the same payment with the same Idempotency-Key", async () => {
@@ -352,7 +542,7 @@ describe("rate-limited requests", () => {
     const stepper = await within(card).findByLabelText("Whopper quantity");
     expect(within(stepper).getByText("1")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(backend.callsTo("POST", "/cart").map(requestJson)).toEqual([
+    expect(backend.callsTo("POST", "/cart").map(requestJson)).toMatchObject([
       { menu_id: 10 },
       { menu_id: 10 },
     ]);
@@ -422,12 +612,13 @@ describe("menu card errors", () => {
     expect(await within(card).findByRole("alert")).toHaveTextContent(
       "503: Cart unavailable Trace trace-read.",
     );
-    expect(within(cartTab()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(cartTab()).queryByRole("button", { name: "Clear cart" })).not.toBeInTheDocument();
     expect(backend.state.cart.order_items[0]?.quantity).toBe(1);
 
-    // A Cart tab edit of the same dish re-reads the cart: the card's message is stale.
-    await user.click(within(cartTab()).getByRole("button", { name: "Increase Whopper" }));
-    expect(await screen.findByRole("button", { name: "Pay $19.17" })).toBeInTheDocument();
+    // The stale quantity is unavailable for editing until the new snapshot arrives.
+    await user.click(within(cartTab()).getByRole("button", { name: "Reload cart" }));
+    expect(await screen.findByRole("button", { name: "Pay $6.39" })).toBeInTheDocument();
+    expect(backend.callsTo("PUT", "/cart/items/501")).toHaveLength(1);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -459,13 +650,14 @@ describe("menu card errors", () => {
     const read = deferred();
     const user = renderApp();
 
-    const whopperAdd = await screen.findByRole("button", { name: "Add to cart" });
-    await waitFor(() => expect(backend.callsTo("GET", "/cart")).toHaveLength(1));
+    await user.click(await screen.findByRole("button", { name: "Add to cart" }));
+    await screen.findByRole("button", { name: "Pay $6.39" });
     backend.on("GET", "/cart", () => read.promise);
-    await user.click(whopperAdd);
-    await waitFor(() => expect(backend.callsTo("GET", "/cart")).toHaveLength(2));
+    await user.click(screen.getByRole("button", { name: "Admin console" }));
+    await user.click(screen.getByRole("button", { name: "Order food" }));
+    await waitFor(() => expect(backend.callsTo("GET", "/cart")).toHaveLength(3));
 
-    // Another card's add is refused while the Whopper's re-read is still running.
+    // Another card's add is refused while the workspace re-read is still running.
     backend.on("POST", "/cart", () => rateLimited(1, "trace-noodles"));
     await user.click(screen.getByRole("button", { name: /Noodle Nook/ }));
     await screen.findByText("Dan Dan Noodles");
@@ -503,7 +695,7 @@ describe("menu card errors", () => {
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
     expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
     expect(within(card).queryByRole("alert")).not.toBeInTheDocument();
-    expect(backend.callsTo("GET", "/cart")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/cart")).toHaveLength(2);
   });
 });
 
@@ -1119,6 +1311,9 @@ describe("menu loading", () => {
     expect(screen.getByText("Fish Taco")).toBeInTheDocument();
     expect(screen.queryByText("Dan Dan Noodles")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Taco Town" })).toBeInTheDocument();
+    expect(backend.callsTo("GET", "/restaurants")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/restaurant/2/menu")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/restaurant/3/menu")).toHaveLength(1);
     expect(backend.callsTo("GET", "/restaurant/2/menu")[0]?.signal?.aborted).toBe(true);
     expect(backend.callsTo("GET", "/restaurant/3/menu")[0]?.signal?.aborted).toBe(false);
   });

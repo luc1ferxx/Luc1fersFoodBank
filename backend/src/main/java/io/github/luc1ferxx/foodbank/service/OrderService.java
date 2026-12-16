@@ -27,6 +27,7 @@ import io.github.luc1ferxx.foodbank.statemachine.CompareAndSet;
 import io.github.luc1ferxx.foodbank.statemachine.Decision;
 import io.github.luc1ferxx.foodbank.statemachine.StaleTransitionException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 
@@ -380,6 +381,27 @@ public class OrderService implements OrderLifecycleCommands {
             }
             case COMPLETED -> DeliveryCompletion.ALREADY_COMPLETED;
             case PLACED, PAID, CANCELLED -> DeliveryCompletion.IGNORED;
+        };
+    }
+
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<LocalDateTime> confirmPickup(Long orderId, OrderActor actor) {
+        if (actor.type() != OrderActor.Type.RIDER) {
+            throw new IllegalStateException("A pickup must name the assigned rider, got " + actor);
+        }
+        OrderEntity order = orderRepository.lockById(orderId);
+        if (order == null) {
+            return Optional.empty();
+        }
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        return switch (OrderStatus.normalize(order.status())) {
+            case ACCEPTED, PREPARING -> orderRepository.recordPickup(orderId, now) == 1
+                    ? Optional.of(now) : Optional.empty();
+            // An admin can finish an order before its rider (ADR 0002 I24). It can no longer be cancelled.
+            case COMPLETED -> Optional.of(now);
+            case PLACED, PAID, CANCELLED -> Optional.empty();
         };
     }
 

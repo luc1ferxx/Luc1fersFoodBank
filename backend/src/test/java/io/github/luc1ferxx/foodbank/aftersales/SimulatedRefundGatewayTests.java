@@ -4,6 +4,10 @@ package io.github.luc1ferxx.foodbank.aftersales;
 import io.github.luc1ferxx.foodbank.money.Money;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+
+import java.util.Optional;
 
 
 /**
@@ -12,12 +16,17 @@ import org.junit.jupiter.api.Test;
  */
 class SimulatedRefundGatewayTests {
 
+    private final SimulatedRefundLedger ledger = Mockito.mock(SimulatedRefundLedger.class);
+
     private static final String KEY = "after-sales-case:501";
 
 
     @Test
     void refund_shouldSucceedWithAReferenceOfTheGatewayKey() {
-        SimulatedRefundGateway gateway = new SimulatedRefundGateway(0);
+        SimulatedRefundGateway gateway = new SimulatedRefundGateway(ledger, 0, false);
+        Mockito.when(ledger.credit(Mockito.any(), Mockito.anyString())).thenReturn(true, false, true);
+        Mockito.when(ledger.lookup(KEY)).thenReturn(Optional.of(new SimulatedRefundLedger.Receipt(
+                1001L, "SIMPAY-0123", Money.of("9.78", "USD"), SimulatedRefundGateway.reference(KEY))));
 
         RefundGatewayResult first = gateway.refund(request(KEY, 1));
         RefundGatewayResult again = gateway.refund(request(KEY, 2));
@@ -34,7 +43,8 @@ class SimulatedRefundGatewayTests {
 
     @Test
     void refund_shouldFailTheConfiguredFirstAttempts() {
-        SimulatedRefundGateway gateway = new SimulatedRefundGateway(2);
+        SimulatedRefundGateway gateway = new SimulatedRefundGateway(ledger, 2, false);
+        Mockito.when(ledger.credit(Mockito.any(), Mockito.anyString())).thenReturn(true);
 
         Assertions.assertEquals(new RefundGatewayResult.RetryableFailure("simulated gateway timeout"),
                 gateway.refund(request(KEY, 1)));
@@ -48,7 +58,7 @@ class SimulatedRefundGatewayTests {
     @Test
     void failFirstAttempts_shouldNotBeNegative() {
         IllegalArgumentException refused = Assertions.assertThrows(
-                IllegalArgumentException.class, () -> new SimulatedRefundGateway(-1));
+                IllegalArgumentException.class, () -> new SimulatedRefundGateway(ledger, -1, false));
 
         Assertions.assertEquals(
                 "app.after-sales.refund-gateway.fail-first-attempts must not be negative, got -1", refused.getMessage());

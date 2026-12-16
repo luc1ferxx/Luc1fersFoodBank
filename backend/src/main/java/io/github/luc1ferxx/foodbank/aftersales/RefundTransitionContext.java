@@ -6,12 +6,11 @@ import java.util.Objects;
 
 
 /**
- * What the refund guards read: RECLAIM's lease and attempts, RETRY_LATER's attempts. CLAIM, SUCCEED, GIVE_UP and
- * ADMIN_RETRY read no context and may be decided with null.
+ * RECLAIM reads the lease, RETRY_LATER reads the submission budget. Other steps need no context.
  *
  * @param current     the refund as locked by the caller
  * @param now         the time of the step, read after the refund was locked
- * @param maxAttempts the gateway calls a refund may make before the executor gives it up
+ * @param maxAttempts the submission attempts a refund may make before only lookups are allowed
  *                    ({@code app.after-sales.refund.max-attempts})
  */
 public record RefundTransitionContext(RefundEntity current, LocalDateTime now, int maxAttempts) {
@@ -37,7 +36,7 @@ public record RefundTransitionContext(RefundEntity current, LocalDateTime now, i
 
 
     /**
-     * True while the attempts made so far (a reclaim counts as one) are fewer than {@link #maxAttempts}: another
+     * True while the submission attempts made so far are fewer than {@link #maxAttempts}: another
      * gateway call is allowed.
      */
     public boolean attemptsLeft() {

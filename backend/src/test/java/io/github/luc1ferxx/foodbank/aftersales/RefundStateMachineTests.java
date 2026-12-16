@@ -42,6 +42,7 @@ class RefundStateMachineTests {
     private static final Map<RefundTrigger, AfterSalesActor> ACTORS = Map.of(
             RefundTrigger.CLAIM, AfterSalesActor.SYSTEM,
             RefundTrigger.RECLAIM, AfterSalesActor.SYSTEM,
+            RefundTrigger.DEFER_RECONCILIATION, AfterSalesActor.SYSTEM,
             RefundTrigger.SUCCEED, AfterSalesActor.SYSTEM,
             RefundTrigger.RETRY_LATER, AfterSalesActor.SYSTEM,
             RefundTrigger.GIVE_UP, AfterSalesActor.SYSTEM,
@@ -55,6 +56,7 @@ class RefundStateMachineTests {
         // Columns: PENDING, PROCESSING, SUCCEEDED, FAILED.
         expected.put(RefundTrigger.CLAIM, List.of("PROCESSING", "-", "-", "-"));
         expected.put(RefundTrigger.RECLAIM, List.of("-", "PROCESSING", "-", "-"));
+        expected.put(RefundTrigger.DEFER_RECONCILIATION, List.of("-", "PENDING", "-", "-"));
         expected.put(RefundTrigger.SUCCEED, List.of("-", "SUCCEEDED", "done", "-"));
         expected.put(RefundTrigger.RETRY_LATER, List.of("-", "PENDING", "-", "-"));
         expected.put(RefundTrigger.GIVE_UP, List.of("-", "FAILED", "-", "-"));
@@ -69,6 +71,7 @@ class RefundStateMachineTests {
         Map<RefundTrigger, List<String>> expected = new EnumMap<>(RefundTrigger.class);
         expected.put(RefundTrigger.CLAIM, List.of("PROCESSING", "-", "-", "-"));
         expected.put(RefundTrigger.RECLAIM, List.of("-", RefundStateMachine.LEASE_EXPIRED, "-", "-"));
+        expected.put(RefundTrigger.DEFER_RECONCILIATION, List.of("-", "PENDING", "-", "-"));
         expected.put(RefundTrigger.SUCCEED, List.of("-", "SUCCEEDED", "done", "-"));
         expected.put(RefundTrigger.RETRY_LATER, List.of("-", "PENDING", "-", "-"));
         expected.put(RefundTrigger.GIVE_UP, List.of("-", "FAILED", "-", "-"));
@@ -79,10 +82,11 @@ class RefundStateMachineTests {
 
 
     @Test
-    void everyStep_fromEveryStatus_withTheAttemptsUsedUp_shouldOnlyLetTheRefundSucceedOrBeGivenUp() {
+    void everyStep_fromEveryStatus_withTheAttemptsUsedUp_shouldAllowLookupsButNoFurtherSubmission() {
         Map<RefundTrigger, List<String>> expected = new EnumMap<>(RefundTrigger.class);
         expected.put(RefundTrigger.CLAIM, List.of("PROCESSING", "-", "-", "-"));
-        expected.put(RefundTrigger.RECLAIM, List.of("-", RefundStateMachine.ATTEMPTS_LEFT, "-", "-"));
+        expected.put(RefundTrigger.RECLAIM, List.of("-", "PROCESSING", "-", "-"));
+        expected.put(RefundTrigger.DEFER_RECONCILIATION, List.of("-", "PENDING", "-", "-"));
         expected.put(RefundTrigger.SUCCEED, List.of("-", "SUCCEEDED", "done", "-"));
         expected.put(RefundTrigger.RETRY_LATER, List.of("-", RefundStateMachine.ATTEMPTS_LEFT, "-", "-"));
         expected.put(RefundTrigger.GIVE_UP, List.of("-", "FAILED", "-", "-"));
@@ -96,14 +100,13 @@ class RefundStateMachineTests {
 
 
     @Test
-    void anExpiredLease_withTheAttemptsUsedUp_shouldBeGivenUpInsteadOfReclaimed() {
+    void anExpiredLease_withTheAttemptsUsedUp_shouldStillAllowAReconciliationClaim() {
         // What the executor does with a refund its claim query returned (section 19.9).
         RefundTransitionContext context = new RefundTransitionContext(
                 refundIn(RefundStatus.PROCESSING, MAX_ATTEMPTS, NOW.minusSeconds(1)), NOW, MAX_ATTEMPTS);
 
         Assertions.assertEquals(
-                new Decision.Rejected<>(RefundTrigger.RECLAIM, RefundStatus.PROCESSING, Decision.Reason.GUARD_FAILED,
-                        RefundStateMachine.ATTEMPTS_LEFT),
+                new Decision.Apply<>(RefundTrigger.RECLAIM, RefundStatus.PROCESSING, RefundStatus.PROCESSING),
                 MACHINE.decide(RefundStatus.PROCESSING, RefundTrigger.RECLAIM, AfterSalesActor.SYSTEM, context)
         );
         Assertions.assertEquals(
@@ -139,8 +142,8 @@ class RefundStateMachineTests {
     void guardsAndRetryRules_shouldBeThoseOfTheTable() {
         Map<RefundTrigger, List<String>> guards = new EnumMap<>(RefundTrigger.class);
         guards.put(RefundTrigger.CLAIM, List.of());
-        guards.put(
-                RefundTrigger.RECLAIM, List.of(RefundStateMachine.LEASE_EXPIRED, RefundStateMachine.ATTEMPTS_LEFT));
+        guards.put(RefundTrigger.RECLAIM, List.of(RefundStateMachine.LEASE_EXPIRED));
+        guards.put(RefundTrigger.DEFER_RECONCILIATION, List.of());
         guards.put(RefundTrigger.SUCCEED, List.of());
         guards.put(RefundTrigger.RETRY_LATER, List.of(RefundStateMachine.ATTEMPTS_LEFT));
         guards.put(RefundTrigger.GIVE_UP, List.of());
@@ -186,13 +189,13 @@ class RefundStateMachineTests {
                 }
             }
         }
-        // Six steps with one actor each, three other actors, four statuses.
-        Assertions.assertEquals(6 * 3 * 4, refusals);
+        // Seven steps with one actor each, three other actors, four statuses.
+        Assertions.assertEquals(7 * 3 * 4, refusals);
     }
 
 
     @ParameterizedTest
-    @EnumSource(value = RefundTrigger.class, names = {"CLAIM", "SUCCEED", "GIVE_UP", "ADMIN_RETRY"})
+    @EnumSource(value = RefundTrigger.class, names = {"CLAIM", "DEFER_RECONCILIATION", "SUCCEED", "GIVE_UP", "ADMIN_RETRY"})
     void theStepsWithoutGuards_shouldDecideWithoutAContext(RefundTrigger trigger) {
         for (RefundStatus status : RefundStatus.values()) {
             Assertions.assertEquals(
@@ -257,6 +260,7 @@ class RefundStateMachineTests {
                     [*] --> PENDING
                     PENDING --> PROCESSING: CLAIM
                     PROCESSING --> PROCESSING: RECLAIM
+                    PROCESSING --> PENDING: DEFER_RECONCILIATION
                     PROCESSING --> SUCCEEDED: SUCCEED
                     PROCESSING --> PENDING: RETRY_LATER
                     PROCESSING --> FAILED: GIVE_UP

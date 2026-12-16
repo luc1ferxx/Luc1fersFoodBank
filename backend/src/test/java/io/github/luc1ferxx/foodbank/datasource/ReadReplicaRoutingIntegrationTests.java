@@ -196,6 +196,7 @@ class ReadReplicaRoutingIntegrationTests {
         MockHttpSession merchant = loginWithoutStickyWindow(MERCHANT, "merchant123");
         MockHttpSession rider = loginWithoutStickyWindow(RIDER, "rider123");
 
+        assertServedByTheReplica(get("/restaurants"));
         assertServedByTheReplica(get("/restaurants/menu"));
         assertServedByTheReplica(get("/restaurant/" + firstRestaurantId() + "/menu"));
         assertServedByTheReplica(get("/cart").session(admin));

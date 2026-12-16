@@ -1,12 +1,29 @@
 # Correctness Model
 
+## Dead-letter replay
+
+A broker acknowledgment (`REPLAYED`) records publication. It does not prove every consumer applied the event.
+The sender adds the stored row ID and claim number in the `onlineorder-dlt-replay` Kafka header. The recoverer
+preserves the header. A downstream failure must match the row, topics, normalized key and payload. A conditional
+update checks the attempt number again in SQL. Only the current attempt can move a replay to `REPLAY_FAILED`,
+including when the payload is invalid JSON. Delayed failures from earlier sends are audited as
+`dead_letter.failure_ignored`. A missing or malformed header uses original-delivery deduplication and cannot
+fail a later attempt. Each consumer still needs its own transactional deduplication.
+
 ## Checkout
 
 - Checkout requires an `Idempotency-Key` header of at most 255 characters (a longer one is `400`, as for the order and after-sales commands).
 - The backend stores one durable idempotency record per customer, checkout scope, and key.
-- Repeating the same logical request returns the stored order result.
+- While the key is retained, a successful replay returns the original order in its current state.
+- [Cart confirmation](cart-confirmation.md) binds a new request to the snapshot the customer saw. The order
+  of checks matters. Lock the authenticated account’s cart and verify its ID. Check a successful replay
+  against its original request before comparing a new confirmation with the current locked cart. Changes on another device cannot silently reprice a versioned checkout.
 - Reusing the same key with a different request fingerprint returns a conflict.
-- The payment checkout's fingerprint hashes the customer, the cardholder name, the card's last four digits and the expiry, never the whole card number: the checkout keeps a hash of it in `idempotency_requests.request_hash` for `CLEANUP_IDEMPOTENCY_RETENTION` (3d), and an unkeyed hash of a whole card number with a known BIN and Luhn digit gives the number back to anyone who tries the rest. A retry with the same key and a card that differs only in the middle digits is the same request.
+- The checkout fingerprint includes the confirmed cart version when supplied. The payment component hashes the
+  customer, the cardholder name, the card's last four digits and the expiry. The checkout keeps the fingerprint
+  in `idempotency_requests.request_hash` for `CLEANUP_IDEMPOTENCY_RETENTION` (3d). Including the full card number
+  in an unkeyed hash would allow someone who knows the BIN and Luhn digit to try the remaining digits.
+  A retry that changes only the middle digits of the card number matches the same request.
 - Checkout locks the cart row, creates the order, snapshots order items, writes the outbox event, clears the cart, stores the idempotency result and, last, takes the stock of limited items ("Stock" below), in one database transaction.
 - If the transaction fails before commit, all checkout writes roll back together.
 
@@ -17,9 +34,9 @@ sequenceDiagram
   participant DB as PostgreSQL
   participant Kafka as Kafka
 
-  UI->>API: POST /payments/checkout + Idempotency-Key
+  UI->>API: POST /payments/checkout + Idempotency-Key + expected_cart_id + expected_cart_version
   API->>DB: lock cart row
-  API->>DB: validate cart and idempotency fingerprint
+  API->>DB: replay matching success or check the locked cart version
   API->>DB: check stock of limited items (no lock)
   API->>DB: create order and item snapshots
   API->>DB: write outbox event
@@ -45,8 +62,15 @@ would be stale by the time it is read.
   methods of `MenuItemRepository` and `OrderHistoryItemRepository` read and write them, so the cached menu is
   unchanged. V15 adds no foreign key to `menu_items` ([ADR 0001](adr/0001-order-sharding.md)).
 - **Check early.** Right after the cart's single-restaurant check, before the order is written, `requireInStock` reads
-  the cart's limited items and what is left of each, without a lock. A line that wants more fails the checkout at once,
+  the cart's limited items and what is left of each in one unlocked query. The repository returns a projection
+  of ID and quantity sorted by ID. A line that wants more fails the checkout at once,
   so the checkouts of a sold-out item cost a few reads and lock no item.
+- **Optional per-item admission.** On a fresh checkout, `HotItemAdmission` tries a local permit for each
+  configured item the precheck found limited, in ascending ID order. It never waits. A refusal releases partial
+  acquisitions and rolls the checkout back with `503 STOCK_BUSY` and `Retry-After: 1`. Retry the same confirmation
+  with the same idempotency key. On admission, transaction completion releases the permits even after rollback.
+  The limit is per JVM and a replay needs no permit. A limit that changes during checkout is still covered by
+  the final database check. See the [mixed workload](../load-tests/resilience/stock/README.md).
 - **Take late.** The stock is taken last, after the order, its lines, its event, the emptied cart and the stored
   idempotency result, right before the checkout commits: `reserve` reads the limited items again (a limit may have
   been set since) and, in ascending id, runs
@@ -95,19 +119,22 @@ would be stale by the time it is read.
   after V15, the throughput stayed at about 790 req/s, the checkout's median at about 7 ms, and its p95 went from 13
   to 15-16 ms. (k6's own summary rate, about 515 req/s, also divides by the setup that signs up the 300 users, about
   18 s of sequential password hashing; the 790 counts only the requests of the timed run.)
-- **Idempotent replays.** A replay with the same `Idempotency-Key` returns the stored order before any of this, so it
-  never takes stock twice. A `409 OUT_OF_STOCK` rolls the idempotency record back with the rest, so the customer can
-  lower the quantity and pay again with the same key.
+- **Idempotent replays.** A matching replay returns the original order before either stock check and never takes
+  stock twice. Retry a lost response with the original `Idempotency-Key` and `expected_cart_version`.
+  A `409 OUT_OF_STOCK` rolls back the new idempotency record. If the customer lowers the quantity, the UI sends
+  the newly confirmed cart version with a fresh key.
 - **Giving back.** Every move into `CANCELLED` (a customer's or an admin's cancel, a merchant's reject, the payment and
   accept timeouts) goes through `OrderService.applyTransition`, under the order's row lock and a compare-and-set on its
   status. There `release` gives each marked line's quantity back to its item, if the item still has a limit, and clears
   the marks. `CANCELLED` is final, so a cancel gives back exactly what its order took, once, and without marks a
   second call would give nothing. The exception is a paid order the rider has picked up: the food is gone, so its
   cancel gives nothing back (the `orders.picked_up_at` read of the refund rule, made once under the same lock).
+  A new pickup writes that timestamp in the delivery transaction through `OrderLifecycleCommands.confirmPickup`.
+  Whoever locks the order first determines whether pickup is permitted and whether stock can be returned.
 - **`PLACED` orders hold stock too.** `POST /cart/checkout` takes stock like `POST /payments/checkout`, because an
   admin can mark a `PLACED` order paid (`ADMIN_MARK_PAID`): if only paid checkouts took stock, that path would oversell.
-  The order keeps the stock once it is paid and gives it back when it is cancelled, by its owner, an admin or the
-  payment timeout (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). Nothing is paid for such an order, so
+  Payment keeps the stock reserved. A cancellation before pickup returns it, including a payment timeout
+  (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). No payment is needed to place such an order, so
   `POST /cart/checkout` is admin-only (`AppConfig`; the UI never calls it): unpaid orders are an admin's tool, for
   example for a phone order. Open to every login, it would let any account take an item off sale for free, since one
   cart line can ask for the whole remainder (cart quantities have no upper bound) and hold it until the payment
@@ -131,7 +158,8 @@ would be stale by the time it is read.
   - A queue per item: every order of the item waits for one consumer, and checkout becomes asynchronous.
 - **After sharding.** `menu_items` stays in the global database while orders move to shards (ADR 0001), so the take
   and the give-back can no longer commit with the order: checkout reserves the stock globally first, the order commits
-  on its shard, and a confirm settles the reservation (a cancel or the reservation's expiry releases it).
+  on its shard, and a confirm settles the reservation. An unconfirmed reservation can expire. A cancellation
+  releases the stock only before pickup.
 
 Known limits are in [docs/limitations.md](limitations.md), the V15 rollout in [docs/operations.md](operations.md)
 section 14. Tests: `StockServiceTests`, `StockH2IntegrationTests` and `StockPostgresIntegrationTests`
@@ -226,13 +254,14 @@ count but 1 rolls back). `toMermaid()` draws a machine; the tests pin each drawi
 onto the declarations kept their 409 codes and messages, no-ops, history, events and audit as they were. Design and
 implementation record: [ADR 0002](adr/0002-after-sales-state-machine.md).
 
-Every status change, including the creation at checkout, also writes one `order_status_history` row and moves
-`orders.updated_at`, in the same transaction and through the same guarded transition (`OrderService`, the
-`OrderLifecycleCommands` seam for the fulfilment modules). A row records `from_status` (null for the creation),
+At checkout `CartService` writes the order and its first `order_status_history` row. Every later status change goes
+through `OrderService` (`OrderLifecycleCommands` for the fulfilment modules) and moves `orders.updated_at` in the same
+transaction as its history row. Pickup sets `orders.picked_up_at` without changing order status, `updated_at` or status
+history. A row records `from_status` (null for the creation),
 `to_status`, who did it (`actor_type` `CUSTOMER`, `ADMIN`, `MERCHANT`, `RIDER` or `SYSTEM` for timeouts, and
 `actor_id`), the cancel `reason` and the request's trace id. `actor_id` depends on `actor_type`: the `customers.id`
-of the login for `CUSTOMER`, `ADMIN` and `MERCHANT`, the `riders.id` for `RIDER` (the order module learns the rider
-only from the `delivery.delivered` event), null for `SYSTEM`. A delivered order completed from `ACCEPTED` records both
+of the login for `CUSTOMER`, `ADMIN` and `MERCHANT`, the `riders.id` for `RIDER` (from `delivery.delivered` for
+completion), null for `SYSTEM`. A delivered order completed from `ACCEPTED` records both
 steps for the rider, also when an admin marked the delivery delivered through `/admin/deliveries` (the audit log
 records that admin). Same-status no-ops and idempotent retries write nothing. `GET /orders/{orderId}/history` serves
 it; orders placed before V7_1 start with one `SYSTEM`/`backfill` row.
@@ -303,6 +332,7 @@ event-schemas/
 |-- order-events/<event_type>/v2.json      the same on order-data v2 (BACKWARD); what the producer writes since V14
 |-- delivery-events/<event_type>/v1.json   delivery.assigned ... delivery.reassigned
 |-- merchant-events/merchant.order_received/v1.json
+|-- merchant-events/merchant.order_received/v2.json  optional accept_by, BACKWARD
 `-- after-sales-events/<event_type>/v1.json  aftersales.case_opened ... aftersales.case_closed
 ```
 
@@ -315,6 +345,11 @@ order events are at v2, a `BACKWARD` version that adds the optional `data.order_
 JSON string (it exceeds 2^53), which the merchant inbox and dispatch keep so that the merchant and rider consoles can
 show it (V14). Consumers read a v1 event as one without a number, and a consumer that knows only v1 reads a v2 event
 as a v1 one (see the rules below); [docs/operations.md](operations.md) section 8 has the rollout.
+
+For `merchant.order_received` v2, the merchant inbox publishes the optional UTC acceptance deadline
+it stored. Absence means no deadline was scheduled at receipt. A v1 event still uses the timeout consumer's
+fallback calculation. Deploy the new timeout consumer first to preserve the original decision when settings
+change between receipt and processing. See [merchant inbox rollout](fulfilment.md).
 
 The description of the published `aftersales.case_opened` v1 schema says an `ORDER_CANCELLED` case approves the order
 total. Since V12_4 that holds except for a customer's cancel after the pickup, whose case still requests the total but
@@ -364,7 +399,10 @@ give. [docs/operations.md](operations.md) section 8 shows how to mirror the sche
 
 ## Catalog Caching
 
-The public catalog reads (`GET /restaurants/menu`, `GET /restaurant/{restaurantId}/menu`) go through a two-level cache (`backend/src/main/java/.../cache`):
+The public catalog reads go through a two-level cache (`backend/src/main/java/.../cache`).
+The ordering page fetches `GET /restaurants` for summaries and `GET /restaurant/{restaurantId}/menu` for
+the selected restaurant. On an empty cache this loads two entries regardless of how many restaurants exist.
+The full `GET /restaurants/menu` still loads all menus. Editing a dish leaves the summary ETag unchanged.
 
 | Level | Store | Lifetime | Scope |
 | --- | --- | --- | --- |
@@ -379,7 +417,7 @@ The public catalog reads (`GET /restaurants/menu`, `GET /restaurant/{restaurantI
 - **Redis failures.** A failed Redis read is a miss and a failed write, delete or publish is skipped; each is logged and counted in `onlineorder.cache.errors`, and requests are served from the database and L1. Startup does not need Redis: the invalidation subscription is retried in the background.
 - **Hung or slow Redis.** A Redis that hangs instead of refusing connections makes every call wait for the 500ms command timeout (`spring.data.redis.timeout`). Without protection, every L1 miss would pay it twice (read and write-back), so a cold `GET /restaurants/menu`, composed of N+1 entries, would wait about (N+1) x 1s. A circuit breaker shared by the caches (`RemoteCacheCircuitBreaker`) therefore makes reads and write-backs skip Redis for `app.cache.l2.circuit-breaker.open-duration` (5s) after any Redis error, or after 3 consecutive calls slower than `slow-call-threshold` (200ms). Then one request probes Redis while the others keep skipping it, and a successful probe closes the breaker. An entry that cannot be deserialized does not count, since Redis answered. Deletes and invalidation broadcasts always go to Redis, because they keep it consistent with the database. A loaded value is written back after the callers waiting for the same key have it, so they are not held for the Redis write. `CatalogRedisHangIntegrationTests` pauses its Redis container and holds cold catalog reads of 43 restaurants to a 2.5s budget. Measured numbers are below the read benchmark: 0.53s instead of 44.6s.
 - **What an outage still breaks.** Sessions also live in Redis, so during an outage authenticated requests (cart, checkout, admin catalog writes) fail in the session filter. Public reads (the catalog, the page and its static files) never look the session up, with a session cookie or without (`WebConfig`), so a signed-in user still gets pages and menus. The page's own `GET /me` fails, though, so the UI shows that user as a guest (and a new sign-in fails) until Redis is back and the page is reloaded or the user signs in again. With read replicas on, a signed-in user's catalog read that misses the cache looks the session up once for routing and then reads the primary (`ReadReplicaSessionStoreOutageTests`); a read without a session cookie never touches the session store.
-- **HTTP caching.** Both endpoints send `Cache-Control: max-age=30, public` (`app.catalog.http-max-age`) and a strong `ETag` (SHA-256 of the JSON body), and answer a matching `If-None-Match` with `304`. Besides them, the frontend's files under `/static/**` (`WebConfig`: a year and `immutable` for the hashed files, a day for the demo pictures; a `404` there keeps `no-store`, a `412` or `416` keeps the file's header) and the push stream (`GET /events/stream`, `no-cache`) replace Spring Security's `no-store`; `index.html` and every other response keep it, and CSP and the other security headers are unchanged.
+- **HTTP caching.** All three catalog endpoints send `Cache-Control: max-age=30, public` (`app.catalog.http-max-age`) and a strong `ETag` (SHA-256 of the JSON body), and answer a matching `If-None-Match` with `304`. Besides them, the frontend's files under `/static/**` (`WebConfig`: a year and `immutable` for the hashed files, a day for the demo pictures; a `404` there keeps `no-store`, a `412` or `416` keeps the file's header) and the push stream (`GET /events/stream`, `no-cache`) replace Spring Security's `no-store`; `index.html` and every other response keep it, and CSP and the other security headers are unchanged.
 - **Staleness budget after an admin write.** The writing instance serves the new data once the request returns (the rare reader race above lasts until the delayed second delete). Other instances drop their L1 copy when the pub/sub message arrives, or after the L1 TTL if it is lost. Browsers and shared caches may reuse a response for up to `max-age`.
 - **Prices and checkout.** The cache only serves the catalog. Adding to the cart reads the menu item from the database and snapshots its price on the cart line (adding the same item again re-snapshots it), and checkout charges the cart-line snapshots. A price change therefore never reprices existing cart lines, and a client showing a cached menu for up to `max-age` still gets the current price when it adds the item.
 - **Metrics.** Micrometer's cache meters with a `level` tag:
@@ -431,7 +469,8 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
   notification lists, the merchant inbox, the rider's deliveries and the admin lists. Writes, locks, idempotency
   checks, outbox claims, consumers, Flyway, login and Spring Data's implicit CRUD transactions stay on the primary.
   The routing decision waits for the first statement (`LazyConnectionDataSourceProxy`), when Spring has marked the
-  transaction read-only.
+  transaction read-only. The checkout refresh (`GET /cart?latest=true`) always reads the primary, even after a
+  rejected checkout. Both cart reads use `REPEATABLE READ` so the version, total and lines share one snapshot.
 - **Read-your-writes.** After a session commits a write, its reads use the primary for `sticky-window` (5s); the
   timestamp lives in the Redis-backed HTTP session, so it holds on every instance, and another session of the same
   user (a second device) reads the replica, at most `max-lag` behind. A request keeps the replica its

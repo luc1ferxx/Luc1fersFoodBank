@@ -40,6 +40,15 @@ public interface MenuItemRepository extends ListCrudRepository<MenuItemEntity, L
     int updateCatalogFields(Long id, String name, String description, BigDecimal price);
 
 
+    /** Only for checkout's unlocked precheck. A stock value never enters a catalog entity or its cache. */
+    record LimitedStock(long id, int stockRemaining) {
+    }
+
+
+    @Query("SELECT id, stock_remaining FROM menu_items WHERE id IN (:ids) AND stock_remaining IS NOT NULL ORDER BY id")
+    List<LimitedStock> findLimitedStock(Collection<Long> ids);
+
+
     /**
      * The items among {@code ids} that have a stock limit (V15), ascending: the order in which checkout takes their row
      * locks, so two checkouts of the same items cannot deadlock. Primary-key lookups, without a lock.

@@ -1,5 +1,5 @@
 import { type Mock, vi } from "vitest";
-import { fieldsOf } from "../api/decode";
+import { fieldsOf, isJsonObject } from "../api/decode";
 import {
   type ActorType,
   type AfterSalesCase,
@@ -123,7 +123,7 @@ export interface FakeState {
   notifications: OrderNotification[];
   /**
    * The signed-in merchant's restaurant inbox, newest first (`receiveMerchantOrder` adds
-   * in front); GET /merchant/orders?status=PAID lists it the other way round.
+   * in front). The PAID queue puts deadlines first, then the oldest receipts.
    */
   merchantOrders: MerchantOrder[];
   /** The signed-in rider; null or `active: false` makes /rider/** answer 403. */
@@ -170,6 +170,8 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
   const state: FakeState = {
     user,
     cart: {
+      cart_id: "9007199254740993",
+      cart_version: 0,
       order_items: cartItems.map((item) => ({ ...item })),
       total_price: 0,
       currency: cartItems[0]?.currency ?? USD,
@@ -192,6 +194,28 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
     nextOrderId: 100,
   };
   recomputeTotal(state.cart);
+
+  const cartChanged = () => {
+    state.cart.cart_version += 1;
+    recomputeTotal(state.cart);
+  };
+  const paid = new Map<string, { fingerprint: string; order: Order }>();
+  const adds = new Map<string, string>();
+  const cartConflict = () =>
+    apiError(409, "Your cart changed. Review it before trying again.", { code: "CART_CHANGED" });
+  const rejectStaleDelete = (request: FakeRequest) => {
+    const id = request.query.get("expected_cart_id");
+    const version = request.query.get("expected_cart_version");
+    if (id === null && version === null) {
+      return null;
+    }
+    if (!id || !version) {
+      return apiError(400, "Supply a cart ID and version");
+    }
+    return id === state.cart.cart_id && version === String(state.cart.cart_version)
+      ? null
+      : cartConflict();
+  };
 
   const overrides: { method: string; pattern: RegExp; handler: FakeHandler; once: boolean }[] = [];
   const calls: FakeRequest[] = [];
@@ -329,7 +353,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
   ];
 
   const customerRoutes: FakeRoute[] = [
-    ["GET", /^\/restaurants\/menu$/, () => json(restaurantsFixture)],
+    ["GET", /^\/restaurants$/, () => json(restaurantsFixture)],
     [
       "GET",
       /^\/restaurant\/(\d+)\/menu$/,
@@ -340,12 +364,42 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
       "POST",
       /^\/cart$/,
       protectedRoute((request) => {
-        const menuId = fieldsOf(requestJson(request), "body").number("menu_id");
+        const raw = requestJson(request);
+        const body = fieldsOf(raw, "body");
+        const menuId = body.number("menu_id");
+        const id = body.optionalString("expected_cart_id");
+        const version = body.optionalNumber("expected_cart_version");
+        const replace = isJsonObject(raw) && raw.replace_cart === true;
+        const token = request.headers.get("Idempotency-Key");
+        if ((id === null) !== (version === null) || (replace && !id) || (id && !token)) {
+          return apiError(400, "Supply a cart ID, version and key");
+        }
+        if (id !== null && id !== state.cart.cart_id) {
+          return cartConflict();
+        }
+        const key = JSON.stringify([state.user?.id, token]);
+        const fingerprint = JSON.stringify([state.cart.cart_id, version, menuId, replace]);
+        if (token && adds.has(key)) {
+          return adds.get(key) === fingerprint
+            ? noContent(200)
+            : apiError(409, "Idempotency key was already used with a different request");
+        }
+        if (version !== null && version !== state.cart.cart_version) {
+          return cartConflict();
+        }
         const menuItem = menuItemById(menuId);
         if (!menuItem) {
           return apiError(404, "Menu item not found");
         }
-        if (state.cart.order_items.some((item) => item.restaurant_id !== menuItem.restaurant_id)) {
+        const other = state.cart.order_items.some(
+          (item) => item.restaurant_id !== menuItem.restaurant_id,
+        );
+        if (replace) {
+          if (!other) {
+            return cartConflict();
+          }
+          state.cart.order_items = [];
+        } else if (other) {
           return apiError(409, "Your cart already has items from another restaurant.", {
             code: "CART_RESTAURANT_CONFLICT",
           });
@@ -370,16 +424,25 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
             quantity: 1,
           });
         }
-        recomputeTotal(state.cart);
+        cartChanged();
+        if (token) {
+          adds.set(key, fingerprint);
+        }
         return noContent(200);
       }),
     ],
     [
       "DELETE",
       /^\/cart$/,
-      protectedRoute(() => {
-        state.cart.order_items = [];
-        recomputeTotal(state.cart);
+      protectedRoute((request) => {
+        const refused = rejectStaleDelete(request);
+        if (refused) {
+          return refused;
+        }
+        if (state.cart.order_items.length) {
+          state.cart.order_items = [];
+          cartChanged();
+        }
         return noContent();
       }),
     ],
@@ -387,31 +450,75 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
       "PUT",
       /^\/cart\/items\/(\d+)$/,
       protectedRoute((request, match) => {
+        const body = fieldsOf(requestJson(request), "body");
+        if (
+          body.string("expected_cart_id") !== state.cart.cart_id ||
+          body.number("expected_cart_version") !== state.cart.cart_version
+        ) {
+          return cartConflict();
+        }
         const line = state.cart.order_items.find((item) => item.order_item_id === idParam(match));
         if (!line) {
           return apiError(404, "Cart item not found");
         }
-        line.quantity = fieldsOf(requestJson(request), "body").number("quantity");
-        state.cart.order_items = state.cart.order_items.filter((item) => item.quantity > 0);
-        recomputeTotal(state.cart);
+        const quantity = body.number("quantity");
+        if (quantity !== line.quantity) {
+          line.quantity = quantity;
+          state.cart.order_items = state.cart.order_items.filter((item) => item.quantity > 0);
+          cartChanged();
+        }
         return noContent(200);
       }),
     ],
     [
       "DELETE",
       /^\/cart\/items\/(\d+)$/,
-      protectedRoute((_request, match) => {
+      protectedRoute((request, match) => {
+        const refused = rejectStaleDelete(request);
+        if (refused) {
+          return refused;
+        }
+        const count = state.cart.order_items.length;
         state.cart.order_items = state.cart.order_items.filter(
           (item) => item.order_item_id !== idParam(match),
         );
-        recomputeTotal(state.cart);
+        if (count !== state.cart.order_items.length) {
+          cartChanged();
+        }
         return noContent();
       }),
     ],
     [
       "POST",
       /^\/payments\/checkout$/,
-      protectedRoute(() => {
+      protectedRoute((request) => {
+        const body = fieldsOf(requestJson(request), "payment");
+        const version = body.number("expected_cart_version");
+        if (body.string("expected_cart_id") !== state.cart.cart_id) {
+          return cartConflict();
+        }
+        const key = JSON.stringify([state.user?.id, request.headers.get("Idempotency-Key")]);
+        const fingerprint = JSON.stringify([
+          state.cart.cart_id,
+          version,
+          body.string("cardholder_name").trim(),
+          body.string("card_number").slice(-4),
+          body.string("expiry").trim(),
+        ]);
+        const previous = paid.get(key);
+        if (previous) {
+          return previous.fingerprint === fingerprint
+            ? json(previous.order)
+            : apiError(409, "Idempotency key was already used with a different request");
+        }
+        if (version !== state.cart.cart_version) {
+          return apiError(409, "Your cart changed. Review it before checking out again.", {
+            code: "CART_CHANGED",
+          });
+        }
+        if (!state.cart.order_items.length) {
+          return apiError(400, "Your cart is empty");
+        }
         const id = state.nextOrderId++;
         const order: Order = {
           id,
@@ -435,6 +542,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
           })),
         };
         state.orders.unshift(order);
+        paid.set(key, { fingerprint, order });
         recordStatusChange(order.id, null, "PAID", "CUSTOMER");
         addNotification({
           id: order.id,
@@ -446,7 +554,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
           created_at: order.created_at,
         });
         state.cart.order_items = [];
-        recomputeTotal(state.cart);
+        cartChanged();
         return json(order, { status: 201 });
       }),
     ],

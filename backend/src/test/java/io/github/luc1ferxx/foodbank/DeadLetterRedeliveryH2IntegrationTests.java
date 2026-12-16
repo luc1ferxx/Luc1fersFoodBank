@@ -13,6 +13,8 @@ import io.github.luc1ferxx.foodbank.service.DeadLetterProcessingService;
 import io.github.luc1ferxx.foodbank.service.DeadLetterReplayService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +29,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -83,7 +86,7 @@ class DeadLetterRedeliveryH2IntegrationTests {
         jdbcTemplate.update("DELETE FROM processed_events");
         jdbcTemplate.update("DELETE FROM audit_log WHERE target_type = 'DEAD_LETTER_EVENT'");
         KafkaTemplate<String, String> kafkaTemplate = Mockito.mock(KafkaTemplate.class);
-        Mockito.when(kafkaTemplate.send(Mockito.eq(TOPIC), Mockito.eq(KEY), Mockito.anyString()))
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         replayService = new DeadLetterReplayService(
                 Duration.ofSeconds(5),
@@ -111,7 +114,8 @@ class DeadLetterRedeliveryH2IntegrationTests {
         Assertions.assertEquals(1, replayed.replayAttempts());
 
         // The consumer fails on the replayed event, so the recoverer dead-letters the same envelope again.
-        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "consumer failed: boom 2");
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "consumer failed: boom 2",
+                new ReplayReference(stored.id(), 1));
 
         DeadLetterEventEntity failedAgain = onlyRow();
         Assertions.assertEquals(stored.id(), failedAgain.id());
@@ -128,6 +132,52 @@ class DeadLetterRedeliveryH2IntegrationTests {
         Assertions.assertEquals(2, replayedAgain.replayAttempts());
         Assertions.assertNull(replayedAgain.lastReplayError());
         Assertions.assertEquals(1, deadLetterEventRepository.count());
+    }
+
+
+    @Test
+    void lateConsumerFailures_doNotChangeASecondClaimOrItsAcknowledgement() {
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "initial");
+        long id = onlyRow().id();
+        var first = new ReplayReference(id, 1);
+        var second = new ReplayReference(id, 2);
+        replayService.replay(id);
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "first failure", first);
+        LocalDateTime now = LocalDateTime.now();
+        Assertions.assertEquals(1, deadLetterEventRepository.claimForReplay(
+                id, "REPLAYING", "PENDING", "REPLAY_FAILED", now.minusMinutes(1), now));
+
+        var inFlight = onlyRow();
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "first group B", first);
+        Assertions.assertEquals(inFlight, onlyRow());
+        Assertions.assertEquals(1, deadLetterEventRepository.markReplayed(
+                id, "REPLAYED", "REPLAYING", 2, now, now));
+        var acknowledged = onlyRow();
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "first group C", first);
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "original again");
+        deadLetterProcessingService.handle("wrong-source", DLT, KEY, ENVELOPE, "other", second);
+        Assertions.assertEquals(acknowledged, onlyRow());
+        Assertions.assertEquals(4, jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM audit_log WHERE action = 'dead_letter.failure_ignored' AND target_id = ?
+                """, Integer.class, Long.toString(id)));
+        Assertions.assertEquals(2, jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM audit_log WHERE action = 'dead_letter.failure_ignored'
+                    AND details LIKE '%different_attempt%'
+                """, Integer.class));
+
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "current failure", second);
+        Assertions.assertEquals("REPLAY_FAILED", onlyRow().replayStatus());
+        Assertions.assertEquals("current failure", onlyRow().errorMessage());
+    }
+
+
+    @Test
+    void invalidJson_canStillCorrelateTheReplayedRecordByRow() {
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, "no json", "first");
+        long id = onlyRow().id();
+        replayService.replay(id);
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, "no json", "again", new ReplayReference(id, 1));
+        Assertions.assertEquals("REPLAY_FAILED", onlyRow().replayStatus());
     }
 
 
@@ -155,7 +205,8 @@ class DeadLetterRedeliveryH2IntegrationTests {
                 stored.updatedAt().minusSeconds(30), stored.updatedAt().plusSeconds(1)
         );
         Assertions.assertEquals(1, claimed);
-        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "consumer failed: boom 2");
+        deadLetterProcessingService.handle(TOPIC, DLT, KEY, ENVELOPE, "consumer failed: boom 2",
+                new ReplayReference(stored.id(), 1));
 
         DeadLetterEventEntity failedAgain = onlyRow();
         Assertions.assertEquals("REPLAY_FAILED", failedAgain.replayStatus());

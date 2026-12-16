@@ -13,6 +13,8 @@ import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import io.github.luc1ferxx.foodbank.repository.DeadLetterEventRepository;
 import io.github.luc1ferxx.foodbank.service.DeadLetterReplayService;
 import org.junit.jupiter.api.Assertions;
+import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -72,7 +74,15 @@ class DeadLetterReplayServiceTests {
                 Mockito.any(LocalDateTime.class),
                 Mockito.any(LocalDateTime.class)
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD)).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any())).thenAnswer(call -> {
+            ProducerRecord<String, String> record = call.getArgument(0);
+            Assertions.assertEquals(TOPIC, record.topic());
+            Assertions.assertEquals(KEY, record.key());
+            Assertions.assertEquals(PAYLOAD, record.value());
+            Assertions.assertEquals(new ReplayReference(7, 1),
+                    ReplayReference.decode(record.headers().lastHeader(ReplayReference.HEADER).value()));
+            return CompletableFuture.completedFuture(null);
+        });
         Mockito.when(deadLetterEventRepository.markReplayed(
                 Mockito.eq(7L),
                 Mockito.eq("REPLAYED"),
@@ -110,7 +120,7 @@ class DeadLetterReplayServiceTests {
                 Mockito.eq(7L), Mockito.eq("REPLAYING"), Mockito.eq("PENDING"), Mockito.eq("REPLAY_FAILED"),
                 staleBefore.capture(), claimedAt.capture()
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD)).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(deadLetterEventRepository.markReplayed(
                 Mockito.eq(7L), Mockito.eq("REPLAYED"), Mockito.eq("REPLAYING"), guardedAttempt.capture(),
                 Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
@@ -136,7 +146,7 @@ class DeadLetterReplayServiceTests {
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD)).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(deadLetterEventRepository.markReplayed(
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(),
                 Mockito.anyInt(), Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
@@ -164,7 +174,7 @@ class DeadLetterReplayServiceTests {
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD))
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("Kafka unavailable")));
         Mockito.when(deadLetterEventRepository.markReplayFailed(
                 Mockito.eq(7L), Mockito.eq("REPLAY_FAILED"), Mockito.eq("REPLAYING"),
@@ -214,7 +224,7 @@ class DeadLetterReplayServiceTests {
             order.add("claim");
             return 1;
         });
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD)).thenAnswer(invocation -> {
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any())).thenAnswer(invocation -> {
             order.add("send");
             transactionDepthDuringSend.add(transactions.depth);
             return CompletableFuture.completedFuture(null);
@@ -249,7 +259,7 @@ class DeadLetterReplayServiceTests {
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD))
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("Kafka unavailable")));
         Mockito.when(deadLetterEventRepository.markReplayFailed(
                 Mockito.eq(7L),
@@ -383,7 +393,7 @@ class DeadLetterReplayServiceTests {
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD)).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(deadLetterEventRepository.markReplayed(
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(),
                 Mockito.anyInt(), Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
@@ -414,7 +424,7 @@ class DeadLetterReplayServiceTests {
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.any(LocalDateTime.class), Mockito.any(LocalDateTime.class)
         )).thenReturn(1);
-        Mockito.when(kafkaTemplate.send(TOPIC, KEY, PAYLOAD))
+        Mockito.when(kafkaTemplate.send(Mockito.<ProducerRecord<String, String>>any()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("Kafka unavailable")));
         Mockito.when(deadLetterEventRepository.markReplayFailed(
                 Mockito.eq(7L), Mockito.anyString(), Mockito.anyString(),

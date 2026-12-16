@@ -34,6 +34,15 @@ class OffCarrierPasswordEncoderTests {
 
 
     @Test
+    void workerLimit_shouldDefaultToOnePerCpuAndOnlyReduceConcurrency() {
+        Assertions.assertEquals(15, OffCarrierPasswordEncoder.workers(0, 15));
+        Assertions.assertEquals(8, OffCarrierPasswordEncoder.workers(8, 15));
+        Assertions.assertEquals(2, OffCarrierPasswordEncoder.workers(8, 2));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> OffCarrierPasswordEncoder.workers(-1, 2));
+    }
+
+
+    @Test
     void aCallFromAVirtualThread_shouldHashOnAPlatformThreadOfThePool() throws Exception {
         List<Thread> hashedOn = new CopyOnWriteArrayList<>();
         PasswordEncoder delegate = Mockito.mock(PasswordEncoder.class);

@@ -12,7 +12,9 @@ import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.model.MenuItemStockDto;
 import io.github.luc1ferxx.foodbank.repository.MenuItemRepository;
+import io.github.luc1ferxx.foodbank.repository.MenuItemRepository.LimitedStock;
 import io.github.luc1ferxx.foodbank.repository.OrderHistoryItemRepository;
+import io.github.luc1ferxx.foodbank.service.HotItemAdmission;
 import io.github.luc1ferxx.foodbank.service.StockService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -67,42 +69,38 @@ class StockServiceTests {
 
     @BeforeEach
     void setup() {
-        stockService = new StockService(menuItemRepository, orderHistoryItemRepository, auditLogService);
+        stockService = new StockService(menuItemRepository, orderHistoryItemRepository, auditLogService,
+                new HotItemAdmission("", 2));
     }
 
 
     @Test
-    void requireInStock_whenNothingIsLimited_shouldReadNoStock() {
-        Mockito.when(menuItemRepository.findStockLimitedIds(Set.of(3L, 9L))).thenReturn(List.of());
+    void requireInStock_whenNothingIsLimited_shouldUseOneQuery() {
+        Mockito.when(menuItemRepository.findLimitedStock(Set.of(3L, 9L))).thenReturn(List.of());
 
         stockService.requireInStock(CART, MENU_ITEMS);
 
-        Mockito.verifyNoMoreInteractions(menuItemRepository);
+        Mockito.verify(menuItemRepository, Mockito.only()).findLimitedStock(Set.of(3L, 9L));
         Mockito.verifyNoInteractions(orderHistoryItemRepository);
     }
 
 
-    /**
-     * Exactly enough burgers, and fries whose limit was removed after the first read: the checkout goes on, and the
-     * check writes nothing.
-     */
     @Test
-    void requireInStock_whenEnoughIsLeft_shouldPassWithoutWriting() {
-        Mockito.when(menuItemRepository.findStockLimitedIds(Set.of(3L, 9L))).thenReturn(List.of(3L, 9L));
-        Mockito.when(menuItemRepository.findStockRemaining(3L)).thenReturn(2);
-        Mockito.when(menuItemRepository.findStockRemaining(9L)).thenReturn(null);
+    void requireInStock_whenEnoughIsLeft_shouldReadAllLimitsInOneQuery() {
+        Mockito.when(menuItemRepository.findLimitedStock(Set.of(3L, 9L)))
+                .thenReturn(List.of(new LimitedStock(3L, 2), new LimitedStock(9L, 1)));
 
         stockService.requireInStock(CART, MENU_ITEMS);
 
-        Mockito.verify(menuItemRepository, Mockito.never()).takeStock(Mockito.any(), Mockito.anyInt());
+        Mockito.verify(menuItemRepository, Mockito.only()).findLimitedStock(Set.of(3L, 9L));
         Mockito.verifyNoInteractions(orderHistoryItemRepository);
     }
 
 
     @Test
     void requireInStock_whenAnItemIsShort_shouldConflictWithItsNameAndNoNumber() {
-        Mockito.when(menuItemRepository.findStockLimitedIds(Set.of(3L, 9L))).thenReturn(List.of(3L));
-        Mockito.when(menuItemRepository.findStockRemaining(3L)).thenReturn(1);
+        Mockito.when(menuItemRepository.findLimitedStock(Set.of(3L, 9L)))
+                .thenReturn(List.of(new LimitedStock(3L, 1)));
 
         ConflictException conflict = Assertions.assertThrows(
                 ConflictException.class,

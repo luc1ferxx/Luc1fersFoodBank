@@ -283,46 +283,37 @@ class RefundExecutorTests {
     }
 
 
-    /**
-     * An expired lease (its executor died or stalled) is reclaimed: one more attempt, a new lease, the same key.
-     */
     @Test
-    void expiredLease_shouldBeReclaimedAsAnotherAttemptWithTheSameKey() {
+    void expiredLease_shouldAllowAnotherAttemptOnlyAfterAnAuthoritativeMiss() {
         due(processing(3, NOW));
-        Mockito.when(gateway.refund(Mockito.any()))
-                .thenReturn(new RefundGatewayResult.RetryableFailure("gateway unavailable"));
-
-        executor(SETTINGS).runDueRefunds();
-
-        Assertions.assertEquals("PROCESSING|4|null|2026-10-21T12:01:30|null|null|v2|2026-10-21T12:00:30|null",
-                summary(writes.get(0)));
-        Mockito.verify(gateway).refund(new RefundGatewayRequest(
-                GATEWAY_KEY, ORDER_ID, Money.of("20.00", "USD"), 4, PAYMENT_REFERENCE));
-        // The fourth failure waits 10 s x 2^3.
-        Assertions.assertEquals(
-                "PENDING|4|2026-10-21T12:01:50|null|null|gateway unavailable|v3|2026-10-21T12:00:30|null",
-                summary(writes.get(1)));
-    }
-
-
-    /**
-     * Section 19.9: an expired lease with the attempts used up is given up in the claim transaction, without calling
-     * the gateway again; the next due refund is still executed.
-     */
-    @Test
-    void expiredLease_withNoAttemptLeft_shouldBeGivenUpWithoutACall() {
-        RefundEntity exhausted = processing(MAX_ATTEMPTS, NOW.minusSeconds(1));
-        Mockito.when(refundRepository.claimNextDue(NOW)).thenReturn(exhausted).thenReturn(null);
-        rows.put(exhausted.id(), exhausted);
+        Mockito.when(gateway.lookup(Mockito.any())).thenReturn(new RefundGatewayResult.NotFound());
 
         Assertions.assertEquals(1, executor(SETTINGS).runDueRefunds());
 
-        Assertions.assertEquals(List.of("FAILED|8|null|null|null|The lease of attempt 8 expired without a result and "
-                        + "no attempt is left|v2|2026-10-21T12:00:30|null"),
-                writes.stream().map(RefundExecutorTests::summary).toList());
-        Mockito.verifyNoInteractions(gateway, transitions);
-        Mockito.verify(refundRepository, Mockito.never()).lockById(Mockito.any());
-        Mockito.verify(metricsService).recordAfterSalesRefund(RefundExecutor.FAILED);
+        Mockito.verify(gateway).lookup(new RefundGatewayRequest(
+                GATEWAY_KEY, ORDER_ID, Money.of("20.00", "USD"), 3, PAYMENT_REFERENCE));
+        Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
+        Assertions.assertEquals(1, writes.getFirst().reconciliationAttempts());
+        Assertions.assertNull(writes.getLast().reconciliationAttempts());
+        Assertions.assertEquals("PENDING|3|2026-10-21T12:00:30|null|null|No credit found for this gateway key|v3|"
+                + "2026-10-21T12:00:30|null", summary(writes.getLast()));
+    }
+
+
+    @Test
+    void expiredLease_withNoAttemptLeft_shouldReconcileEvenWhenTheFirstLookupFails() {
+        due(processing(MAX_ATTEMPTS, NOW.minusSeconds(1)));
+        Mockito.when(gateway.lookup(Mockito.any())).thenThrow(new IllegalStateException("provider unavailable"));
+
+        Assertions.assertEquals(1, executor(SETTINGS).runDueRefunds());
+
+        Assertions.assertEquals("PENDING", writes.getLast().status());
+        Assertions.assertEquals(1, writes.getLast().reconciliationAttempts());
+        Assertions.assertEquals(MAX_ATTEMPTS, writes.getLast().attempts());
+        Assertions.assertEquals(NOW.plusSeconds(20), writes.getLast().nextAttemptAt());
+        Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
+        Mockito.verifyNoInteractions(transitions);
+        Mockito.verify(metricsService).recordAfterSalesRefund(RefundExecutor.RETRIED);
     }
 
 
@@ -667,7 +658,7 @@ class RefundExecutorTests {
 
     /**
      * Section 19.10: a call that does not answer within the gateway timeout is cancelled (its thread interrupted) and
-     * counts as a retryable failure.
+     * is scheduled for reconciliation.
      */
     @Test
     void gatewayThatDoesNotAnswerInTime_shouldBeCancelledAndRetried() throws Exception {
@@ -695,6 +686,7 @@ class RefundExecutorTests {
         }
 
         Assertions.assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the timed-out call was not interrupted");
+        Assertions.assertEquals(0, rows.get(REFUND_ID).reconciliationAttempts());
         Assertions.assertTrue(callThread.get().startsWith(RefundExecutor.GATEWAY_THREAD_PREFIX), callThread.get());
         Assertions.assertEquals("PENDING|1|2026-10-21T12:00:40|null|null|The refund gateway did not answer within "
                 + "100 ms|v3|2026-10-21T12:00:30|null", summary(writes.get(1)));
@@ -703,7 +695,7 @@ class RefundExecutorTests {
 
 
     /**
-     * Any exception of the gateway, and no answer at all, count as retryable failures.
+     * Exceptions and missing responses schedule a lookup before another submission.
      */
     @Test
     void gatewayThatThrowsOrAnswersNothing_shouldBeRetried() {
@@ -867,6 +859,25 @@ class RefundExecutorTests {
 
 
     @Test
+    void anUnavailableProviderPausesBeforeTheNextLeaseWithoutBurningAnotherAttempt() {
+        due(pending(0));
+        Mockito.when(gateway.refund(Mockito.any())).thenThrow(new IllegalStateException("disconnected"));
+        var circuit = new RefundGatewayCircuit(1, Duration.ofSeconds(10), () -> 0L);
+        var executor = new RefundExecutor(refundRepository, caseRepository, orderPaymentRepository, transitions,
+                gateway, metricsService, transactionManager, SETTINGS, () -> NOW, circuit);
+        executors.add(executor);
+        Assertions.assertEquals(1, executor.runDueRefunds());
+        Assertions.assertTrue(circuit.isOpen());
+        Assertions.assertEquals(0, executor.runDueRefunds());
+        Mockito.verify(refundRepository).claimNextDue(NOW);
+        Mockito.verify(gateway).refund(Mockito.any());
+        Assertions.assertEquals(1, writes.getLast().attempts());
+        Assertions.assertEquals(0, writes.getLast().reconciliationAttempts());
+        Assertions.assertEquals(SETTINGS.gatewayThreads(), executor.freeGatewayThreads());
+    }
+
+
+    @Test
     void claimThatFails_shouldEndTheRunWithoutAMetric() {
         Mockito.when(refundRepository.claimNextDue(NOW))
                 .thenThrow(new DataAccessResourceFailureException("database unavailable"));
@@ -967,6 +978,7 @@ class RefundExecutorTests {
         try {
             Assertions.assertEquals(1, oneThread.runDueRefunds());
             Assertions.assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the timed-out call was not interrupted");
+        Assertions.assertEquals(0, rows.get(REFUND_ID).reconciliationAttempts());
             // The first run ends there too: the next refund finds no free thread.
             Mockito.verify(metricsService).recordAfterSalesRefundGatewaySaturated();
             Assertions.assertEquals(0, oneThread.runDueRefunds(), "the only thread is still held");
@@ -1111,7 +1123,7 @@ class RefundExecutorTests {
         for (int maxClaimFailures : new int[] {0, -1}) {
             IllegalArgumentException refused = Assertions.assertThrows(IllegalArgumentException.class, () ->
                     new RefundExecutor.Settings(100, MAX_ATTEMPTS, Duration.ofSeconds(10), Duration.ofMinutes(10),
-                            Duration.ofSeconds(60), Duration.ofSeconds(10), GATEWAY_THREADS, maxClaimFailures));
+                            Duration.ofSeconds(60), Duration.ofSeconds(10), GATEWAY_THREADS, maxClaimFailures, 8));
             Assertions.assertEquals("app.after-sales.refund.max-claim-failures must be at least 1, got "
                     + maxClaimFailures, refused.getMessage());
         }
@@ -1228,7 +1240,7 @@ class RefundExecutorTests {
                 refund.gatewayKey(), refund.paymentReference(), refund.amount(), refund.currency(), refund.status(),
                 refund.attempts(), refund.nextAttemptAt(), refund.claimedUntil(), refund.providerReference(),
                 refund.lastError(), refund.version(), refund.createdAt(), refund.updatedAt(), refund.succeededAt(),
-                claimFailures);
+                claimFailures, refund.reconciliationAttempts());
     }
 
 
@@ -1237,7 +1249,7 @@ class RefundExecutorTests {
                 refund.gatewayKey(), refund.paymentReference(), refund.amount(), refund.currency(), refund.status(),
                 refund.attempts(), refund.nextAttemptAt(), refund.claimedUntil(), refund.providerReference(),
                 refund.lastError(), version, refund.createdAt(), refund.updatedAt(), refund.succeededAt(),
-                refund.claimFailures());
+                refund.claimFailures(), refund.reconciliationAttempts());
     }
 
 

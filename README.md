@@ -61,6 +61,29 @@ flowchart LR
 
 ---
 
+## Checkout under contention
+
+[Cart edits and checkout](docs/cart-confirmation.md) carry the cart ID and version. A retried add uses the same
+key. Switching restaurants replaces the old lines and adds the new item in one transaction. Pickup and cancellation serialize on the order row, so the refund and
+stock decision applies immediately even if delivery events lag. The ordering page requests summaries
+and one menu, and checkout reads all stock limits in one query before the final conditional updates.
+The [merchant queue](docs/fulfilment.md) pages by deadline. [Refund recovery](docs/after-sales.md) checks
+an independent simulated ledger after a lost reply. A replayed dead letter can fail only its own attempt.
+See [measurements and reproduction](docs/checkout-benchmarks.md) and the [receipt alerts and optional admission limits](docs/operations.md#17-merchant-receipts-and-admission).
+
+A PostgreSQL probe of 100 deliveries measured 101 SELECTs before batching and 2 after. With 500 virtual users
+logging in every iteration, one local comparison reduced merchant inbox P95 from 22.25 s to 0.66 s with
+admission enabled. Successful checkouts fell from 157.5/s to 134.2/s and login P99 rose from 572 ms
+to 1,321 ms. Admission stays off by default. See the [workload and tradeoff](docs/checkout-benchmarks.md#adaptive-admission-with-guarded-edits-2026-12-12).
+
+The [multi-instance exercise](docs/resilience.md) fixes the total PostgreSQL connection budget at 30
+and reconciles paid orders against merchant receipts. It also tests a hot menu item alongside normal
+orders, a Redis Sentinel election, Kafka leader loss, partition reassignment and a failing refund provider.
+The [runner](load-tests/resilience/README.md) uses disposable local containers. In one mixed burst,
+a 250 ms wait for an admission slot rejected 289 of 460 checkouts. With a two-second wait, 100 buyers
+paid for the last 100 portions, 300 saw sold out and all 60 ordinary orders paid. Ordinary checkout
+P99 was 501 ms. Hot-item P99 including backoff was 1.89 s. Admission remains opt-in.
+
 ## Measured
 
 On one 15-core laptop that also ran the Docker services and the load: k6, a Chromium browser for the two browser rows

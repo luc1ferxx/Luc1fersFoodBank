@@ -381,6 +381,20 @@ abstract class AbstractStockIntegrationTests {
     }
 
 
+    @Test
+    void precheck_shouldReadOnlyRequestedLimitsInIdOrderIncludingSoldOutItems() {
+        long restaurant = restaurant();
+        long limited = menuItem(restaurant, "Limited", 7);
+        long unlimited = menuItem(restaurant, "Unlimited", null);
+        long soldOut = menuItem(restaurant, "Sold out", 0);
+        menuItem(restaurant, "Outside the cart", 9);
+
+        Assertions.assertEquals(List.of(new MenuItemRepository.LimitedStock(limited, 7),
+                        new MenuItemRepository.LimitedStock(soldOut, 0)),
+                menuItemRepository.findLimitedStock(List.of(soldOut, unlimited, limited)));
+    }
+
+
     /**
      * The order that keeps two checkouts or cancels of the same items from deadlocking: the take and the give-back list
      * the limited items in ascending menu item id, whatever order the cart got them in. Here the cart gets the shake

@@ -761,12 +761,16 @@ class ApiContractIntegrationTests {
 
         JsonNode inboxRow = withField(json(mockMvc.perform(get("/merchant/orders").session(merchant))
                 .andExpect(status().isOk())), "order_id", order.id());
-        Assertions.assertEquals(merchantOrderFields, List.copyOf(inboxRow.propertyNames()));
+        List<String> waitingFields = new ArrayList<>(merchantOrderFields);
+        waitingFields.add("accept_by");
+        Assertions.assertEquals(waitingFields, List.copyOf(inboxRow.propertyNames()));
+        Assertions.assertTrue(inboxRow.get("accept_by").isString(), inboxRow.toString());
         Assertions.assertTrue(inboxRow.get("order_no").isString(), inboxRow.toString());
         Assertions.assertEquals(orderNo, inboxRow.get("order_no").asString());
         JsonNode accepted = json(mockMvc.perform(post("/merchant/orders/{id}/accept", order.id()).session(merchant))
                 .andExpect(status().isOk()));
         Assertions.assertEquals(merchantOrderFields, List.copyOf(accepted.propertyNames()));
+        Assertions.assertFalse(accepted.has("accept_by"), "Acceptance closes the deadline");
         Assertions.assertEquals(orderNo, accepted.get("order_no").asString());
 
         dispatchService.handle(latestOrderEvent(order.id(), "order.accepted"));
