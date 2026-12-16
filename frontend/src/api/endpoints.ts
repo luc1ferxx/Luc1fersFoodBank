@@ -265,24 +265,6 @@ export const getNotifications = async ({ limit = 50, signal }: ListControl = {})
 const merchantOrderPath = (orderId: number, command: string) =>
   `/merchant/orders/${orderId}/${command}`;
 
-export const getMerchantOrders = async ({
-  status,
-  limit = 50,
-  signal,
-}: ListControl & { status?: OrderStatus | undefined } = {}): Promise<MerchantOrder[]> => {
-  const query = new URLSearchParams({ limit: String(limit) });
-  if (status) {
-    query.set("status", status);
-  }
-  return decodeArray(decodeMerchantOrder)(
-    await request(`/merchant/orders?${query.toString()}`, {
-      signal,
-      fallbackMessage: "Fail to load the restaurant's orders",
-    }),
-    "merchant_orders",
-  );
-};
-
 export const getMerchantOrderPage = async ({
   status,
   cursor,

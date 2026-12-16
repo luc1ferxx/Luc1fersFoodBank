@@ -8,6 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 
@@ -22,6 +23,8 @@ import java.time.ZoneOffset;
 public final class MerchantReceiptMonitor {
     static final String MISSING = "onlineorder.fulfilment.merchant.receipts.overdue";
     static final String LAST_SUCCESS = "onlineorder.fulfilment.merchant.receipts.last.success.seconds";
+    // Past a consumer group takeover (about 47 s) and the inbox timer's largest bucket (30 s): stuck or lost, not slow.
+    private static final Duration MISSING_AFTER = Duration.ofSeconds(60);
 
     private final JdbcTemplate jdbc;
     private volatile double missing = Double.NaN;
@@ -47,7 +50,7 @@ public final class MerchantReceiptMonitor {
                 WHERE p.captured_at >= ? AND p.captured_at < ?
                   AND NOT EXISTS (SELECT 1 FROM merchant_orders m
                                   WHERE m.order_id = p.order_id AND m.paid_at IS NOT NULL)
-                """, Long.class, now.minusMinutes(15), now.minusSeconds(2));
+                """, Long.class, now.minusMinutes(15), now.minus(MISSING_AFTER));
         if (count != null) {
             missing = count;
             lastSuccess = now.toEpochSecond(ZoneOffset.UTC);

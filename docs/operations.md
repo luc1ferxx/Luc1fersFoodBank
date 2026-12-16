@@ -268,7 +268,8 @@ alerts; every dashboard query evaluated.
 ### Alerts
 
 `deploy/observability/prometheus/alerts.yml` (recording rules for the SLO ratios plus alerts); unit tests in
-`alerts.test.yml`. Objectives: fewer than 1% of requests answer 5xx; 99% of requests finish within 500ms.
+`alerts.test.yml`. Objectives: fewer than 1% of requests answer 5xx; 99% of requests finish within 500ms; 95% of new
+paid orders reach the merchant inbox within 2 s (section 17).
 
 | Alert | Fires when | Severity |
 | --- | --- | --- |
@@ -298,6 +299,9 @@ alerts; every dashboard query evaluated.
 | `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-delay`, `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
 | `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
 | `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, or its database unreachable (section 13) | warning |
+| `OnlineOrderMerchantReceiptSlow` | fewer than 95% of new paid orders reached the merchant inbox within 2 s over 5m (with at least 20 arrivals), for 2m; check Kafka lag, pending outbox age, password hashing and database waits (section 17) | warning |
+| `OnlineOrderMerchantReceiptMissing` | a payment captured 1-15 minutes ago still has no visible merchant row (one with `paid_at`) in the receipt monitor's samples, for 1m: stuck or lost, not merely slow; check the primary with `db/ops/missing_merchant_receipts.sql` and inspect the order consumer before any replay (section 17) | warning |
+| `OnlineOrderMerchantReceiptProbeStale` | an instance's receipt monitor has had no successful read of the primary for over 120s, for 1m; check its scheduler and database before trusting the count (section 17) | warning |
 
 On Kubernetes, load the same file into Prometheus (or wrap it in a `PrometheusRule` for the Prometheus Operator) and
 make sure the scrape job is named `onlineorder` or adjust `OnlineOrderTargetDown`.
@@ -2433,14 +2437,20 @@ client rendering or missing rows. Keep clocks synchronized across instances.
 | Alert | Trigger and action |
 | --- | --- |
 | `OnlineOrderMerchantReceiptSlow` | Over five minutes fewer than 95% arrived within two seconds, with at least 20 estimated observations, sustained for two minutes. Compare consumer lag, oldest unpublished event age, DB waits and hash worker utilization. |
-| `OnlineOrderMerchantReceiptMissing` | At least one overdue payment in the latest samples for a minute. Inspect the primary and consumer, even when the timer is quiet. |
+| `OnlineOrderMerchantReceiptMissing` | At least one payment captured over a minute ago still without a visible merchant row (one with `paid_at`) in the latest samples for a minute. Inspect the primary and consumer, even when the timer is quiet. |
 | `OnlineOrderMerchantReceiptProbeStale` | An instance has no successful sample in over 120 seconds for a minute. Check the scheduler and primary before relying on the count. |
 
 The Kafka-enabled monitor checks the primary every 30 seconds after a 10-second initial delay. It counts payments
-from the previous 15 minutes older than two seconds without a matching merchant row with `paid_at`. Each instance
-observes the same database. Use the maximum count, never a sum. A failed read retains the previous count and success
-timestamp. A sustained count need not refer to the same order. An older missing row can age out. Use
-[the full audit query](../backend/src/main/resources/db/ops/missing_merchant_receipts.sql) for historical reconciliation.
+from the previous 15 minutes older than 60 seconds without a matching merchant row with `paid_at`. Sixty seconds is
+longer than a Kafka consumer group takeover (about 47 seconds in
+[the six-partition run](resilience.md#proving-partition-takeover-with-six-partitions)) and than the timer's largest
+bucket (30 seconds), so a nonzero count means receipts that are stuck or lost (a stopped consumer group, an outbox
+that cannot publish, a backlog of over a minute), not ones merely slow, which the timer and
+`OnlineOrderMerchantReceiptSlow` cover. The price is detection time: a stopped consumer fires the alert about a
+minute later than a two-second cutoff would: after 60 seconds, plus up to 30 until the next sample, plus the alert's
+minute. Each instance observes the same database. Use the maximum count, never a sum. A failed read retains the
+previous count and success timestamp. A sustained count need not refer to the same order. An older missing row can
+age out. Use [the full audit query](../backend/src/main/resources/db/ops/missing_merchant_receipts.sql) for historical reconciliation.
 Review the order, outbox, Kafka group and dead letters before retrying. No automatic replay runs on an alert.
 
 Prometheus publishes `onlineorder_fulfilment_merchant_inbox_delay_seconds_bucket` (including `le="2.0"`),
@@ -2476,9 +2486,13 @@ overload. Compare the approximate queue length `onlineorder_admission_checkout_w
 and refusals under the same load. Leave enough time in the caller's timeout for the transaction itself.
 Redis quotas and the hashing queue limit operate independently.
 
-Five calm samples restore one hash worker and one eighth of the checkout ceiling (at least one slot).
-Calm means CPU below 55% or unavailable, no pool waiters, lag below 20 and no queued hashes. A missing lag or
-pool metric contributes zero. The limits are local to each JVM and may diverge. Track
+The two limits recover separately. Calm means no pressure, no pool waiters and lag below 20 (so CPU below 70% or
+unavailable); five calm samples in a row restore one eighth of the checkout ceiling (at least one slot, up to the
+ceiling). Quiet means calm, CPU below 55% or unavailable and no queued hashes; five quiet samples in a row restore
+one hash worker (up to the ceiling). So a login backlog holds the hash workers where the last cut left them (on a
+2-CPU pod that is the floor of one, on purpose: one more busy worker there is half the CPU) but no longer holds back
+the checkout limit, which below 70% CPU follows only the pool and the consumers.
+A missing lag or pool metric contributes zero. The limits are local to each JVM and may diverge. Track
 `onlineorder_admission_hash_workers`, `onlineorder_admission_hash_waiting`, `onlineorder_admission_checkout_limit`
 and `onlineorder_admission_checkout_rejected_total` alongside login P99, successful orders per second and receipts.
 Compare [local measurements](checkout-benchmarks.md) before changing defaults. To disable, unset the flag and restart.

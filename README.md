@@ -74,15 +74,16 @@ See [measurements and reproduction](docs/checkout-benchmarks.md) and the [receip
 A PostgreSQL probe of 100 deliveries measured 101 SELECTs before batching and 2 after. With 500 virtual users
 logging in every iteration, one local comparison reduced merchant inbox P95 from 22.25 s to 0.66 s with
 admission enabled. Successful checkouts fell from 157.5/s to 134.2/s and login P99 rose from 572 ms
-to 1,321 ms. Admission stays off by default. See the [workload and tradeoff](docs/checkout-benchmarks.md#adaptive-admission-with-guarded-edits-2026-12-12).
+to 1,321 ms. That run used an earlier controller, which kept the checkout limit down while logins queued.
+Admission stays off by default. See the [workload and tradeoff](docs/checkout-benchmarks.md#adaptive-admission-with-guarded-edits-2026-12-12).
 
 The [multi-instance exercise](docs/resilience.md) fixes the total PostgreSQL connection budget at 30
 and reconciles paid orders against merchant receipts. It also tests a hot menu item alongside normal
 orders, a Redis Sentinel election, Kafka leader loss, partition reassignment and a failing refund provider.
 The [runner](load-tests/resilience/README.md) uses disposable local containers. In one mixed burst,
-a 250 ms wait for an admission slot rejected 289 of 460 checkouts. With a two-second wait, 100 buyers
-paid for the last 100 portions, 300 saw sold out and all 60 ordinary orders paid. Ordinary checkout
-P99 was 501 ms. Hot-item P99 including backoff was 1.89 s. Admission remains opt-in.
+a 250 ms wait for an admission slot rejected 289 of 460 checkouts. With a two-second wait and a later
+build, 100 buyers paid for the last 100 portions, 300 saw sold out and all 60 ordinary orders paid.
+Ordinary checkout P99 was 501 ms. Hot-item P99 including backoff was 1.89 s. Admission remains opt-in.
 
 ## Measured
 

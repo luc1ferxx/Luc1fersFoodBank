@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank.security;
 
 
 import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.awaitility.Awaitility;
@@ -16,6 +17,7 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -82,13 +84,82 @@ class AdaptiveAdmissionTests {
             }
             Assertions.assertEquals(8, encoder.concurrency());
             Assertions.assertEquals(18, limit.value());
-            meters.gauge("process.cpu.usage", 0.4);
-            meters.gauge("hikaricp.connections.pending", Tags.of("pool", "replica"), 12);
-            meters.gauge("kafka.consumer.fetch.manager.records.lag.max", 200);
+            // Supplier gauges keep a strong reference; a boxed number registered directly is held weakly.
+            Gauge.builder("process.cpu.usage", () -> 0.4).register(meters);
+            Gauge.builder("hikaricp.connections.pending", () -> 12)
+                    .tags(Tags.of("pool", "onlineorder-db-replica-1")).register(meters);
             for (int i = 0; i < 8; i++) {
                 gate.sample();
             }
+            // Only the primary pool's waiters count: twelve on a replica pool cut nothing, two on the primary do.
+            Assertions.assertEquals(8, encoder.concurrency());
+            var primary = Gauge.builder("hikaricp.connections.pending", () -> 2)
+                    .tags(Tags.of("pool", "onlineorder-db")).register(meters);
+            gate.sample();
+            gate.sample();
+            Assertions.assertEquals(6, encoder.concurrency());
+            meters.remove(primary);
+            Gauge.builder("kafka.consumer.fetch.manager.records.lag.max", () -> 200).register(meters);
+            gate.sample();
+            gate.sample();
             Assertions.assertEquals(4, encoder.concurrency());
+        }
+    }
+
+
+    @Test
+    void aLoginBacklogHoldsTheHashWorkersButNotTheCheckoutLimit() throws Exception {
+        var meters = new SimpleMeterRegistry();
+        var release = new CountDownLatch(1);
+        var delegate = Mockito.mock(PasswordEncoder.class);
+        Mockito.when(delegate.matches(Mockito.any(), Mockito.any()))
+                .thenAnswer(call -> release.await(5, TimeUnit.SECONDS));
+        try (var encoder = new OffCarrierPasswordEncoder(delegate, 8, 32);
+             var logins = Executors.newVirtualThreadPerTaskExecutor()) {
+            // A cut takes a quarter of the 8 workers. 32 connections give a ceiling of 24 slots (3/4): a cut leaves
+            // 16 (2/3) and a restore adds 3 (1/8). Eight checks hold the workers, the ninth waits in the queue.
+            var gate = new AdaptiveAdmission(encoder, Mockito.mock(ApiErrorResponseWriter.class), meters, 32, 250);
+            var limit = meters.get("onlineorder.admission.checkout.limit").gauge();
+            try {
+                for (int i = 0; i < 9; i++) {
+                    logins.submit(() -> encoder.matches("raw", "hash"));
+                }
+                Awaitility.await().atMost(Duration.ofSeconds(2)).until(() -> encoder.waiting() == 1);
+                gate.adjust(0.9, 0, 0);
+                gate.adjust(0.9, 0, 0);
+                Assertions.assertEquals(6, encoder.concurrency());
+                Assertions.assertEquals(16, limit.value());
+                // The dead band (one pool waiter, or lag 20-99) neither cuts nor restores.
+                for (int i = 0; i < 5; i++) {
+                    gate.adjust(0.3, 1, 0);
+                }
+                Assertions.assertEquals(16, limit.value());
+                for (int i = 0; i < 5; i++) {
+                    gate.adjust(0.3, 0, 20);
+                }
+                Assertions.assertEquals(16, limit.value());
+                for (int i = 0; i < 5; i++) {
+                    gate.adjust(0.6, 0, 0);
+                }
+                Assertions.assertEquals(19, limit.value());
+                Assertions.assertEquals(6, encoder.concurrency());
+                for (int i = 0; i < 10; i++) {
+                    gate.adjust(0.3, 0, 0);
+                }
+                Assertions.assertEquals(24, limit.value());
+                Assertions.assertEquals(6, encoder.concurrency());
+                Assertions.assertEquals(1, encoder.waiting());
+                release.countDown();
+                Awaitility.await().atMost(Duration.ofSeconds(2)).until(() -> encoder.waiting() == 0);
+                for (int i = 0; i < 4; i++) {
+                    gate.adjust(0.3, 0, 0);
+                }
+                Assertions.assertEquals(6, encoder.concurrency());
+                gate.adjust(0.3, 0, 0);
+                Assertions.assertEquals(7, encoder.concurrency());
+            } finally {
+                release.countDown();
+            }
         }
     }
 

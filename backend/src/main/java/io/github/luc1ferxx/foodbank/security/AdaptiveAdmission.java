@@ -41,7 +41,8 @@ public final class AdaptiveAdmission implements WebMvcConfigurer, HandlerInterce
     private final CheckoutSlots slots;
     private final int checkoutWaitMs;
     private int hot;
-    private int cool;
+    private int calmStreak;
+    private int quietStreak;
 
 
     public AdaptiveAdmission(OffCarrierPasswordEncoder encoder, ApiErrorResponseWriter errors, MeterRegistry meters,
@@ -80,10 +81,12 @@ public final class AdaptiveAdmission implements WebMvcConfigurer, HandlerInterce
     // A dead band and consecutive samples avoid changing the limits for every scrape. Restore gradually.
     void adjust(double cpu, double pending, double lag) {
         boolean pressure = cpu >= 0.70 || pending >= 2 || lag >= 100;
-        boolean quiet = !pressure && (Double.isNaN(cpu) || cpu < 0.55)
-                && pending == 0 && lag < 20 && encoder.waiting() == 0;
+        // The slots ignore the hash queue: a queued login holds no pooled connection.
+        boolean calm = !pressure && pending == 0 && lag < 20;
+        boolean quiet = calm && (Double.isNaN(cpu) || cpu < 0.55) && encoder.waiting() == 0;
         hot = pressure ? hot + 1 : 0;
-        cool = quiet ? cool + 1 : 0;
+        calmStreak = calm ? calmStreak + 1 : 0;
+        quietStreak = quiet ? quietStreak + 1 : 0;
         if (hot >= 2) {
             hot = 0;
             int floor = (hashCeiling + 1) / 2;
@@ -92,12 +95,17 @@ public final class AdaptiveAdmission implements WebMvcConfigurer, HandlerInterce
                 encoder.resize(reduced);
             }
             slots.resize(Math.max(1, checkoutCeiling * 2 / 3));
-        } else if (cool >= 5) {
-            cool = 0;
-            if (encoder.concurrency() < hashCeiling) {
-                encoder.resize(encoder.concurrency() + 1);
+        } else {
+            if (calmStreak >= 5) {
+                calmStreak = 0;
+                slots.resize(Math.min(checkoutCeiling, slots.limit + Math.max(1, checkoutCeiling / 8)));
             }
-            slots.resize(Math.min(checkoutCeiling, slots.limit + Math.max(1, checkoutCeiling / 8)));
+            if (quietStreak >= 5) {
+                quietStreak = 0;
+                if (encoder.concurrency() < hashCeiling) {
+                    encoder.resize(encoder.concurrency() + 1);
+                }
+            }
         }
     }
 

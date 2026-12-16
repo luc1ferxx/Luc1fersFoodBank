@@ -25,7 +25,7 @@ class MerchantReceiptMonitorTests {
         jdbc.execute("CREATE TABLE order_payments(order_id bigint, captured_at timestamp)");
         jdbc.execute("CREATE TABLE merchant_orders(order_id bigint, paid_at timestamp)");
         jdbc.update("INSERT INTO order_payments VALUES(1,?), (2,?), (3,?), (4,?)",
-                now.minusSeconds(2), now.minusMinutes(15), now.minusMinutes(16), now.minusSeconds(3));
+                now.minusSeconds(60), now.minusMinutes(15), now.minusMinutes(16), now.minusSeconds(61));
         jdbc.update("INSERT INTO merchant_orders VALUES(2,null), (4,?)", now);
         var registry = new SimpleMeterRegistry();
         try {

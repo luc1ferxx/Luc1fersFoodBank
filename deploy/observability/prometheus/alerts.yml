@@ -435,8 +435,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: Paid orders are waiting for the merchant inbox
-          description: Recent captures still lack a visible merchant row. Check the primary with db/ops/missing_merchant_receipts.sql and inspect the order consumer before replay.
+          summary: Paid orders are missing from the merchant inbox
+          description: Captures older than a minute still lack a visible merchant row. Check the primary with db/ops/missing_merchant_receipts.sql and inspect the order consumer before replay.
 
       - alert: OnlineOrderMerchantReceiptProbeStale
         expr: |
