@@ -25,8 +25,9 @@ import java.util.concurrent.TimeUnit;
  * before it committed it. A race test can so run every serial order of two commands on every run, instead of hoping
  * that thread timing produces each of them, and it proves that the later command waited for the row (ADR 0002 I7).
  *
- * <p>The lock waits are counted over the whole database, so these helpers are only meaningful while nothing else uses
- * it (each PostgreSQL test class runs its own container, and the tests switch off the background jobs).
+ * <p>The lock waits are counted over the whole database, so these helpers are only meaningful while nothing else waits
+ * for a lock in it (each PostgreSQL test class runs its own container, the tests switch off the background jobs, and
+ * the outbox gauges' refresh, which runs in every context, only reads).
  */
 public final class PostgresRowLocks {
 

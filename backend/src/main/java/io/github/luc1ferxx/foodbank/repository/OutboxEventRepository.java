@@ -32,14 +32,6 @@ public interface OutboxEventRepository extends ListCrudRepository<OutboxEventEnt
     long countByStatus(String status);
 
 
-    @Query("""
-            SELECT COUNT(*)
-            FROM outbox_events
-            WHERE status IN (:firstStatus, :secondStatus)
-            """)
-    long countByStatuses(String firstStatus, String secondStatus);
-
-
     /**
      * Creation time of the oldest event still waiting to be published. Ids grow with insertion, so the lowest
      * unpublished id is the oldest event. The statuses are literals so that PostgreSQL can prove the partial index
@@ -83,7 +75,7 @@ public interface OutboxEventRepository extends ListCrudRepository<OutboxEventEnt
 
     /**
      * Unpublished events held back behind a FAILED event of their aggregate. Driven from the (few) FAILED rows, so a
-     * large PENDING backlog is not scanned on every scrape.
+     * large PENDING backlog is not scanned on every refresh of the gauges.
      */
     @Query("""
             SELECT COUNT(DISTINCT held.id)

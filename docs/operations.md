@@ -157,7 +157,7 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, the Kafk
 
 | Metric (Prometheus name) | Meaning |
 | --- | --- |
-| `onlineorder_outbox_oldest_pending_age_seconds` | Age of the oldest PENDING/PROCESSING outbox event, 0 when none. One index entry of the V3 partial index per scrape |
+| `onlineorder_outbox_oldest_pending_age_seconds` | Age of the oldest PENDING/PROCESSING outbox event at the last read (below), 0 when none. One index entry of the V3 partial index per read |
 | `onlineorder_outbox_backlog`, `onlineorder_outbox_events{status}`, `onlineorder_outbox_failed` | Outbox rows by status: `pending`, `processing`, `failed` and `abandoned` (FAILED events an operator gave up on, section 8). There is no `published` series: counting the published rows read most of the table on every scrape |
 | `onlineorder_outbox_publish_total{result}` | Publisher results |
 | `onlineorder_outbox_blocked_aggregates`, `onlineorder_outbox_blocked_events` | Aggregates (orders, deliveries) whose later events wait behind a FAILED event of theirs, and those events (section 8) |
@@ -173,6 +173,15 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, the Kafk
 | `onlineorder_aftersales_refunds_total{outcome}`, `onlineorder_aftersales_cancellations_undercaptured_total`, `onlineorder_aftersales_deadlines_total{trigger,outcome}`, `onlineorder_aftersales_steps_total{action,from,to}`, `onlineorder_aftersales_merchant_decisions_total{decision}` | After-sales refunds, deadlines, case steps and merchant answers (section 12) |
 | `onlineorder_security_rate_limit_rejected_total{route}`, `onlineorder_security_rate_limit_store_failure_total{route}` | Requests refused with `429 RATE_LIMITED` per bucket, and requests let through unchecked because the bucket check failed in Redis (fail open; `OnlineOrderRateLimiterFailingOpen`) |
 | `onlineorder_push_streams`, `onlineorder_push_signals_total{topic}`, `onlineorder_push_deliveries_total{topic}`, `onlineorder_push_publish_failures_total`, `onlineorder_push_subscribed` | Push signals (section 13): open streams on the instance, signals published after a commit, signals written to a stream, signals that could not be handed on, 1 while the instance receives the channel's messages (its own probe comes back) |
+
+The outbox gauges (`onlineorder_outbox_events`, `_backlog`, `_failed`, `_oldest_pending_age_seconds`,
+`_blocked_aggregates`, `_blocked_events`) and the dead-letter gauges (`onlineorder_dead_letter_events` and the total)
+are read from the primary every 15 seconds by a scheduled job (`OperationalMetricsBinder`, 11 statements), off the
+scrape path, so they are up to 15 s old. They read NaN before the first read and while the database cannot be read; a
+failed read logs one WARN line ("Could not read the outbox and dead-letter counts ..."). Each scrape used to run 14
+queries, each waiting up to 2 s for a pooled connection, so with the primary down or the pool exhausted the scrape
+outlasted Prometheus' 10 s timeout: the instance went `up` 0 (`OnlineOrderTargetDown`) and lost every series while
+that lasted.
 
 `http.server.requests` publishes a percentiles histogram bounded to 5ms-10s plus exact SLO buckets at 50ms, 100ms,
 250ms, 500ms, 1s and 2s. The latency objective reads the `le="0.5"` bucket. It and the dashboard's latency panels leave
@@ -596,6 +605,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | --- | --- | --- |
 | `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | local PostgreSQL on 5433 | ConfigMap / Secret |
 | `DATABASE_POOL_MAX_SIZE` | 30 | ConfigMap: 18, prod 20 ("Connection budget" above) |
+| `DATABASE_SOCKET_TIMEOUT_SECONDS` | 15: the longest a statement on the primary's pool waits for an answer before the driver drops its connection, so a primary that stops answering without closing connections (a failover that moved its address, a lost network path) frees the requests and connections then, not when TCP gives up (about 15 minutes on Linux, never for a statement the primary already acknowledged). Keep it above `DATABASE_STATEMENT_TIMEOUT_MS` (10 s); the replica pools use `DATABASE_REPLICA_SOCKET_TIMEOUT` (section 11), and Flyway's migration connections have none | - |
 | `DATABASE_REPLICA_URLS`, `DATABASE_REPLICA_POOL_MAX_SIZE` | empty (no replicas), 20 | overlays (staging 1 replica, prod 2 with 15 each); section 11 |
 | `DATABASE_REPLICA_USERNAME`, `DATABASE_REPLICA_PASSWORD` | the primary's login | Secret, only for a separate replica login |
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
@@ -2128,9 +2138,9 @@ With Kafka on, a pod runs 10 listener containers: the order consumer and the dea
 (`FULFILMENT_LISTENER_CONCURRENCY`, which defaults to the same 3). That is 30 consumer threads per pod, up from 24
 before the after-sales release (section 12) added its two listeners. A consumer thread holds a connection of the
 primary pool (`onlineorder-db`) while it handles a record. The same pool serves the shared scheduler
-(`TASK_SCHEDULING_POOL_SIZE`, 4 threads: outbox publisher, cleanup, partition maintenance), the fulfilment deadline
-poller and the after-sales poller (one transaction at a time each; the refund gateway call holds no connection) and
-every HTTP request. A request for its login's own data (the cart, a checkout, the order and notification lists, the
+(`TASK_SCHEDULING_POOL_SIZE`, 4 threads: outbox publisher, cleanup, partition maintenance, the metric reads), the
+fulfilment deadline poller and the after-sales poller (one transaction at a time each; the refund gateway call holds
+no connection) and every HTTP request. A request for its login's own data (the cart, a checkout, the order and notification lists, the
 consoles) borrows no connection to find its customer while the session remembers the customer id: the database is
 asked for it on the session's first such request and again once that read is 5 minutes old (docs/correctness.md
 "Security and Abuse Controls"). The three reads of `GET /cart` (the cart, its lines and their menu items) share one

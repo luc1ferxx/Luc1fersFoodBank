@@ -20,14 +20,6 @@ public interface DeadLetterEventRepository extends ListCrudRepository<DeadLetter
     long countByReplayStatus(String replayStatus);
 
 
-    @Query("""
-            SELECT COUNT(*)
-            FROM dead_letter_events
-            WHERE replay_status IN (:pendingStatus, :replayingStatus, :failedStatus, :replayedStatus)
-            """)
-    long countByReplayStatuses(String pendingStatus, String replayingStatus, String failedStatus, String replayedStatus);
-
-
     /**
      * The most recent dead letter stored for an event, or null. Rows stored before the event id was recorded have
      * a NULL event id and are never matched.

@@ -23,9 +23,9 @@ import java.util.List;
 
 
 /**
- * The onlineorder.outbox.oldest_pending_age gauge runs on every Prometheus scrape, so its query must stay cheap on a
- * large outbox table: PostgreSQL has to serve it from the V3 partial index over unpublished rows, not by walking the
- * primary key past every PUBLISHED row.
+ * Every instance reads the onlineorder.outbox.oldest_pending_age gauge every 15 seconds, so its query must stay cheap
+ * on a large outbox table: PostgreSQL has to serve it from the V3 partial index over unpublished rows, not by walking
+ * the primary key past every PUBLISHED row.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class OutboxOldestPendingAgeQueryPlanTests {

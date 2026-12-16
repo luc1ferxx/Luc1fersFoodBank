@@ -172,7 +172,9 @@ number of orders per second with 1.4 JVM cores instead of 8.5. These are single 
 The small inbox difference between 8 and 15 workers does not establish a reliable advantage.
 
 Kafka lag is the highest finite `records_lag_max` reported by any sampled client or partition. Outbox age
-is the oldest observed pending event. Both are sampled roughly once a second. The P99 for acquiring a connection
+is the oldest observed pending event. Both are sampled roughly once a second, but the application now reads the
+outbox age only every 15 s (every scrape read it for the rows here), so a new run's maximum comes from a few readings
+and is not comparable with these rows. The P99 for acquiring a connection
 is the upper bound of a Hikari histogram bucket. “Hash share” is the sum of JFR `jdk.ThreadCPULoad` user and
 system values on `password-hash-*` threads divided by the sum across all reported threads in that time window.
 The summary also separates merchant inbox, scheduler and deadline poller threads. A missing value is shown as

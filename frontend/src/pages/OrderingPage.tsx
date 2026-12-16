@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import type { OrderNotification } from "../api/dto";
 import { AuthPanel } from "../components/AuthPanel";
 import { CartConflictDialog } from "../components/CartConflictDialog";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -23,6 +24,10 @@ interface OrderingPageProps {
   active: boolean;
 }
 
+// Only these change the refund cases or the orders open to a request.
+const changesAfterSales = ({ event_type: type }: OrderNotification) =>
+  type === "order.completed" || type === "order.cancelled" || type.startsWith("aftersales.");
+
 /**
  * Everything that belongs to one session. App renders it inside a shell keyed by
  * the user, so signing in, signing out, or an expired session remounts it with empty
@@ -44,11 +49,16 @@ export function OrderingPage({
 
   const cart = useCart(user, requireSession);
   const { refresh: refreshCart } = cart;
-  // A notification newer than any seen before (an order completed, say) can change
-  // the orders and what may get a refund: read both again. Set once the order and
-  // after-sales hooks below exist; they need the notification refresh themselves.
-  const reloadOrderViewsRef = useRef(() => {});
-  const onNewNotifications = useCallback(() => reloadOrderViewsRef.current(), []);
+  // A notification the previous read did not bring can change the orders: read them again,
+  // and the refund cases too when one may change them or the read may have missed some.
+  // Set once the order and after-sales hooks below exist; they need the notification
+  // refresh themselves.
+  const reloadOrderViewsRef = useRef<(afterSalesToo: boolean) => void>(() => {});
+  const onNewNotifications = useCallback(
+    (fresh: OrderNotification[], mayHaveMissed: boolean) =>
+      reloadOrderViewsRef.current(mayHaveMissed || fresh.some(changesAfterSales)),
+    [],
+  );
   const notifications = useNotifications(user, { shown: active, onNewNotifications });
   const { load: loadNotifications } = notifications;
   const refreshNotifications = useCallback(() => {
@@ -65,9 +75,11 @@ export function OrderingPage({
   const { load: loadOrders } = orders;
 
   useEffect(() => {
-    reloadOrderViewsRef.current = () => {
+    reloadOrderViewsRef.current = (afterSalesToo) => {
       void loadOrders();
-      reloadAfterSales();
+      if (afterSalesToo) {
+        reloadAfterSales();
+      }
     };
   }, [loadOrders, reloadAfterSales]);
 

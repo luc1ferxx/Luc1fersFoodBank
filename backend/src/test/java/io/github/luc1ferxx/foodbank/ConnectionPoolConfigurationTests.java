@@ -49,6 +49,7 @@ class ConnectionPoolConfigurationTests {
                     "SET statement_timeout = 10000; SET lock_timeout = 3000",
                     dataSource.getConnectionInitSql()
             );
+            Assertions.assertEquals("15", dataSource.getDataSourceProperties().getProperty("socketTimeout"));
             Assertions.assertFalse(dataSource.getJdbcUrl().contains("timeout"));
         });
     }
@@ -61,7 +62,8 @@ class ConnectionPoolConfigurationTests {
                         "DATABASE_POOL_MAX_SIZE=7",
                         "DATABASE_POOL_CONNECTION_TIMEOUT_MS=750",
                         "DATABASE_STATEMENT_TIMEOUT_MS=1500",
-                        "DATABASE_LOCK_TIMEOUT_MS=500"
+                        "DATABASE_LOCK_TIMEOUT_MS=500",
+                        "DATABASE_SOCKET_TIMEOUT_SECONDS=5"
                 )
                 .run(context -> {
                     HikariDataSource dataSource = context.getBean(HikariDataSource.class);
@@ -72,6 +74,7 @@ class ConnectionPoolConfigurationTests {
                             "SET statement_timeout = 1500; SET lock_timeout = 500",
                             dataSource.getConnectionInitSql()
                     );
+                    Assertions.assertEquals("5", dataSource.getDataSourceProperties().getProperty("socketTimeout"));
                 });
     }
 

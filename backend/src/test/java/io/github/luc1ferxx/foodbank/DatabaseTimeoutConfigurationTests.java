@@ -55,6 +55,8 @@ class DatabaseTimeoutConfigurationTests {
                 for (Connection connection : connections) {
                     Assertions.assertEquals("10s", show(connection, "statement_timeout"));
                     Assertions.assertEquals("3s", show(connection, "lock_timeout"));
+                    // The driver's socketTimeout: a primary that stops answering holds a connection 15 s at most.
+                    Assertions.assertEquals(15_000, connection.getNetworkTimeout());
                 }
             } finally {
                 for (Connection connection : connections) {
@@ -76,6 +78,8 @@ class DatabaseTimeoutConfigurationTests {
             try (Connection connection = migrationDataSource.getConnection()) {
                 Assertions.assertEquals("0", show(connection, "statement_timeout"));
                 Assertions.assertEquals("0", show(connection, "lock_timeout"));
+                // Nor the pool's socket timeout, which would cut a migration that runs longer.
+                Assertions.assertEquals(0, connection.getNetworkTimeout());
             }
         });
     }

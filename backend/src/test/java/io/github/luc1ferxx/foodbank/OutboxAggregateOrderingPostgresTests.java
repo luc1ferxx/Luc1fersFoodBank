@@ -12,12 +12,15 @@ import io.github.luc1ferxx.foodbank.messaging.OrderEventItem;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OutboxEventPublisher;
 import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
+import io.github.luc1ferxx.foodbank.observability.OperationalMetricsBinder;
+import io.github.luc1ferxx.foodbank.repository.DeadLetterEventRepository;
 import io.github.luc1ferxx.foodbank.repository.OutboxEventRepository;
 import io.github.luc1ferxx.foodbank.service.OrderEventOutboxService;
 import io.github.luc1ferxx.foodbank.service.OutboxAdminService;
 import io.github.luc1ferxx.foodbank.service.OutboxSequenceAllocator;
 import io.github.luc1ferxx.foodbank.service.PostgresOutboxSequenceAllocator;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
@@ -113,7 +116,7 @@ class OutboxAggregateOrderingPostgresTests {
     private ApplicationMetricsService metricsService;
 
     @Autowired
-    private MeterRegistry meterRegistry;
+    private DeadLetterEventRepository deadLetterEventRepository;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -242,8 +245,9 @@ class OutboxAggregateOrderingPostgresTests {
         Assertions.assertTrue(outboxService.claimNextBatch().isEmpty(), "nothing of the blocked aggregate is claimable");
         Assertions.assertEquals(1L, outboxEventRepository.countBlockedAggregates());
         Assertions.assertEquals(2L, outboxEventRepository.countBlockedEvents());
-        Assertions.assertEquals(1.0, meterRegistry.get("onlineorder.outbox.blocked_aggregates").gauge().value());
-        Assertions.assertEquals(2.0, meterRegistry.get("onlineorder.outbox.blocked_events").gauge().value());
+        MeterRegistry gauges = outboxGauges();
+        Assertions.assertEquals(1.0, gauges.get("onlineorder.outbox.blocked_aggregates").gauge().value());
+        Assertions.assertEquals(2.0, gauges.get("onlineorder.outbox.blocked_events").gauge().value());
 
         poisoned.clear();
         outboxService.retryFailedEvent(poisonedHead);
@@ -254,7 +258,7 @@ class OutboxAggregateOrderingPostgresTests {
         Assertions.assertEquals(List.of(1L, 2L, 3L), acknowledged.get("ORDER:" + blockedOrder));
         Assertions.assertEquals(5, countByStatus("PUBLISHED"));
         Assertions.assertEquals(0L, outboxEventRepository.countBlockedAggregates());
-        Assertions.assertEquals(0.0, meterRegistry.get("onlineorder.outbox.blocked_events").gauge().value());
+        Assertions.assertEquals(0.0, outboxGauges().get("onlineorder.outbox.blocked_events").gauge().value());
     }
 
 
@@ -370,7 +374,8 @@ class OutboxAggregateOrderingPostgresTests {
         Assertions.assertEquals(List.of(2L, 3L), acknowledged.get("ORDER:" + blockedOrder),
                 "the held-back events follow in order, without the abandoned one");
         Assertions.assertEquals(0L, outboxEventRepository.countBlockedAggregates());
-        Assertions.assertEquals(1.0, meterRegistry.get("onlineorder.outbox.events").tag("status", "abandoned").gauge().value());
+        Assertions.assertEquals(1.0,
+                outboxGauges().get("onlineorder.outbox.events").tag("status", "abandoned").gauge().value());
         Assertions.assertThrows(BadRequestException.class, () -> outboxService.retryFailedEvent(poisonedHead),
                 "an abandoned event is never sent: it would now overtake its successors");
 
@@ -701,6 +706,20 @@ class OutboxAggregateOrderingPostgresTests {
 
     private long countByStatus(String status) {
         return outboxEventRepository.countByStatus(status);
+    }
+
+
+    /**
+     * The outbox gauges as a refresh reads them now. A binder of its own: the application's refreshes on its schedule,
+     * and one that began before the test's last change could land after this refresh.
+     */
+    private MeterRegistry outboxGauges() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        OperationalMetricsBinder binder =
+                new OperationalMetricsBinder(outboxEventRepository, deadLetterEventRepository);
+        binder.bindTo(registry);
+        binder.refresh();
+        return registry;
     }
 
 
