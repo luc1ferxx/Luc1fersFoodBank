@@ -247,7 +247,6 @@ describe("API endpoints", () => {
       [() => api.replayDeadLetter(1), { id: 1, replay_status: "REPLAYED" }],
       [() => api.clearCart(cart), null],
       [() => api.getOrderHistory(1), []],
-      [() => api.getMerchantOrders({ status: "PAID" }), []],
       [() => api.getMerchantOrderPage({ status: "PAID" }), { orders: [], waiting_count: 0 }],
       [() => api.acceptMerchantOrder(7), merchantOrderJson],
       [() => api.rejectMerchantOrder(7, "Closed"), merchantOrderJson],
@@ -475,8 +474,9 @@ describe("role endpoints", () => {
     await api.rejectMerchantOrder(7, "Out of buns");
     fetchMock.mockImplementation(() => Promise.resolve(json(riderJson)));
     await api.updateRiderAvailability(false);
+    fetchMock.mockImplementation(() => Promise.resolve(json({ orders: [], waiting_count: 0 })));
+    await api.getMerchantOrderPage();
     fetchMock.mockImplementation(() => Promise.resolve(json([])));
-    await api.getMerchantOrders();
     await api.getRiderDeliveries();
     fetchMock.mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
     await api.clearCart(cart);
@@ -495,7 +495,11 @@ describe("role endpoints", () => {
       "/rider/me/availability",
       expect.objectContaining({ method: "PUT", body: JSON.stringify({ on_duty: false }) }),
     );
-    expect(fetchMock).toHaveBeenNthCalledWith(3, "/merchant/orders?limit=50", expect.anything());
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "/merchant/orders/page?limit=50",
+      expect.anything(),
+    );
     expect(fetchMock).toHaveBeenNthCalledWith(4, "/rider/deliveries", expect.anything());
     expect(fetchMock).toHaveBeenNthCalledWith(
       5,
@@ -576,10 +580,10 @@ describe("role endpoints", () => {
     ]);
 
     // A backend from before currencies sends none: every amount was USD then.
-    stubFetch(() => Promise.resolve(json([merchantOrderJson])));
-    await expect(api.getMerchantOrders()).resolves.toMatchObject([
-      { total_price: 12.78, currency: "USD", items: [{ price: 6.39, currency: "USD" }] },
-    ]);
+    stubFetch(() => Promise.resolve(json({ orders: [merchantOrderJson], waiting_count: 1 })));
+    await expect(api.getMerchantOrderPage()).resolves.toMatchObject({
+      orders: [{ total_price: 12.78, currency: "USD", items: [{ price: 6.39, currency: "USD" }] }],
+    });
 
     stubFetch(() => Promise.resolve(json([{ ...orderJson, currency: "eur" }])));
     await expect(api.getOrders()).rejects.toMatchObject({

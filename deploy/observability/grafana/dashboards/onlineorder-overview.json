@@ -2834,7 +2834,7 @@
           "range": false
         }
       ],
-      "description": "Recent payments over two seconds old still missing a visible merchant row. The latest sample covers fifteen minutes."
+      "description": "Recent payments over a minute old still missing a visible merchant row: stuck or lost, not merely slow. The latest sample covers fifteen minutes."
     },
     {
       "type": "stat",

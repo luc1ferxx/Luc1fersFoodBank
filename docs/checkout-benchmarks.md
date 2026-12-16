@@ -237,11 +237,18 @@ the measured users count toward receipt latency. PostgreSQL measures from paymen
 merchant row's creation for the full run, including ramp. The benchmark waits up to 60 seconds for the
 inbox to catch up. Requests per second and HTTP percentiles use the final 35 seconds of the plateau.
 The overdue count samples the whole database every 30 seconds, including any outstanding warm-up orders.
-A zero sample can miss a short backlog.
+A zero sample can miss a short backlog. The overdue sample peak was measured with the monitor's earlier 2 s cutoff
+(60 s since), so it also counted late receipts.
 
 Enabling the controller reduced the observed checkout P99 and brought inbox P95 within budget. The price was
 14.8% fewer successful checkouts per second and a higher login P99. The hash worker target fell from 15
 through 12 to 9, and the checkout limit fell from 22 to 14. The controller refused no checkouts.
+That build restored the checkout limit only together with a hash worker, after five samples with CPU below 55% and
+no queued hash. With up to 161 logins waiting for a hash and CPU mostly between 55% and 70%, that never happened:
+the limit stayed at 14 to the end. The current controller restores the checkout limit after five calm samples,
+whatever the hash queue ([operations §17](operations.md#17-merchant-receipts-and-admission)). Replayed on this run's
+samples, which ignores its effect on the run, that rule brings the limit back to 22 within about 30 seconds of the
+cut. Rerun the pair before quoting the On row for the current controller.
 JFR attributed 86.9% and 86.0% of reported thread CPU samples to hashing respectively. One pair, off first,
 cannot isolate either control's effect, predict performance at a fixed arrival rate or establish production
 capacity. Keep admission opt-in. See [operations §17](operations.md#17-merchant-receipts-and-admission).
