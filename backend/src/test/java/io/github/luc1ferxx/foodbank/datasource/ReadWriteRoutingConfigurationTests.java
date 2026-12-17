@@ -70,6 +70,7 @@ class ReadWriteRoutingConfigurationTests {
                     Assertions.assertEquals(2000L, primary.getConnectionTimeout());
                     Assertions.assertEquals(
                             "SET statement_timeout = 10000; SET lock_timeout = 3000", primary.getConnectionInitSql());
+                    Assertions.assertEquals("15", primary.getDataSourceProperties().getProperty("socketTimeout"));
                     Assertions.assertSame(primary, dataSource.unwrap(HikariDataSource.class),
                             "Boot's health check and pool metadata see the primary");
 

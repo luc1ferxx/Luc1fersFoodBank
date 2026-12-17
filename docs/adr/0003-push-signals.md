@@ -59,7 +59,7 @@ A stream subscribes to the recipients of its login:
 
 These come from the same lookups the merchant and rider endpoints use, made once at connect.
 
-The customer's order list and after-sales overview need no topic of their own. Every change they show also writes a notification, and `OrderingPage` already re-reads both when a notification read brings a newer notification (`useNotifications`' `onNewNotifications`).
+The customer's order list and after-sales overview need no topic of their own. Every change they show also writes a notification, and `OrderingPage` already re-reads both when a notification read brings a newer notification (`useNotifications`' `onNewNotifications`). Amended 2026-12-15: the order list is re-read on every notification the previous read did not bring (not by a higher id: two notification consumers can commit in the other order than they took their ids), the overview only when one of them is `order.completed`, `order.cancelled` or `aftersales.*`, the notifications that change it, or the read is a full page of new ones, which may hide one.
 
 ### Publishing and fan-out
 

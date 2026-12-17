@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CartItem, OrderItem } from "./api/dto";
 import App from "./App";
 import { AFTER_SALES_POLL_MS } from "./hooks/useAfterSales";
-import { NOTIFICATION_POLL_MS } from "./hooks/useNotifications";
+import { NOTIFICATION_LIMIT, NOTIFICATION_POLL_MS } from "./hooks/useNotifications";
 import { SESSION_EXPIRED_MESSAGE } from "./hooks/useSession";
 import {
   afterSalesCaseFixture,
@@ -284,12 +284,14 @@ describe("cart and checkout", () => {
       cvv: "123",
     });
     // The checkout reads the orders again; the order's notification, newer than any
-    // before it, reads them once more (and the after-sales overview).
+    // before it, reads them once more, but not the after-sales overview: a paid order
+    // is not open to a refund request.
     await waitFor(() => {
       expect(backend.callsTo("GET", "/orders")).toHaveLength(3);
       expect(backend.callsTo("GET", "/notifications")).toHaveLength(2);
-      expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(2);
     });
+    await flushPromises();
+    expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(1);
     expect(await screen.findByRole("button", { name: "Notifications (1)" })).toBeInTheDocument();
   });
 
@@ -719,6 +721,16 @@ describe("after-sales", () => {
   });
   const refundRequest = () =>
     screen.findByRole("region", { name: `Refund request for Order #${orderNoFor(7)}` });
+  /** A notification the backend wrote for order `orderId`. */
+  const notice = (id: number, eventType: string, title: string, message: string, orderId = 7) => ({
+    id,
+    order_id: orderId,
+    order_no: orderNoFor(orderId),
+    event_type: eventType,
+    title,
+    message: `Order #${orderNoFor(orderId)} ${message}`,
+    created_at: "2026-10-16T12:00:00",
+  });
 
   const openOrders = async (user: UserEvent) => {
     await signedInLabel();
@@ -1048,19 +1060,197 @@ describe("after-sales", () => {
   it("offers a refund once a polled notification says the order completed", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = installFakeBackend({ user: demoUser });
-    const notice = (id: number, eventType: string, title: string, message: string) => ({
-      id,
-      order_id: 7,
-      order_no: orderNoFor(7),
-      event_type: eventType,
-      title,
-      message: `Order #${orderNoFor(7)} ${message}`,
-      created_at: "2026-10-16T12:00:00",
+    backend.state.orders = [{ ...completedOrder, status: "ACCEPTED" }];
+    backend.state.notifications = [
+      notice(40, "order.accepted", "Order accepted", "was accepted by the restaurant."),
+    ];
+    const orderReads = () => backend.callsTo("GET", "/orders").length;
+    const overviewReads = () => backend.callsTo("GET", "/after-sales/cases").length;
+    const notificationReads = () => backend.callsTo("GET", "/notifications").length;
+    render(<App />);
+
+    await signedInLabel();
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+    expect(await screen.findByText("ACCEPTED", { selector: ".status-badge" })).toBeInTheDocument();
+    await waitFor(() => expect(notificationReads()).toBe(1));
+    await flushPromises();
+    expect([orderReads(), overviewReads()]).toEqual([1, 1]);
+
+    // The order moves on, but a preparing order is not open to a request: no overview read.
+    backend.state.orders = [{ ...completedOrder, status: "PREPARING" }];
+    backend.state.notifications.unshift(
+      notice(41, "order.preparing", "Preparing your order", "is now being prepared."),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
     });
+    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    await flushPromises();
+    expect(screen.queryByRole("button", { name: "Request a refund" })).toBeNull();
+    expect([orderReads(), overviewReads()]).toEqual([2, 1]);
+
+    // What the backend does on completion: the order turns COMPLETED, then the
+    // notification consumer writes the order.completed notice. The delivery's notice
+    // came a moment before it, so the poll brings both.
+    backend.state.orders = [completedOrder];
+    backend.state.notifications.unshift(
+      notice(43, "order.completed", "Order completed", "is completed and ready."),
+      notice(42, "delivery.delivered", "Order delivered", "was delivered. Enjoy your meal!"),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+
+    expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
+    expect(screen.getByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect([orderReads(), overviewReads()]).toEqual([3, 2]);
+
+    // Polls that bring nothing newer read nothing else.
+    for (const reads of [4, 5]) {
+      act(() => {
+        vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+      });
+      await waitFor(() => expect(notificationReads()).toBe(reads));
+      await flushPromises();
+    }
+    expect([orderReads(), overviewReads()]).toEqual([3, 2]);
+  });
+
+  it("offers a refund when the completion's notice commits after a later one was read", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const backend = installFakeBackend({ user: demoUser });
     backend.state.orders = [{ ...completedOrder, status: "PREPARING" }];
     backend.state.notifications = [
-      notice(40, "order.preparing", "Preparing your order", "is now being prepared."),
+      notice(41, "order.preparing", "Preparing your order", "is now being prepared."),
     ];
+    render(<App />);
+
+    await signedInLabel();
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
+    await flushPromises();
+
+    // The order completed. Its notice took id 42, but the delivery's notice (43), written
+    // by another consumer, committed first: this poll brings 43 only.
+    backend.state.orders = [completedOrder];
+    backend.state.notifications.unshift(
+      notice(43, "delivery.delivered", "Order delivered", "was delivered. Enjoy your meal!"),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+    expect(await screen.findByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
+
+    // Then 42 commits, below 43 by its time.
+    backend.state.notifications.splice(
+      1,
+      0,
+      notice(42, "order.completed", "Order completed", "is completed and ready."),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+    expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
+  });
+
+  it("reads the refund requests again on an after-sales notification", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [completedOrder];
+    // The executor gave up on the refund, so the overview does not poll it.
+    backend.state.afterSalesCases = [
+      afterSalesCaseFixture({
+        id: 900,
+        order_id: 7,
+        status: "REFUNDING",
+        approved_amount: 6.39,
+        merchant_decision: "APPROVED",
+        resolution: "MERCHANT_APPROVED",
+        deadline_at: null,
+        refund: refundFixture({
+          id: 901,
+          case_id: 900,
+          order_id: 7,
+          status: "FAILED",
+          attempts: 5,
+          next_attempt_at: null,
+        }),
+      }),
+    ];
+    backend.state.notifications = [
+      notice(40, "aftersales.refund_approved", "Refund approved", "gets a refund of $6.39."),
+    ];
+    const orderReads = () => backend.callsTo("GET", "/orders").length;
+    const overviewReads = () => backend.callsTo("GET", "/after-sales/cases").length;
+    render(<App />);
+
+    await signedInLabel();
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+    const request = await refundRequest();
+    expect(within(request).getByText("Refund of $6.39: Failed")).toBeInTheDocument();
+    await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
+    await flushPromises();
+    expect([orderReads(), overviewReads()]).toEqual([1, 1]);
+
+    // An admin retried the refund, it went through, and the customer is told.
+    settleAfterSalesRefund(backend.state, 900);
+    backend.state.notifications.unshift(
+      notice(41, "aftersales.case_refunded", "Refund completed", "was refunded $6.39."),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+
+    await waitFor(() =>
+      expect(within(request).getByText("Refund of $6.39: Refunded")).toBeInTheDocument(),
+    );
+    expect([orderReads(), overviewReads()]).toEqual([2, 2]);
+  });
+
+  it("shows the automatic refund of an order cancelled elsewhere once it is notified", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [orderFixture({ id: 7, status: "PAID", total_price: 9 })];
+    backend.state.notifications = [
+      notice(40, "order.paid", "Payment confirmed", "was paid successfully with 1 item(s)."),
+    ];
+    render(<App />);
+
+    await signedInLabel();
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+    expect(await screen.findByText("PAID", { selector: ".status-badge" })).toBeInTheDocument();
+    await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
+
+    // Cancelled by someone else (the fake's admin route opens the refund like the
+    // backend), then the notification consumer writes the order.cancelled notice.
+    await backend.fetch("/orders/7/status", {
+      method: "PATCH",
+      body: JSON.stringify({ status: "CANCELLED" }),
+    });
+    backend.state.notifications.unshift(
+      notice(41, "order.cancelled", "Order cancelled", "was cancelled by the platform."),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+
+    expect(await screen.findByText("Automatic refund $9.00: Refunding")).toBeInTheDocument();
+    expect(screen.getByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(2);
+  });
+
+  it("reads the refund requests again after a page of only new notifications", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const backend = installFakeBackend({ user: demoUser });
+    /** `count` notifications of other orders, ids from `firstId` up, newest first. */
+    const otherOrders = (firstId: number, count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const id = firstId + count - 1 - index;
+        return notice(id, "order.paid", "Payment confirmed", "was paid.", 1000 + id);
+      });
+    backend.state.orders = [{ ...completedOrder, status: "PREPARING" }];
+    backend.state.notifications = otherOrders(1, NOTIFICATION_LIMIT);
     const orderReads = () => backend.callsTo("GET", "/orders").length;
     const overviewReads = () => backend.callsTo("GET", "/after-sales/cases").length;
     const notificationReads = () => backend.callsTo("GET", "/notifications").length;
@@ -1071,46 +1261,36 @@ describe("after-sales", () => {
     expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(notificationReads()).toBe(1));
     await flushPromises();
-    expect(screen.queryByRole("button", { name: "Request a refund" })).toBeNull();
     expect([orderReads(), overviewReads()]).toEqual([1, 1]);
 
-    // What the backend does on completion: the order turns COMPLETED, then the
-    // notification consumer writes the order.completed notice.
+    // Every read is a full page now; one new notification on it hides nothing.
+    backend.state.notifications.unshift(
+      notice(51, "delivery.assigned", "Rider assigned", "has a rider."),
+    );
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+    await waitFor(() => expect(notificationReads()).toBe(2));
+    await flushPromises();
+    expect([orderReads(), overviewReads()]).toEqual([2, 1]);
+
+    // More new notifications than a page holds: the completion lies beyond the page.
     backend.state.orders = [completedOrder];
     backend.state.notifications.unshift(
-      notice(41, "order.completed", "Order completed", "is completed and ready."),
+      ...otherOrders(53, NOTIFICATION_LIMIT),
+      notice(52, "order.completed", "Order completed", "is completed and ready."),
     );
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
     });
 
     expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
-    expect(screen.getByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
-    expect([orderReads(), overviewReads()]).toEqual([2, 2]);
-
-    // Polls that bring nothing newer read nothing else.
-    for (const reads of [3, 4]) {
-      act(() => {
-        vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
-      });
-      await waitFor(() => expect(notificationReads()).toBe(reads));
-      await flushPromises();
-    }
-    expect([orderReads(), overviewReads()]).toEqual([2, 2]);
+    expect([orderReads(), overviewReads()]).toEqual([3, 2]);
   });
 
   it("keeps a cancel's result over an order read a notification started before it", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = installFakeBackend({ user: demoUser });
-    const notice = (id: number, eventType: string, title: string, message: string) => ({
-      id,
-      order_id: 7,
-      order_no: orderNoFor(7),
-      event_type: eventType,
-      title,
-      message: `Order #${orderNoFor(7)} ${message}`,
-      created_at: "2026-10-16T12:00:00",
-    });
     const paidOrder = orderFixture({ id: 7, status: "PAID" });
     // A copy: the fake's cancel changes the order in its state.
     backend.state.orders = [{ ...paidOrder }];

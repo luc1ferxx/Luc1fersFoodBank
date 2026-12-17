@@ -7,9 +7,8 @@ import { useLatestRequest } from "./useLatestRequest";
 import { usePolling } from "./usePolling";
 
 export const NOTIFICATION_POLL_MS = 15000;
-
-const newestIdOf = (notifications: readonly OrderNotification[]) =>
-  notifications.reduce((newest, notification) => Math.max(newest, notification.id), 0);
+/** How many of the newest notifications a read asks for. */
+export const NOTIFICATION_LIMIT = 50;
 
 /**
  * Order notifications for the signed-in user, read again on a `notifications` signal
@@ -21,24 +20,33 @@ const newestIdOf = (notifications: readonly OrderNotification[]) =>
  * (`shown: false`).
  *
  * `onNewNotifications` is called when a read (on a signal, a poll, `load()` or
- * `reload()`) brings a notification newer than every one an earlier read brought: ids
- * only grow, so a higher id means the backend wrote something since (an order
- * completed, say), and the page reads the data it is about again. The first read only
- * sets that baseline, and a superseded or failed read changes nothing. That is how the
- * order list and the after-sales overview follow the `notifications` signal: every
- * change they show also writes a notification (ADR 0003), so they need no topic.
+ * `reload()`) brings notifications the previous read did not: the backend wrote them
+ * since (an order completed, say), and the page reads the data it is about again. A new
+ * one can have a lower id than one read before, since two consumers can commit in the
+ * other order than they took their ids. It gets those new notifications, and whether
+ * the read may have missed some: a full page of only new ones can hide older new ones
+ * beyond it. The first read only sets that baseline, and a superseded or failed read
+ * changes nothing. That is how the order list and the after-sales overview follow the
+ * `notifications` signal: every change they show also writes a notification (ADR 0003),
+ * so they need no topic.
  */
 export function useNotifications(
   user: CurrentUser | null,
-  { shown = true, onNewNotifications }: { shown?: boolean; onNewNotifications?: () => void } = {},
+  {
+    shown = true,
+    onNewNotifications,
+  }: {
+    shown?: boolean;
+    onNewNotifications?: (fresh: OrderNotification[], mayHaveMissed: boolean) => void;
+  } = {},
 ) {
   const [notifications, setNotifications] = useState<OrderNotification[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [polling, setPolling] = useState(true);
   const nextNotificationsSignal = useLatestRequest();
-  // The highest id a read has brought; null until the first read answers.
-  const newestIdRef = useRef<number | null>(null);
+  // The ids the latest read brought; null until the first read answers.
+  const seenIdsRef = useRef<ReadonlySet<number> | null>(null);
   // The latest callback, so a new one does not change `load` (and read again).
   const onNewNotificationsRef = useRef(onNewNotifications);
   useEffect(() => {
@@ -47,16 +55,17 @@ export function useNotifications(
 
   const load = useCallback(() => {
     const signal = nextNotificationsSignal();
-    return getNotifications({ signal })
+    return getNotifications({ limit: NOTIFICATION_LIMIT, signal })
       .then((data) => {
         if (!signal.aborted) {
           setNotifications(data);
           setError("");
-          const seen = newestIdRef.current;
-          const newest = newestIdOf(data);
-          newestIdRef.current = Math.max(seen ?? 0, newest);
-          if (seen !== null && newest > seen) {
-            onNewNotificationsRef.current?.();
+          const seen = seenIdsRef.current;
+          seenIdsRef.current = new Set(data.map((notification) => notification.id));
+          const fresh =
+            seen === null ? [] : data.filter((notification) => !seen.has(notification.id));
+          if (fresh.length > 0) {
+            onNewNotificationsRef.current?.(fresh, fresh.length >= NOTIFICATION_LIMIT);
           }
         }
       })

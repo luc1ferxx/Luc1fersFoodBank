@@ -2,6 +2,7 @@ package io.github.luc1ferxx.foodbank;
 
 
 import org.apache.coyote.AbstractProtocol;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +26,7 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.Map;
 
 
@@ -87,7 +89,10 @@ class ManagementPortIntegrationTests {
         Assertions.assertEquals(HttpStatus.OK, scrape.getStatus());
         Assertions.assertNotNull(scrape.getResponseBody());
         Assertions.assertTrue(scrape.getResponseBody().contains("onlineorder_outbox_oldest_pending_age_seconds"));
-        Assertions.assertTrue(scrape.getResponseBody().contains("onlineorder_outbox_backlog"));
+        // NaN until the scheduled refresh has read the database; it first runs at startup.
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> restTestClient.get()
+                .uri(management("/actuator/prometheus")).exchange().returnResult(String.class).getResponseBody()
+                .contains("onlineorder_outbox_backlog{application=\"OnlineOrder\"} 0.0"));
 
         assertUp(management("/actuator/health/liveness"));
         assertUp(management("/actuator/health/readiness"));

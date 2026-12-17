@@ -40,8 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * A login that gets no pooled connection within connection-timeout, from a pool of one connection with a 250 ms
  * timeout: it is answered like a login that waited out a lock (StockPostgresIntegrationTests), 503 with Retry-After
  * and no session, and counts no failed attempt, a right and a wrong password alike, whether the account lookup or the
- * login's own update found the pool empty. Nothing else here takes a connection: Kafka and the background jobs are
- * off, and sessions live in the MockMvc session instead of Redis.
+ * login's own update found the pool empty. Nothing else here holds a connection: Kafka and the background jobs are
+ * off, the outbox gauges' refresh borrows it for a few short reads every 15 s, and sessions live in the MockMvc session
+ * instead of Redis.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +

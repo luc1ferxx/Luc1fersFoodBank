@@ -118,6 +118,10 @@ spring:
       # spring.flyway.user), so migrations are not bound by these request-path timeouts. The h2 profile
       # overrides this with H2's own settings.
       connection-init-sql: "SET statement_timeout = ${DATABASE_STATEMENT_TIMEOUT_MS:10000}; SET lock_timeout = ${DATABASE_LOCK_TIMEOUT_MS:3000}"
+      data-source-properties:
+        # Seconds a statement waits for a primary that stopped answering before the driver drops its connection; keep
+        # it above DATABASE_STATEMENT_TIMEOUT_MS. The replica pools and the lag monitor set their own.
+        socketTimeout: ${DATABASE_SOCKET_TIMEOUT_SECONDS:15}
   h2:
     console:
       enabled: false

@@ -548,7 +548,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
           id: order.id,
           order_id: order.id,
           order_no: order.order_no,
-          event_type: "ORDER_PAID",
+          event_type: "order.paid",
           title: "Order paid",
           message: `Order #${order.order_no ?? order.id} was paid successfully.`,
           created_at: order.created_at,
@@ -609,7 +609,13 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
         return json(history ?? []);
       }),
     ],
-    ["GET", /^\/notifications$/, protectedRoute(() => json(state.notifications))],
+    [
+      "GET",
+      /^\/notifications$/,
+      protectedRoute((request) =>
+        json(state.notifications.slice(0, Number(request.query.get("limit") ?? "50"))),
+      ),
+    ],
     [
       "POST",
       /^\/dead-letters\/(\d+)\/replay$/,
