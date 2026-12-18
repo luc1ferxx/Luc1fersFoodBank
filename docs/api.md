@@ -11,10 +11,10 @@
 | `GET` | `/restaurants` | List restaurant summaries in ID order. The ordering page reads `id`, `name`, `address`, `phone`, `image_url` and `currency` here and fetches only the selected menu. Menu edits leave this list's ETag unchanged. [Public HTTP caching](correctness.md#catalog-caching) |
 | `GET` | `/restaurant/{restaurantId}/menu` | List one restaurant's menu items. An unknown restaurant gets `404`. Publicly cacheable with an ETag. |
 | `GET` | `/restaurants/menu` | List restaurants with their menus for clients that need the full catalog. Publicly cacheable with an ETag. |
-| `GET` | `/cart` | Read a consistent snapshot including `cart_id` (decimal string) and `cart_version`. Use `?latest=true` to refresh from the primary after checkout or a conflict. |
-| `POST` | `/cart` | Add one item. With snapshot fields, send an `Idempotency-Key`. Set `replace_cart: true` only to confirm an atomic restaurant switch. |
-| `PUT` | `/cart/items/{orderItemId}` | Update quantity, passing both snapshot fields in the JSON body |
-| `DELETE` | `/cart/items/{orderItemId}` | Remove item, passing both snapshot fields in the query |
+| `GET` | `/cart` | Read the cart, with `cart_id` (decimal string) and `cart_version`. Use `?latest=true` to refresh from the primary after checkout or a conflict. |
+| `POST` | `/cart` | Add one item and return the changed cart. With snapshot fields, send an `Idempotency-Key`. Set `replace_cart: true` only to confirm an atomic restaurant switch. |
+| `PUT` | `/cart/items/{orderItemId}` | Update quantity and return the changed cart, passing both snapshot fields in the JSON body |
+| `DELETE` | `/cart/items/{orderItemId}` | Remove item and return the changed cart, passing both snapshot fields in the query |
 | `DELETE` | `/cart` | Empty the cart (`204`). Pass both snapshot fields in the query. |
 | `POST` | `/payments/checkout` | Simulated payment with an idempotency key. Send both snapshot fields from the displayed cart. A stale confirmation gets `409 CART_CHANGED`, a shortage gets `409 OUT_OF_STOCK`. See [cart confirmation](cart-confirmation.md) and [stock](correctness.md#stock). |
 | `GET` | `/orders` | List current user's orders; each carries `id` (the key the order paths take) and `order_no` (the public order number, a JSON string) |

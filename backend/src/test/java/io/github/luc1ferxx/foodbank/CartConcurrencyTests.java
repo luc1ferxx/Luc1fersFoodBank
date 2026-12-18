@@ -18,6 +18,7 @@ import io.github.luc1ferxx.foodbank.service.CartService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -96,11 +97,12 @@ class CartConcurrencyTests {
 
     /**
      * A reader sees the old cart row, then waits for the writer's table lock before it can read the lines.
-     * The edit commits in between. A statement-by-statement snapshot could combine the old price and version
-     * with the new quantity. Check both the ordinary GET and the forced primary refresh after a conflict.
+     * The edit commits in between, so the read pairs the old total and version with the new quantity. Nobody can
+     * buy or change that mix: the version is the old one. Check both the ordinary GET and the forced primary
+     * refresh after a conflict.
      */
     @Test
-    void cartReads_shouldReturnOneSnapshotWhenAnEditCommitsBetweenStatements() throws Exception {
+    void cartReads_whenAnEditCommitsBetweenStatements_shouldCarryAVersionThatNoWriteAccepts() throws Exception {
         for (boolean latest : List.of(false, true)) {
             Long customer = createCustomerWithOneItemInCart().customerId();
             CartDto before = cartService.getCart(customer);
@@ -122,7 +124,21 @@ class CartConcurrencyTests {
                     transactionManager.rollback(writer);
                 }
             }
-            Assertions.assertEquals(before, read.get(10, TimeUnit.SECONDS));
+            CartDto mixed = read.get(10, TimeUnit.SECONDS);
+            Assertions.assertEquals(3, mixed.orderItems().getFirst().quantity(), "the lines are the edit's");
+            Assertions.assertEquals(before.totalPrice(), mixed.totalPrice());
+            Assertions.assertEquals(before.cartVersion(), mixed.cartVersion());
+            CartExpectation confirmed = CartExpectation.edit(mixed.cartId(), mixed.cartVersion());
+            Long line = mixed.orderItems().getFirst().orderItemId();
+            for (Executable write : List.<Executable>of(
+                    () -> cartService.placeOrder(customer, "mixed", confirmed),
+                    () -> cartService.addMenuItemToCart(customer, 1, false, confirmed, "mixed"),
+                    () -> cartService.updateOrderItemQuantity(customer, line, 5, confirmed),
+                    () -> cartService.updateOrderItemQuantity(customer, line, 0, confirmed),
+                    () -> cartService.clearCart(customer, confirmed))) {
+                Assertions.assertEquals(CartService.CART_CHANGED,
+                        Assertions.assertThrows(ConflictException.class, write).getCode());
+            }
             CartDto after = cartService.getCart(customer);
             Assertions.assertEquals(before.cartVersion() + 1, after.cartVersion());
             Assertions.assertEquals(3, after.orderItems().getFirst().quantity());

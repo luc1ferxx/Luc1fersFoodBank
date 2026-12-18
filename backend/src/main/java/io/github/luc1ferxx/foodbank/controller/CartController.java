@@ -50,13 +50,13 @@ public class CartController {
 
 
     @PostMapping("/cart")
-    public void addToCart(
+    public CartDto addToCart(
             Principal principal,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody AddToCartBody body
     ) {
         Long customerId = customerService.getCustomerIdByEmail(principal.getName());
-        cartService.addMenuItemToCart(customerId, body.menuId(), Boolean.TRUE.equals(body.replaceCart()),
+        return cartService.addMenuItemToCart(customerId, body.menuId(), Boolean.TRUE.equals(body.replaceCart()),
                 CartExpectation.edit(body.expectedCartId(), body.expectedCartVersion()), idempotencyKey);
     }
 
@@ -77,26 +77,26 @@ public class CartController {
 
 
     @PutMapping("/cart/items/{orderItemId:\\d+}")
-    public void updateCartItem(
+    public CartDto updateCartItem(
             Principal principal,
             @PathVariable("orderItemId") Long orderItemId,
             @Valid @RequestBody UpdateCartItemBody body
     ) {
         Long customerId = customerService.getCustomerIdByEmail(principal.getName());
-        cartService.updateOrderItemQuantity(customerId, orderItemId, body.quantity(),
+        return cartService.updateOrderItemQuantity(customerId, orderItemId, body.quantity(),
                 CartExpectation.edit(body.expectedCartId(), body.expectedCartVersion()));
     }
 
 
     @DeleteMapping("/cart/items/{orderItemId:\\d+}")
-    public void removeCartItem(
+    public CartDto removeCartItem(
             Principal principal,
             @PathVariable("orderItemId") Long orderItemId,
             @RequestParam(value = "expected_cart_id", required = false) String expectedId,
             @RequestParam(value = "expected_cart_version", required = false) String expectedVersion
     ) {
         Long customerId = customerService.getCustomerIdByEmail(principal.getName());
-        cartService.updateOrderItemQuantity(customerId, orderItemId, 0,
+        return cartService.updateOrderItemQuantity(customerId, orderItemId, 0,
                 CartExpectation.deletion(expectedId, expectedVersion));
     }
 

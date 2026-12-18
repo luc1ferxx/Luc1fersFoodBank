@@ -106,12 +106,7 @@ describe("adding an item from another restaurant", () => {
     expect(screen.getByRole("button", { name: "Cart (1)" })).toBeInTheDocument();
     expect(screen.queryByText("Whopper")).not.toBeInTheDocument();
 
-    expect(methodsAndPaths(backend)).toEqual([
-      "GET /cart",
-      "POST /cart",
-      "POST /cart",
-      "GET /cart",
-    ]);
+    expect(methodsAndPaths(backend)).toEqual(["GET /cart", "POST /cart", "POST /cart"]);
     const expected = { expected_cart_id: backend.state.cart.cart_id, expected_cart_version: 0 };
     const commands = backend.callsTo("POST", "/cart");
     expect(commands.map(requestJson)).toEqual([
@@ -391,5 +386,7 @@ describe("the Clear cart button", () => {
     ).toBeInTheDocument();
     expect(backend.callsTo("DELETE", "/cart")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Cart (0)" })).toBeInTheDocument();
+    // DELETE /cart answers without a cart, so the page reads it from the primary.
+    expect(backend.callsTo("GET", "/cart").at(-1)?.query.get("latest")).toBe("true");
   });
 });

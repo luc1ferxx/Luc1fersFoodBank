@@ -187,7 +187,8 @@ of 50 can return `waiting_count: 52` and a `next_cursor`. Send that opaque strin
 status to fetch the next page. The response omits `next_cursor` at the end. The default `limit` is 50, clamped
 to 1–100. A malformed cursor or a cursor for a different restaurant or status returns 400. The authenticated
 account determines the restaurant on every request. The active-account check runs on the primary before
-a read-only repeatable-read transaction reads `orders` and `waiting_count` from one snapshot. That count covers
+a read-only transaction reads `orders` and then `waiting_count`. An order that arrives or is decided in between
+changes the count first and the list on the next read. That count covers
 all visible PAID orders for this restaurant, including those outside the filter or page, and can lag behind
 the primary on a replica. It counts the matching rows on each read, so count work grows with the backlog.
 
@@ -197,7 +198,7 @@ row id breaks ties in both groups. The countdown shows the scheduled time. A mer
 the timeout wins the order lock. The global timeout switch can also suppress a scheduled cancellation.
 Unfiltered and other status lists stay newest paid first, breaking ties by descending inbox row id.
 Each cursor holds the last returned row's sort key, so accepting that row does not skip its successor.
-Pages are live, with a fresh snapshot per request. Return to the first page to see new arrivals ahead of the
+Pages are live: each request reads the current orders. Return to the first page to see new arrivals ahead of the
 cursor. Filtering resets the cursor. Picking **Previous page** revisits the earlier starting position.
 
 **Rollout.** V20 adds the nullable timestamp. Old rows have no record of the staffing decision or policy at

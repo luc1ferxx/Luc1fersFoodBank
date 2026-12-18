@@ -141,6 +141,7 @@ public class CartServiceTests {
         Mockito.when(menuItemRepository.findById(menuItemId)).thenReturn(Optional.of(menuItem));
         Mockito.when(orderItemRepository.getAllByCartId(cartId))
                 .thenReturn(List.of(new OrderItemEntity(7L, menuItemId, cartId, amount("10.0"), 1, "USD")));
+        Mockito.when(menuItemRepository.findAllById(List.of(menuItemId))).thenReturn(List.of(menuItem));
 
         cartService.addMenuItemToCart(customerId, menuItemId);
 
@@ -186,6 +187,10 @@ public class CartServiceTests {
         Mockito.when(orderItemRepository.getAllByCartId(cartId)).thenReturn(List.of(
                 new OrderItemEntity(6L, 1L, cartId, amount("10.0"), 1, "USD"),
                 new OrderItemEntity(7L, menuItemId, cartId, amount("4.0"), 1, "USD")
+        ));
+        Mockito.when(menuItemRepository.findAllById(List.of(1L, menuItemId))).thenReturn(List.of(
+                new MenuItemEntity(1L, 1L, "Burger", "", amount("10.0"), "", "USD"),
+                sameRestaurantItem
         ));
 
         cartService.addMenuItemToCart(customerId, menuItemId);
@@ -483,7 +488,8 @@ public class CartServiceTests {
     /**
      * GET /cart behind the interceptor Spring puts in front of the service: one read-only transaction begins before the
      * cart is read and commits after the menu items are, so the three reads share its connection. Without it the
-     * repositories would borrow a pooled connection each.
+     * repositories would borrow a pooled connection each. It keeps the default isolation, since another level costs
+     * three more round trips, and reads the cart row, with the version, before the lines.
      */
     @Test
     void getCart_shouldReadTheCartItsLinesAndTheirMenuItemsInOneReadOnlyTransaction() {
@@ -507,7 +513,7 @@ public class CartServiceTests {
 
         InOrder inOrder = Mockito.inOrder(transactionManager, cartRepository, orderItemRepository, menuItemRepository);
         inOrder.verify(transactionManager).getTransaction(Mockito.argThat(tx -> tx.isReadOnly()
-                && tx.getIsolationLevel() == TransactionDefinition.ISOLATION_REPEATABLE_READ));
+                && tx.getIsolationLevel() == TransactionDefinition.ISOLATION_DEFAULT));
         inOrder.verify(cartRepository).getByCustomerId(customerId);
         inOrder.verify(orderItemRepository).getAllByCartId(cartId);
         inOrder.verify(menuItemRepository).findAllById(List.of(1L));
@@ -827,6 +833,7 @@ public class CartServiceTests {
                 List.of(),
                 List.of(new OrderItemEntity(7L, menuItemId, cartId, amount("3.50"), 1, "EUR"))
         );
+        Mockito.when(menuItemRepository.findAllById(List.of(menuItemId))).thenReturn(List.of(croissant));
 
         cartService.addMenuItemToCart(customerId, menuItemId);
 

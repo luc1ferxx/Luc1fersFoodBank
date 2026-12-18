@@ -14,6 +14,7 @@ import java.util.List;
 public interface OrderItemRepository extends ListCrudRepository<OrderItemEntity, Long> {
 
 
+    @Query("SELECT * FROM order_items WHERE cart_id = :cartId ORDER BY id")
     List<OrderItemEntity> getAllByCartId(Long cartId);
 
 

@@ -43,7 +43,8 @@ const sendCommand = (orderId: number, command: MerchantCommand, reason: string) 
  * while the user's stream is open, at most once a second (`usePolling` folds a burst
  * into one read, and reads every 60 seconds then, in case a signal was lost), else
  * polled every 15 seconds, in both cases only while the tab is visible.
- * The badge and rows come from one snapshot for each read. The cursor stays on a
+ * The badge and rows come from one response for each read; the backend counts after it
+ * read the rows, so the badge can be one change ahead of the list. The cursor stays on a
  * refresh and resets when the merchant changes the filter or opens the queue.
  *
  * The commands are idempotent on the server (a repeat returns the order unchanged),

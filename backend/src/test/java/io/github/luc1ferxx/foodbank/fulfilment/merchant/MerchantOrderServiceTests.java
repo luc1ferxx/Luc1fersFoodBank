@@ -24,6 +24,7 @@ import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import tools.jackson.databind.json.JsonMapper;
 
 
@@ -56,6 +57,9 @@ class MerchantOrderServiceTests {
     @Mock
     private PushSignals pushSignals;
 
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
     private MerchantOrderService service;
 
 
@@ -67,7 +71,7 @@ class MerchantOrderServiceTests {
                 orderLifecycleCommands,
                 metricsService,
                 JsonMapper.builder().build(),
-                new ReadOnlyTransactions(Mockito.mock(PlatformTransactionManager.class)),
+                new ReadOnlyTransactions(transactionManager),
                 pushSignals
         );
     }
@@ -290,6 +294,32 @@ class MerchantOrderServiceTests {
         Mockito.verify(merchantOrderRepository, Mockito.never()).findPageByRestaurantId(Mockito.anyLong(), Mockito.anyInt());
         Mockito.verify(merchantOrderRepository, Mockito.never())
                 .findPageByRestaurantIdAndStatus(Mockito.anyLong(), Mockito.anyString(), Mockito.anyInt());
+    }
+
+
+    /**
+     * The account check comes first, outside the transaction. The count is read after the rows, at the default
+     * isolation: it can be newer than the page, and REPEATABLE READ would cost three more round trips.
+     */
+    @Test
+    void getOrderPage_shouldReadTheRowsAndThenTheWaitingCountInOneReadOnlyTransaction() {
+        bindMerchant();
+        Mockito.when(merchantOrderRepository.findQueueByRestaurantId(RESTAURANT_ID, 51))
+                .thenReturn(List.of(inboxOrder("PAID")));
+        Mockito.when(merchantOrderRepository.countWaiting(RESTAURANT_ID)).thenReturn(7L);
+
+        MerchantOrderPage page = service.getOrderPage(MERCHANT_CUSTOMER_ID, "paid", 50, null);
+
+        Assertions.assertEquals(1, page.orders().size());
+        Assertions.assertEquals(7L, page.waitingCount());
+        Assertions.assertNull(page.nextCursor());
+        InOrder inOrder = Mockito.inOrder(merchantAccountRepository, transactionManager, merchantOrderRepository);
+        inOrder.verify(merchantAccountRepository).findByCustomerId(MERCHANT_CUSTOMER_ID);
+        inOrder.verify(transactionManager).getTransaction(Mockito.argThat(tx -> tx.isReadOnly()
+                && tx.getIsolationLevel() == TransactionDefinition.ISOLATION_DEFAULT));
+        inOrder.verify(merchantOrderRepository).findQueueByRestaurantId(RESTAURANT_ID, 51);
+        inOrder.verify(merchantOrderRepository).countWaiting(RESTAURANT_ID);
+        inOrder.verify(transactionManager).commit(Mockito.any());
     }
 
 

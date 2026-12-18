@@ -470,7 +470,8 @@ settings and failure modes: [docs/operations.md](operations.md), section 11):
   checks, outbox claims, consumers, Flyway, login and Spring Data's implicit CRUD transactions stay on the primary.
   The routing decision waits for the first statement (`LazyConnectionDataSourceProxy`), when Spring has marked the
   transaction read-only. The checkout refresh (`GET /cart?latest=true`) always reads the primary, even after a
-  rejected checkout. Both cart reads use `REPEATABLE READ` so the version, total and lines share one snapshot.
+  rejected checkout. Both cart reads take the version before the lines, so a cart that changes in between is refused
+  with `409 CART_CHANGED` at the next write ([cart confirmation](cart-confirmation.md)).
 - **Read-your-writes.** After a session commits a write, its reads use the primary for `sticky-window` (5s); the
   timestamp lives in the Redis-backed HTTP session, so it holds on every instance, and another session of the same
   user (a second device) reads the replica, at most `max-lag` behind. A request keeps the replica its
