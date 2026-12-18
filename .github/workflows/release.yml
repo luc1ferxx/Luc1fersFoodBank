@@ -43,7 +43,8 @@ jobs:
         run: echo "name=ghcr.io/${OWNER,,}/onlineorder" >> "$GITHUB_OUTPUT"
 
       # The jar CI's package-backend job built from this commit, so the image build runs no Gradle and downloads no
-      # dependency (a build from source inside Docker would fetch them all from Maven Central, which can answer 429).
+      # Maven dependency (a build from source inside Docker would fetch them all from Maven Central, which can answer
+      # 429). Its runtime stage does fetch Ubuntu's package fixes (docs/operations.md section 3).
       - name: Jar from CI
         uses: actions/download-artifact@v8
         with:
@@ -129,9 +130,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same builder, Dockerfile and jar as the scanned image, so every layer comes from the builder's own cache. The
-      # release saves no Actions cache (no cache-to here, cache: false on Trivy): a tag's caches can be restored only by
-      # that tag, so each release left about 2 GB that no later run could use.
+      # Same builder, Dockerfile and jar as the scanned image, so every layer comes from the builder's own cache, the
+      # package upgrade's too: the push runs no second apt-get and publishes the packages that were scanned (with
+      # no-cache, or in another job, it would fetch them again). The release saves no Actions cache (no cache-to here,
+      # cache: false on Trivy): a tag's caches can be restored only by that tag, so each release left about 2 GB that no
+      # later run could use.
       - name: Push image
         id: push
         uses: docker/build-push-action@v7
