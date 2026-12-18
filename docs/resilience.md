@@ -1,6 +1,6 @@
 # Checkout and recovery measurements
 
-Local Docker runs on December 12, 2026. See the [runner and acceptance criteria](../load-tests/resilience/README.md).
+Local Docker runs on December 12, 2026, except where a section gives another date. See the [runner and acceptance criteria](../load-tests/resilience/README.md).
 Payments and gateway faults are simulated. PostgreSQL, Kafka, Redis, network calls, process termination,
 application instances and HTTP clients are real. All containers share one machine.
 
@@ -115,3 +115,64 @@ The longer wait absorbs this short burst by holding requests before they take a 
 sustained overload a longer queue can push a request past its client's deadline. This is one run
 per setting on a shared host, with a simulated gateway. It provides no sustained throughput estimate
 or guarantee for another environment. The choice of wait requires both rejection counts and tail latency.
+
+### The same burst without the gate, 2026-12-17
+
+The table above compares two waits, on two builds. To see what the gate itself does, the burst ran again on one
+commit (`3884d25`, JAR SHA-256 prefix `179d43347b9fc1cf`) and on a build of it without the `addInterceptor` line of
+`AdaptiveAdmission` (`816ab03082a0d6c9`), so the hash-worker control runs in both and only the checkout gate
+differs. The per-item cap was off (`--hot-limit 0`) except in the last three rows, every run had a fresh stack, and
+the runs with and without the gate alternated (gate, none, none, gate, ...); the 250 ms runs followed them. From
+outside, one signed-in user per instance read its cart again 50 ms after each answer: its slowest answer during
+the burst is what a request that is not a checkout waited. Values are medians with their range, and latencies are
+those of the buyers who got an answer. A failed run records no receipt P95 and its stack is removed at once, so
+those cells give the largest delay the instances' timers had reported by then; in one 18-connection run 11 of 357
+receipts were not yet recorded.
+
+| Buyers, hot + ordinary | Gate | Runs passed | Refused by the gate | Ordinary P95 ms | Hot P95 ms | Receipt P95 ms | Slowest cart read ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 400 + 60 | none | 5 of 5 | 0 | 578 [538–617] | 596 [587–629] | 783 [758–912] | 578 [566–621] |
+| 400 + 60 | 2,000 ms | 5 of 5 | 0 | 666 [363–1,007] | 778 [632–999] | 753 [470–790] | 84 [53–116] |
+| 400 + 60 | 250 ms | 0 of 2 | 351, 372 | | | | |
+| 800 + 60 | none | 5 of 5 | 0 | 862 [820–955] | 875 [850–1,022] | 1,026 [919–1,092] | 867 [810–1,013] |
+| 800 + 60 | 2,000 ms | 5 of 5 | 0 | 1,285 [1,127–1,513] | 1,458 [1,413–1,533] | 664 [577–848] | 103 [64–117] |
+| 1,200 + 60 | none | 3 of 3 | 0 | 1,296 [1,242–1,406] | 1,330 [1,303–1,483] | 1,430 [1,391–1,573] | 1,349 [1,300–1,470] |
+| 1,200 + 60 | 2,000 ms | 0 of 3 | 60, 114, 114 | 1,717 [1,694–1,787] | 2,058 [2,048–2,080] | all within 1,094 | 169 [166–182] |
+| 1,200 + 60, 18 connections | none | 3 of 3 | 0 | 1,181 [1,080–1,313] | 1,257 [1,169–1,403] | 1,608 [1,193–1,715] | 1,258 [1,205–1,386] |
+| 1,200 + 60, 18 connections | 2,000 ms | 0 of 3 | 272, 67, 211 | 1,925 [1,883–1,981] | 2,038 [1,987–2,097] | all recorded within 889 | 184 [168–188] |
+| 400 + 60, cap 2 | none | 3 of 3 | 0 | 428 [359–444] | 2,599 [2,553–2,612] | 574 [574–586] | 449 [400–509] |
+| 400 + 60, cap 2 | 2,000 ms | 3 of 3 | 0 | 629 [398–733] | 1,827 [1,817–1,894] | 584 [537–618] | 77 [63–80] |
+| 400 + 60, cap 2 | 250 ms | 0 of 1 | 258 | | | | |
+
+The gate makes no room. It moves the queue. Without it every checkout waits for one of the instance's ten
+connections, and so does everything else. With it at most seven checkouts hold connections, the rest wait in
+front of the controllers, and at least three connections are left for everything else. So other work keeps moving:
+the cart read answered within 0.2 s instead of waiting out the burst (0.6 s at 400 buyers, 1.3 s at 1,200), and at
+800 buyers the receipts arrived about 0.4 s sooner. The buyers pay for it with a longer queue of their own:
+ordinary P95 was 0.4 s higher at 800 buyers. At 1,200 the queue outlasted the 2,000 ms maximum, and the gate turned
+away 60 to 114 hot buyers whom the pool alone answered within 1.5 s; all 300 portions and all 60 ordinary orders
+were still sold. On a budget of 18 connections (six per instance, four checkout slots) it turned away 67 to 272
+buyers and with them 3 to 8 of the 60 ordinary orders, while the pool alone again answered everyone within 1.5 s,
+without a connection timeout. In no burst did a gate serve more buyers than no gate.
+
+With the per-item cap the gate also meters the arrivals at the permits: hot buyers met `STOCK_BUSY` less often
+(294 to 333 answers against 407 to 453) and their P95 to a final answer was about 0.8 s lower. The 250 ms default
+refused 56% to 81% of the buyers of a burst that passes without any gate, with the cap and without it: the 289
+refusals above came from the wait, not from a load the instances could not serve.
+
+A burst ends before the consumers fall behind. Overload that lasts does not: on one pod the gate refused about
+one checkout in five and kept the receipts within two seconds, where the pool alone took payments a third faster
+than the consumers delivered them, so the inbox fell further behind for as long as the load lasted, 16 to 18
+seconds after a 60-second plateau
+([pod runs](checkout-benchmarks.md#sustained-overload-of-one-pod-with-and-without-the-gate-2026-12-17)). These are
+one to five runs per row on one laptop that also ran the load generator, with a simulated gateway.
+
+```sh
+python3 -B load-tests/resilience/run.py burst-1200-wait-2000 --only stock --partitions 6 --hot-limit 0 \
+  --buyers 1200 --stock 300 --normal 60 --prep-ms 70000 --checkout-wait-ms 2000
+```
+
+Keep `--prep-ms` below Tomcat's 75-second keep-alive. With 100,000, the buyers who signed in first (about 480 of
+the 1,260) had been idle for longer than that when the start signal came, and 31 to 68 of their checkouts per run
+ended in `connection reset by peer` instead of an answer, in five of six runs, with the gate and without it. Those
+runs are not in the table.

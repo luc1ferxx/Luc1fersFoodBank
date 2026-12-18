@@ -72,10 +72,15 @@ an independent simulated ledger after a lost reply. A replayed dead letter can f
 See [measurements and reproduction](docs/checkout-benchmarks.md) and the [receipt alerts and optional admission limits](docs/operations.md#17-merchant-receipts-and-admission).
 
 A PostgreSQL probe of 100 deliveries measured 101 SELECTs before batching and 2 after. With 500 virtual users
-logging in every iteration, one local comparison reduced merchant inbox P95 from 22.25 s to 0.66 s with
-admission enabled. Successful checkouts fell from 157.5/s to 134.2/s and login P99 rose from 572 ms
-to 1,321 ms. That run used an earlier controller, which kept the checkout limit down while logins queued.
-Admission stays off by default. See the [workload and tradeoff](docs/checkout-benchmarks.md#adaptive-admission-with-guarded-edits-2026-12-12).
+logging in every iteration, enabling admission reduced merchant inbox P95 from 19.97 s to 0.59 s (medians of three
+local runs each). Successful checkouts fell from 158.1/s to 133.3/s and login P99 rose from 542 ms to 1,621 ms. A
+build without the checkout gate measured the same: there the hash-worker limit does all of it. The gate matters
+when checkouts overload one pod. It refused about one in five and kept inbox P95 at 0.9 s, where the same pod
+without it took payments a third faster than it delivered them, so its inbox kept falling behind (16 s to 18 s
+after a 60-second plateau, still growing).
+Admission stays off by default. See the [workload](docs/checkout-benchmarks.md#adaptive-admission-with-guarded-edits-2026-12-12),
+the [rerun](docs/checkout-benchmarks.md#rerun-with-and-without-the-checkout-gate-2026-12-17) and the
+[pod runs](docs/checkout-benchmarks.md#sustained-overload-of-one-pod-with-and-without-the-gate-2026-12-17).
 
 The [multi-instance exercise](docs/resilience.md) fixes the total PostgreSQL connection budget at 30
 and reconciles paid orders against merchant receipts. It also tests a hot menu item alongside normal
@@ -83,7 +88,10 @@ orders, a Redis Sentinel election, Kafka leader loss, partition reassignment and
 The [runner](load-tests/resilience/README.md) uses disposable local containers. In one mixed burst,
 a 250 ms wait for an admission slot rejected 289 of 460 checkouts. With a two-second wait and a later
 build, 100 buyers paid for the last 100 portions, 300 saw sold out and all 60 ordinary orders paid.
-Ordinary checkout P99 was 501 ms. Hot-item P99 including backoff was 1.89 s. Admission remains opt-in.
+Ordinary checkout P99 was 501 ms. Hot-item P99 including backoff was 1.89 s. Rerun on one commit (the arm without
+the gate is a second build of it), the burst passed with the two-second wait and with no gate at all, and failed
+again at 250 ms: in a burst the gate only moves the queue out of the connection pool (the slowest cart read took
+0.1 s instead of 0.4 s to 0.6 s). Admission remains opt-in.
 
 ## Measured
 

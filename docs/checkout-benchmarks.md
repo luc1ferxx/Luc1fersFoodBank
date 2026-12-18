@@ -250,7 +250,7 @@ no queued hash. With up to 161 logins waiting for a hash and CPU mostly between 
 the limit stayed at 14 to the end. The current controller restores the checkout limit after five calm samples,
 whatever the hash queue ([operations §17](operations.md#17-merchant-receipts-and-admission)). Replayed on this run's
 samples, which ignores its effect on the run, that rule brings the limit back to 22 within about 30 seconds of the
-cut. Rerun the pair before quoting the On row for the current controller.
+cut. [The rerun below](#rerun-with-and-without-the-checkout-gate-2026-12-17) measured the current controller.
 JFR attributed 86.9% and 86.0% of reported thread CPU samples to hashing respectively. One pair, off first,
 cannot isolate either control's effect, predict performance at a fixed arrival rate or establish production
 capacity. Keep admission opt-in. See [operations §17](operations.md#17-merchant-receipts-and-admission).
@@ -270,3 +270,66 @@ python3 -B load-tests/bench/accept.py load-tests/bench/runs/guarded-true 2000
 
 Use new labels for repeat runs. Passing `INBOX_P95_MAX_MS=2000` to `run.sh` enforces the same acceptance
 check at the end of each run. The example measures both settings before applying the check.
+
+### Rerun with and without the checkout gate, 2026-12-17
+
+The same workload ran three times per setting, in mixed order, on commit `3884d25` (backend-only JAR, SHA-256
+prefix `179d43347b9fc1cf`). The third setting is a build of that commit without the `addInterceptor` line of
+`AdaptiveAdmission` (`816ab03082a0d6c9`), so the checkout gate is never asked and the hash-worker control runs
+alone. Each cell is the median of three runs with their range.
+
+| Admission | Successful checkouts/s | Login P99 ms | Checkout P99 ms | Inbox P95 s | DB waiters peak | Consumer lag peak | 2 s check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Off | 158.1 [156.9–160.1] | 542 [492–574] | 253 [242–254] | 19.97 [18.89–20.90] | 155 [153–179] | 227 [125–533] | Failed 3 of 3 |
+| On | 133.3 [127.5–136.5] | 1,621 [1,322–1,644] | 93 [66–96] | 0.587 [0.558–0.610] | 36 [15–38] | 0 | Passed 3 of 3 |
+| On, no checkout gate | 129.1 [127.8–130.4] | 1,689 [1,611–1,697] | 89 [87–90] | 0.599 [0.592–0.600] | 21 [8–30] | 0 | Passed 3 of 3 |
+
+All nine k6 runs passed without HTTP failures, dropped iterations, refusals or Hikari timeouts, and every paid order
+reached the inbox. The controller cut the hash workers from 15 to 8 or 9 and the checkout limit from 22 to 14, then
+raised the limit in steps of two until the next cut. No sample had a request waiting at the gate, and the build
+without it measured the same within the spread of the runs. So in this workload the whole effect of admission, on
+the inbox and on logins, is the hash workers': the gate was never the limit.
+
+### Sustained overload of one pod, with and without the gate, 2026-12-17
+
+To load the gate itself, the same two builds ran as one container with a pod's shape (`MODE=pod`: 2 CPUs, 1 GiB
+and an 18-connection pool, so 13 checkout slots, 8 under pressure) under 600 users who keep their sessions
+(`LOGIN=once`), with the 250 ms default wait. Three runs per setting, in pairs that alternated which setting ran
+first. The plateau lasted 60 seconds after a 60-second ramp: the rate, P99, waiter and lag columns cover its last
+50 seconds (Checkout P99 counts the refused answers too), Inbox P95 every paid order of the run, ramp included.
+
+| Admission | Successful checkouts/s | Refused checkouts/s | Checkout P99 ms | Inbox P95 s | DB waiters peak | Consumer lag peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| On | 161.7 [154.3–173.0] | 46.9 [44.4–56.8] | 404 [398–444] | 0.889 [0.800–0.889] | 162 [152–182] | 0 |
+| On, no checkout gate | 213.3 [213.3–213.7] | 0 | 316 [313–323] | 15.31 [13.99–15.69] | 186 [181–198] | 597 [507–633] |
+
+The pod used both CPUs throughout the plateau. Without the gate it took payments a third faster than it delivered
+them: it paid about 213 orders a second, and the merchant inbox received about 163 a second, the same as with the
+gate (154 to 174). So the 50 extra orders a second only lengthened the backlog. The receipt delay rose by about
+0.23 s for every second of the plateau, from 2 s to 4 s at its start to 16 s to 18 s at its end, and was still
+rising when the load stopped with about 3,200 to 3,400 paid orders waiting (all of them arrived afterwards). The
+15 s in the table therefore reflects the length of the run, not a level the pod settles at. With the gate the pod
+paid what it could deliver: it refused 20% to 27% of the window's checkouts (17% to 20% of a whole run's, 3,254 to
+3,912), each answered `503` after about 0.28 s, and its slowest receipt took 1.70 s.
+
+`accept.py` fails all six runs, the gated ones because k6's `checkout_success_rate` threshold (95%) was crossed,
+the others on the inbox. In both settings the hash workers sat at their floor of one, so the sign-ins of the ramp
+queued (login P99 about 11 s) and 265 to 501 of them got the hashing `503`. A refused checkout leaves its cart
+behind, so the script's next add often met `409 CART_RESTAURANT_CONFLICT` and replaced the cart (2,129 to 2,607
+times a run).
+
+So on a saturated pod the gate is what sheds checkouts: about one refused in five keeps payments at the rate the
+consumers deliver, and the receipts within two seconds. A deployment that would rather take every payment leaves
+admission off and, going by the build without the gate, accepts a receipt delay that grows for as long as the
+overload lasts. What the gate does to a short burst, which ends before the consumers fall behind, is in
+[the burst comparison](resilience.md#the-same-burst-without-the-gate-2026-12-17). These are three runs per setting
+on one laptop that also ran the load generator; only the 250 ms wait was run under this load, and admission off was
+not run on the pod.
+
+```sh
+(cd backend && ./gradlew bootJar -x buildFrontend -x syncFrontendBuild --no-daemon)
+docker build -t onlineorder-bench:gate backend
+MODE=pod IMAGE=onlineorder-bench:gate CATALOG=summary CART_CONFIRM=guarded LOGIN=once WARMUP=18 RAMP=60 \
+  PLATEAU=60 VUS=600 RATE='' ADMISSION_ENABLED=true load-tests/bench/run.sh pod-gate-1
+python3 -B load-tests/bench/summarize.py load-tests/bench/runs/pod-gate-1
+```
