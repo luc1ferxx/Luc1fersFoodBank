@@ -69,7 +69,10 @@ cart from the primary, and submits the payment with its own stable key and snaps
 * Only a hot checkout that gets `503 STOCK_BUSY` with `Retry-After: 1` is retried,
   at most `MAX_BUSY_RETRIES` times (default 12), each after 1–1.3 seconds.
   Other errors, ordinary order refusals, exhausted retries or late preparation
-  fail the run. Increase `PREP_MS` for larger cohorts.
+  fail the run. Increase `PREP_MS` for larger cohorts, but keep it below
+  Tomcat's 75-second keep-alive: some buyers who idle for longer get
+  `connection reset by peer` on the checkout
+  ([measured](../../../docs/resilience.md#the-same-burst-without-the-gate-2026-12-17)).
 * `stock_busy` counts deferred attempts, including repeat deferrals.
   `stock_checkout_duration` and `normal_checkout_duration` measure milliseconds
   from the first checkout attempt through the final answer, including backoff.

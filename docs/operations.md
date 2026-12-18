@@ -2463,6 +2463,15 @@ previous count and success timestamp. A sustained count need not refer to the sa
 age out. Use [the full audit query](../backend/src/main/resources/db/ops/missing_merchant_receipts.sql) for historical reconciliation.
 Review the order, outbox, Kafka group and dead letters before retrying. No automatic replay runs on an alert.
 
+Every instance runs the sample, and a payment stays in the window for 14 minutes, so each paid order is read about
+28 times per instance. That was measured on PostgreSQL 16 with five million orders in both tables (2026-12-17, on a
+laptop): a sample walks `idx_payment_receipt_watch` and probes the inbox once per payment, about a microsecond of CPU
+each. At 10 orders a second it took 7 ms; at 150 a second (126,000 payments in the window) 53 ms and, with its two
+parallel workers, 0.15 s of CPU, which for six instances is 3% of one database core. A transaction that held an old
+snapshot open changed neither figure. One case costs more: while the window is more than a few percent of
+`merchant_orders` (a database only hours old under that load), PostgreSQL may read the whole inbox instead, 0.5 s a
+sample at five million rows without parallel workers. Measure again before running far more instances or orders.
+
 Prometheus publishes `onlineorder_fulfilment_merchant_inbox_delay_seconds_bucket` (including `le="2.0"`),
 `onlineorder_fulfilment_merchant_receipts_overdue` and `onlineorder_fulfilment_merchant_receipts_last_success_seconds`.
 The overview dashboard shows the three together. Before applying V18 on a large existing PostgreSQL table, build
@@ -2495,6 +2504,21 @@ Raising the wait lets short bursts queue before the transaction. It also delays 
 overload. Compare the approximate queue length `onlineorder_admission_checkout_waiting`, checkout P99
 and refusals under the same load. Leave enough time in the caller's timeout for the transaction itself.
 Redis quotas and the hashing queue limit operate independently.
+
+The gate adds no capacity. It chooses who waits, as runs against a build without it showed (2026-12-17). In a burst
+it holds checkouts in front of the controllers, so other requests still find a connection (the slowest cart read of
+a burst took under 0.2 s with the gate and 0.4 s to 1.5 s without), buyers wait longer, and whoever waits past the
+limit is refused. At the 250 ms default that was 56% to 81% of a 460-buyer burst that the 2,000 ms maximum served
+in full, as did no gate at all, and at 1,260 buyers the maximum itself refused 60 to 114 whom the pool alone
+answered ([burst comparison](resilience.md#the-same-burst-without-the-gate-2026-12-17)). Under overload that lasts,
+the gate is what keeps the receipts on time: one saturated 2-CPU pod refused about one checkout in five and held
+the receipt P95 at 0.9 s, where the same pod without the gate took payments a third faster but delivered receipts
+no faster (about 163 a second in both), so its inbox fell further behind for as long as the load lasted, by about
+0.2 s every second: 16 s to 18 s when the 60-second plateau ended
+([pod runs](checkout-benchmarks.md#sustained-overload-of-one-pod-with-and-without-the-gate-2026-12-17)). Only the
+250 ms default was run under that load. Where logins are the load, the hash-worker limit has that effect alone and
+the gate stays idle. So enable admission where a late receipt costs more than a refused checkout or a slower
+sign-in.
 
 The two limits recover separately. Calm means no pressure, no pool waiters and lag below 20 (so CPU below 70% or
 unavailable); five calm samples in a row restore one eighth of the checkout ceiling (at least one slot, up to the
