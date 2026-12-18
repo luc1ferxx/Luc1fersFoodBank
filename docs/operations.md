@@ -385,6 +385,35 @@ application, 8081 management when the deployment sets `MANAGEMENT_SERVER_PORT=80
 the same pinned Java 21 runtime, layered and non-root. The release builds its image this way, from the jar CI built
 (section 6). Use `docker build --platform linux/amd64 backend` to build for another architecture.
 
+**Operating-system packages.** The runtime stage of both Dockerfiles begins with
+`apt-get update --error-on=any && apt-get upgrade`, so an image holds the package fixes Ubuntu had published when it was
+built. The base tag by itself lags behind them: Docker rebuilds `eclipse-temurin:21.0.13.1_2-jre-noble` when it updates
+`ubuntu:noble`, about twice a month, and the Temurin Dockerfile installs its packages without upgrading the others. The
+release's scan (section 6) fails on a HIGH or CRITICAL finding that has a fix, so each such fix stopped releases until
+the next rebuild: the glibc fix of 2026-12-08 (CVE-2026-136270) reached the tag on 2026-12-16, and a fix for `login` and
+`passwd` (shadow, CVE-2026-150246) followed 18 hours after that rebuild, with the next one due in January. Scanned on
+2026-12-18 with Trivy 0.75.0 and the release's flags (operating-system packages only), the tag as rebuilt has those
+2 HIGH findings and a copy of it from 2026-11-30 has 5 (glibc in `libc6`, `libc-bin` and `locales` too); the images
+built on either have none, and none of a lower severity that has a fix either (the tag as rebuilt has 6). The step
+upgraded 7 packages on the first and 41 on the second, in about 10 s and 15 s.
+
+The step has a price. An image build needs Ubuntu's archive (`archive.ubuntu.com` and `security.ubuntu.com` for
+linux/amd64, `ports.ubuntu.com` for linux/arm64: about 35 MB of package lists, then the packages) and fails without it;
+in the release that is before the scan and the push, so nothing is published: run the failed job again. That is what
+`--error-on=any` is for: left alone, `apt-get update` only warns when it cannot reach the archive and exits 0,
+`apt-get upgrade` then finds nothing to do, and the build passes with no package upgraded. The upgraded files are in the
+image twice, in the base's layers and in the step's: for the 7 packages above, 4.5 MB more to pull (15.5 MB on disk),
+for the 41 it is 27 MB (95 MB). Two builds of one commit can hold different package versions when Ubuntu published a fix
+between them, as they already could when the base tag was rebuilt in between; the SBOM of a release lists what its image
+holds. A local `docker build` keeps the upgraded layer in its build cache while the base image stays the same, so it
+repeats the packages of its first build: `docker build --pull --no-cache` fetches the newest base and the day's fixes
+(the release's builder starts empty on every run). And the step brings no fix that Ubuntu has not published, none that
+the archive server it reached does not list yet (Ubuntu's indexes carry no expiry date, so apt accepts an older one
+without a word; on 2026-12-18 one of the 12 addresses of `archive.ubuntu.com` served a `noble-updates` index almost
+three hours older than the others), none that needs a package installed or removed (`apt-get upgrade` does neither; in
+both cases a HIGH or CRITICAL fix left out still fails the release's scan), and none for the JRE, which the base image
+unpacks from Adoptium's own archive: a new Java release still means a new tag in both files.
+
 **Collector and memory.** Left alone, the JVM picks its collector by the size of the container: with less than 1792 MB
 of memory, or a single CPU, it takes Serial, otherwise G1. The base and staging pods (1Gi) would have run Serial and the
 production pods (2Gi) G1, so the image names G1. The heap is at most 55% of the limit (564 MiB at 1Gi, about 1.1 GiB at
@@ -725,7 +754,8 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
 
 1. `ci`: the whole CI workflow.
 2. `publish-image`: builds the image from `backend/Dockerfile` with the jar CI's `package-backend` job built from the
-   same commit (artifact `onlineorder-bootjar`), so it runs no Gradle and downloads no dependency, runs Trivy
+   same commit (artifact `onlineorder-bootjar`), so it runs no Gradle and downloads no Maven dependency (the
+   image's runtime stage fetches Ubuntu's package fixes, section 3), runs Trivy
    (`HIGH,CRITICAL`, fixable only, exit code 1; accepted exceptions go in `.trivyignore` with a reason and `exp:` date),
    uploads SARIF, writes an SPDX SBOM as an artifact of the run, then pushes `ghcr.io/<owner>/onlineorder` (tag, semver,
    sha, `latest` on the default branch) with SBOM and provenance attestations, its layers from the scan build in the
@@ -788,6 +818,10 @@ H2 2.5.252, which no longer has the 2.4.240 regression, so `h2.version` is gone 
 (1.14.1; kafka-clients 4.4.0 still asks for 1.11.2, below the fixed 1.11.4) and, since the scan stopped the v0.1.0
 release on 2026-11-26, snappy-java (1.1.10.12; kafka-clients 4.4.0 asks for 1.1.10.7, which has CVE-2026-108106 and
 CVE-2026-93451, both HIGH and fixed in 1.1.10.9). Neither codec is in use: no producer sets `compression.type`.
+
+Since 2026-12-18 the image upgrades its Ubuntu packages when it is built (section 3, "Operating-system packages").
+Before that the scan would have stopped a release from 2026-12-09 to 2026-12-16 (glibc) and again from 2026-12-17
+(shadow), each time on a fix the base tag did not hold yet.
 
 ## 7. Schema changes: 64-bit keys and the audit trails
 

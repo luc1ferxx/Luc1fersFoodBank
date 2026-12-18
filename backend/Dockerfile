@@ -17,6 +17,15 @@ RUN java -Djarmode=tools -jar application.jar extract --layers --destination ext
 # --- 2. Runtime ---
 FROM eclipse-temurin:21.0.13.1_2-jre-noble
 
+# Ubuntu's package fixes as of this build. The base tag is rebuilt when Docker updates ubuntu:noble, about twice a
+# month, and installs its packages without upgrading the others, while the release's image scan fails on a HIGH or
+# CRITICAL fix Ubuntu has published since. A local build keeps this layer in its cache: --no-cache fetches again
+# (docs/operations.md section 3, "Operating-system packages"). --error-on=any: an archive that cannot be reached is
+# otherwise only a warning, and the build would pass with nothing upgraded.
+RUN apt-get update --error-on=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 10001 onlineorder \
     && useradd --system --uid 10001 --gid onlineorder --home-dir /app --shell /usr/sbin/nologin onlineorder \
     && install -d -o onlineorder -g onlineorder /dumps
