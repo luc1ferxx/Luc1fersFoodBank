@@ -381,7 +381,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
         const fingerprint = JSON.stringify([state.cart.cart_id, version, menuId, replace]);
         if (token && adds.has(key)) {
           return adds.get(key) === fingerprint
-            ? noContent(200)
+            ? json(state.cart)
             : apiError(409, "Idempotency key was already used with a different request");
         }
         if (version !== null && version !== state.cart.cart_version) {
@@ -428,7 +428,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
         if (token) {
           adds.set(key, fingerprint);
         }
-        return noContent(200);
+        return json(state.cart);
       }),
     ],
     [
@@ -467,7 +467,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
           state.cart.order_items = state.cart.order_items.filter((item) => item.quantity > 0);
           cartChanged();
         }
-        return noContent(200);
+        return json(state.cart);
       }),
     ],
     [
@@ -485,7 +485,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
         if (count !== state.cart.order_items.length) {
           cartChanged();
         }
-        return noContent();
+        return json(state.cart);
       }),
     ],
     [

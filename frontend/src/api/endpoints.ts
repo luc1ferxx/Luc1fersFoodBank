@@ -157,40 +157,49 @@ export const clearCart = async (cart: CartSnapshot) => {
   });
 };
 
-/** Fails with 409 CART_RESTAURANT_CONFLICT when the cart holds another restaurant's items. */
+/**
+ * The add and the item edits return the changed cart. An add fails with 409
+ * CART_RESTAURANT_CONFLICT when the cart holds another restaurant's items.
+ */
 export const addItemToCart = async (
   menuItemId: number,
   cart: CartSnapshot,
   key: string,
   replaceCart = false,
-) => {
-  await request("/cart", {
-    method: "POST",
-    headers: { ...jsonHeaders, "Idempotency-Key": key },
-    body: JSON.stringify({
-      menu_id: menuItemId,
-      ...expectations(cart),
-      ...(replaceCart ? { replace_cart: true } : {}),
+) =>
+  decodeCart(
+    await request("/cart", {
+      method: "POST",
+      headers: { ...jsonHeaders, "Idempotency-Key": key },
+      body: JSON.stringify({
+        menu_id: menuItemId,
+        ...expectations(cart),
+        ...(replaceCart ? { replace_cart: true } : {}),
+      }),
+      fallbackMessage: "Fail to add menu item to shopping cart",
     }),
-    fallbackMessage: "Fail to add menu item to shopping cart",
-  });
-};
+    "cart",
+  );
 
-export const updateCartItem = async (orderItemId: number, quantity: number, cart: CartSnapshot) => {
-  await request(`/cart/items/${orderItemId}`, {
-    method: "PUT",
-    headers: jsonHeaders,
-    body: JSON.stringify({ quantity, ...expectations(cart) }),
-    fallbackMessage: "Fail to update shopping cart item",
-  });
-};
+export const updateCartItem = async (orderItemId: number, quantity: number, cart: CartSnapshot) =>
+  decodeCart(
+    await request(`/cart/items/${orderItemId}`, {
+      method: "PUT",
+      headers: jsonHeaders,
+      body: JSON.stringify({ quantity, ...expectations(cart) }),
+      fallbackMessage: "Fail to update shopping cart item",
+    }),
+    "cart",
+  );
 
-export const removeCartItem = async (orderItemId: number, cart: CartSnapshot) => {
-  await request(`/cart/items/${orderItemId}?${deleteParams(cart)}`, {
-    method: "DELETE",
-    fallbackMessage: "Fail to remove shopping cart item",
-  });
-};
+export const removeCartItem = async (orderItemId: number, cart: CartSnapshot) =>
+  decodeCart(
+    await request(`/cart/items/${orderItemId}?${deleteParams(cart)}`, {
+      method: "DELETE",
+      fallbackMessage: "Fail to remove shopping cart item",
+    }),
+    "cart",
+  );
 
 // ---- Orders ----
 

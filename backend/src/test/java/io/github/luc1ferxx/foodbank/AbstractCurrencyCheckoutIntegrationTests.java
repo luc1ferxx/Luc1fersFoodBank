@@ -107,6 +107,50 @@ abstract class AbstractCurrencyCheckoutIntegrationTests {
     }
 
 
+    /** The UI shows the cart a write returns and sends its version with the next write, without reading it again. */
+    @Test
+    void everyCartWrite_shouldReturnTheCartThatTheNextReadFinds() {
+        long customer = signUp();
+        long restaurant = insertRestaurant("EUR");
+        long mint = insertMenuItem(restaurant, "Mint", "1.50", "EUR");
+        long sugar = insertMenuItem(restaurant, "Sugar", "0.20", "EUR");
+        long tea = insertMenuItem(insertRestaurant("JPY"), "Tea", "150", "JPY");
+
+        CartExpectation start = seen(cartService.getCart(customer));
+        CartDto first = cartService.addMenuItemToCart(customer, mint, false, start, "first");
+        Assertions.assertEquals(cartService.getCart(customer), first);
+        CartDto second = cartService.addMenuItemToCart(customer, sugar, false, seen(first), "second");
+        Assertions.assertEquals(cartService.getCart(customer), second);
+        Assertions.assertEquals(List.of(1L, 2L), List.of(first.cartVersion(), second.cartVersion()));
+        Assertions.assertEquals(second, cartService.addMenuItemToCart(customer, mint, false, start, "first"),
+                "a replay returns the cart as it is now");
+        Assertions.assertEquals(List.of("SUCCEEDED"), jdbcTemplate.queryForList(
+                "SELECT DISTINCT status FROM idempotency_requests WHERE customer_id = ?", String.class, customer),
+                "an add is recorded as done in the transaction that adds");
+
+        long line = second.orderItems().getFirst().orderItemId();
+        // With statistics PostgreSQL scans this small table in physical order, where an edited row moves to the end.
+        jdbcTemplate.execute("ANALYZE");
+        CartDto edited = cartService.updateOrderItemQuantity(customer, line, 3, seen(second));
+        Assertions.assertEquals(cartService.getCart(customer), edited);
+        Assertions.assertEquals(line, edited.orderItems().getFirst().orderItemId(), "an edited line keeps its place");
+        Assertions.assertEquals(edited, cartService.updateOrderItemQuantity(customer, line, 3, seen(edited)));
+        CartDto removed = cartService.updateOrderItemQuantity(customer, line, 0, seen(edited));
+        Assertions.assertEquals(cartService.getCart(customer), removed);
+        Assertions.assertEquals(removed, cartService.updateOrderItemQuantity(customer, line, 0, seen(removed)));
+
+        CartDto switched = cartService.addMenuItemToCart(customer, tea, true, seen(removed), "switch");
+        Assertions.assertEquals(cartService.getCart(customer), switched);
+        Assertions.assertEquals("JPY", switched.currency());
+        Assertions.assertEquals(5L, switched.cartVersion());
+    }
+
+
+    private static CartExpectation seen(CartDto cart) {
+        return CartExpectation.edit(cart.cartId(), cart.cartVersion());
+    }
+
+
     private int countRows(String sql, long id) {
         return jdbcTemplate.queryForObject(sql, Integer.class, id);
     }

@@ -199,11 +199,12 @@ describe("API endpoints", () => {
   });
 
   it("binds every cart write to its displayed snapshot and sends one POST for a switch", async () => {
-    const fetchMock = stubFetch();
-    await api.addItemToCart(10, cart, "add");
-    await api.addItemToCart(20, cart, "replace", true);
-    await api.updateCartItem(7, 3, cart);
-    await api.removeCartItem(7, cart);
+    const changed = { cart_id: cart.cart_id, cart_version: 18, total_price: 0, order_items: [] };
+    const fetchMock = stubFetch(() => Promise.resolve(json(changed)));
+    expect((await api.addItemToCart(10, cart, "add")).cart_version).toBe(18);
+    expect((await api.addItemToCart(20, cart, "replace", true)).cart_version).toBe(18);
+    expect((await api.updateCartItem(7, 3, cart)).cart_version).toBe(18);
+    expect((await api.removeCartItem(7, cart)).cart_version).toBe(18);
     const expected = { expected_cart_id: "9007199254740993", expected_cart_version: 17 };
     expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
       JSON.stringify({ menu_id: 10, ...expected }),
@@ -236,9 +237,9 @@ describe("API endpoints", () => {
       [() => api.getRestaurants(), []],
       [() => api.getMenus(1), []],
       [() => api.getCart(), { ...cart, total_price: 0, order_items: [] }],
-      [() => api.addItemToCart(1, cart, "add"), null],
-      [() => api.updateCartItem(1, 2, cart), null],
-      [() => api.removeCartItem(1, cart), null],
+      [() => api.addItemToCart(1, cart, "add"), cart],
+      [() => api.updateCartItem(1, 2, cart), cart],
+      [() => api.removeCartItem(1, cart), cart],
       [() => api.checkoutWithPayment(payment, "k"), orderJson],
       [() => api.getOrders(), []],
       [() => api.cancelOrder(1, "k"), orderJson],

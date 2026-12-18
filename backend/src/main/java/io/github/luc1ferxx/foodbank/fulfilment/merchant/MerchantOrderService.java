@@ -85,16 +85,17 @@ public class MerchantOrderService {
 
 
     /**
-     * Check the account on the primary before the read-only transaction. The rows and total then
-     * share one snapshot, including on a replica. Fetch one extra row to detect the next page.
+     * Check the account on the primary before the read-only transaction. The count is read after the rows:
+     * an order that arrives or is decided in between changes it first, and the rows on the next read.
+     * Fetch one extra row to detect the next page.
      */
     public MerchantOrderPage getOrderPage(Long merchantCustomerId, String status, int limit, String cursor) {
         Long restaurantId = requireRestaurantId(merchantCustomerId);
         String filter = normalizeFilter(status);
         MerchantOrderCursor after = MerchantOrderCursor.decode(cursor, restaurantId, filter);
         int size = Math.clamp(limit, 1, 100);
-        record Snapshot(List<MerchantOrderEntity> rows, long waiting) {}
-        Snapshot page = readOnlyTransactions.readSnapshot("MerchantOrderService.getOrderPage", () -> new Snapshot(
+        record Page(List<MerchantOrderEntity> rows, long waiting) {}
+        Page page = readOnlyTransactions.read("MerchantOrderService.getOrderPage", () -> new Page(
                 findPage(restaurantId, filter, after, size + 1), merchantOrderRepository.countWaiting(restaurantId)));
         String next = page.rows().size() > size ? MerchantOrderCursor.encode(filter, page.rows().get(size - 1)) : null;
         return new MerchantOrderPage(page.rows().stream().limit(size).map(this::toDto).toList(), page.waiting(), next);

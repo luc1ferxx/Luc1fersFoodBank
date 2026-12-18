@@ -13,6 +13,7 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -103,22 +104,26 @@ class CartClearIntegrationTests {
                 """.formatted(burger, id);
         mockMvc.perform(post("/cart").session(customer).contentType(MediaType.APPLICATION_JSON).content(add))
                 .andExpect(status().isBadRequest());
+        String cart = "";
         for (int i = 0; i < 2; i++) {
-            mockMvc.perform(post("/cart").session(customer).header("Idempotency-Key", "add")
+            cart = mockMvc.perform(post("/cart").session(customer).header("Idempotency-Key", "add")
                             .contentType(MediaType.APPLICATION_JSON).content(add))
-                    .andExpect(status().isOk());
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cart_id").value(id))
+                    .andExpect(jsonPath("$.cart_version").value(1))
+                    .andExpect(jsonPath("$.order_items[0].quantity").value(1))
+                    .andReturn().getResponse().getContentAsString();
         }
-        String line = mapper.readTree(mockMvc.perform(get("/cart").session(customer))
-                        .andExpect(jsonPath("$.cart_version").value(1))
-                        .andExpect(jsonPath("$.order_items[0].quantity").value(1))
-                        .andReturn().getResponse().getContentAsString())
-                .get("order_items").get(0).get("order_item_id").asString();
+        mockMvc.perform(get("/cart").session(customer)).andExpect(content().json(cart, JsonCompareMode.STRICT));
+        String line = mapper.readTree(cart).get("order_items").get(0).get("order_item_id").asString();
         String putBody = """
                 {"quantity":3,"expected_cart_id":"%s","expected_cart_version":1}
                 """.formatted(id);
         mockMvc.perform(put("/cart/items/" + line).session(customer)
                         .contentType(MediaType.APPLICATION_JSON).content(putBody))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cart_version").value(2))
+                .andExpect(jsonPath("$.order_items[0].quantity").value(3));
         mockMvc.perform(put("/cart/items/" + line).session(customer)
                         .contentType(MediaType.APPLICATION_JSON).content(putBody))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CART_CHANGED"));
@@ -130,15 +135,21 @@ class CartClearIntegrationTests {
         String replace = """
                 {"menu_id":%d,"expected_cart_id":"%s","expected_cart_version":2,"replace_cart":true}
                 """.formatted(tofu, id);
-        mockMvc.perform(post("/cart").session(customer).header("Idempotency-Key", "switch")
+        String switched = mockMvc.perform(post("/cart").session(customer).header("Idempotency-Key", "switch")
                         .contentType(MediaType.APPLICATION_JSON).content(replace))
-                .andExpect(status().isOk());
-        mockMvc.perform(get("/cart").session(customer))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.cart_version").value(3))
                 .andExpect(jsonPath("$.order_items.length()").value(1))
-                .andExpect(jsonPath("$.order_items[0].menu_item_id").value(tofu));
-        mockMvc.perform(delete("/cart").session(customer)
+                .andExpect(jsonPath("$.order_items[0].menu_item_id").value(tofu))
+                .andReturn().getResponse().getContentAsString();
+        line = mapper.readTree(switched).get("order_items").get(0).get("order_item_id").asString();
+        mockMvc.perform(delete("/cart/items/" + line).session(customer)
                         .param("expected_cart_id", id).param("expected_cart_version", "3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cart_version").value(4))
+                .andExpect(jsonPath("$.order_items.length()").value(0));
+        mockMvc.perform(delete("/cart").session(customer)
+                        .param("expected_cart_id", id).param("expected_cart_version", "4"))
                 .andExpect(status().isNoContent());
     }
 

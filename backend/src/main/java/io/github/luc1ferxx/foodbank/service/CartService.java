@@ -31,7 +31,6 @@ import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 
@@ -57,6 +56,7 @@ public class CartService {
 
     private static final String IDEMPOTENCY_STATUS_PROCESSING = "PROCESSING";
     private static final String IDEMPOTENCY_STATUS_SUCCEEDED = "SUCCEEDED";
+    private static final String CART_ADD_SCOPE = "cart:add";
 
     public static final String CART_CHANGED = "CART_CHANGED";
 
@@ -118,15 +118,17 @@ public class CartService {
      * <p>For the same reason a cart is single-currency: it takes the currency of its restaurant when its first item is
      * added, and the line keeps the item's price in that currency. There is no separate currency conflict: the
      * restaurant conflict comes first, and a cart whose lines are all of this restaurant is already in its currency.
+     *
+     * @return the cart after the add, or as it is now for a replay
      */
     @Transactional
-    public void addMenuItemToCart(long customerId, long menuItemId) {
-        addMenuItemToCart(customerId, menuItemId, false, CartExpectation.LEGACY, null);
+    public CartDto addMenuItemToCart(long customerId, long menuItemId) {
+        return addMenuItemToCart(customerId, menuItemId, false, CartExpectation.LEGACY, null);
     }
 
 
     @Transactional
-    public void addMenuItemToCart(
+    public CartDto addMenuItemToCart(
             long customerId, long menuItemId, boolean replaceCart, CartExpectation expected, String idempotencyKey
     ) {
         if (replaceCart && expected.cartId() == null) {
@@ -135,15 +137,19 @@ public class CartService {
         String key = expected.cartId() == null && idempotencyKey == null
                 ? null : IdempotencyKeys.normalize(idempotencyKey);
         CartEntity cart = getRequiredLockedCart(customerId, expected);
-        IdempotencyRequestEntity request = null;
         if (key != null) {
             String hash = hashPayload(cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
-            request = claimRequest(customerId, "cart:add", key, hash);
-            if (!hash.equals(request.requestHash())) {
-                throw new ConflictException("Idempotency key was already used with a different request");
-            }
-            if (IDEMPOTENCY_STATUS_SUCCEEDED.equals(request.status())) {
-                return; // The cart may have changed again. A replay never adds a second unit or clears it.
+            LocalDateTime now = LocalDateTime.now();
+            // Recorded as done before the add: the cart lock queues the customer's adds, and a failed one rolls this back.
+            if (idempotencyRequestInitializer.insertIfAbsent(
+                    customerId, CART_ADD_SCOPE, key, hash, IDEMPOTENCY_STATUS_SUCCEEDED, now, now) == 0) {
+                IdempotencyRequestEntity request = idempotencyRequestRepository
+                        .lockByCustomerIdAndScopeAndIdempotencyKey(customerId, CART_ADD_SCOPE, key);
+                if (request == null || !hash.equals(request.requestHash())) {
+                    throw new ConflictException("Idempotency key was already used with a different request");
+                }
+                // The cart may have changed again. A replay never adds a second unit or clears it.
+                return buildCartDto(cart);
             }
         }
         expected.checkVersion(cart);
@@ -164,11 +170,7 @@ public class CartService {
         Money unitPrice = menuItem.unitPrice();
         switchCurrencyOfEmptyCart(cart, unitPrice.currencyCode());
         cartItemQuantityUpdater.incrementQuantity(cart.id(), menuItem.id(), unitPrice);
-        syncCartTotal(cart.id(), unitPrice.currencyCode());
-        if (request != null) {
-            idempotencyRequestRepository.markSucceeded(
-                    request.id(), IDEMPOTENCY_STATUS_SUCCEEDED, null, LocalDateTime.now());
-        }
+        return syncCartTotal(cart, unitPrice.currencyCode());
     }
 
 
@@ -196,33 +198,37 @@ public class CartService {
      * The customer's cart with its lines (GET /cart). One read-only transaction, so the three reads (the cart, its
      * lines, their menu items) share one pooled connection instead of borrowing one each; a replica read when replicas
      * are configured, except within the session's read-your-writes window ({@code sticky-window} after a write it
-     * committed, such as a cart change or checkout). All three statements must see the same snapshot: the version
-     * returned to the customer describes exactly the lines and total they confirm.
+     * committed, such as a cart change or checkout). The version is read first, in the cart row: an edit that commits
+     * before the lines are read leaves an old version next to the new lines, which no write accepts (409 CART_CHANGED),
+     * so the reads need no shared snapshot (REPEATABLE READ costs three more round trips).
      */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true)
     public CartDto getCart(Long customerId) {
         return buildCartDto(getRequiredCart(customerId));
     }
 
 
     /**
-     * Force a primary snapshot for confirmation after a conflict or a replay. A rejected checkout rolled back,
+     * {@link #getCart} on the primary, for confirmation after a conflict or a replay. A rejected checkout rolled back,
      * so the ordinary session read-your-writes window may not cover a change from another device.
      */
-    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    @Transactional
     public CartDto getLatestCart(Long customerId) {
         return buildCartDto(getRequiredCart(customerId));
     }
 
 
     @Transactional
-    public void updateOrderItemQuantity(Long customerId, Long orderItemId, Integer quantity) {
-        updateOrderItemQuantity(customerId, orderItemId, quantity, CartExpectation.LEGACY);
+    public CartDto updateOrderItemQuantity(Long customerId, Long orderItemId, Integer quantity) {
+        return updateOrderItemQuantity(customerId, orderItemId, quantity, CartExpectation.LEGACY);
     }
 
 
+    /** Sets a line's quantity (zero removes the line) and returns the cart after the edit. */
     @Transactional
-    public void updateOrderItemQuantity(Long customerId, Long orderItemId, Integer quantity, CartExpectation expected) {
+    public CartDto updateOrderItemQuantity(
+            Long customerId, Long orderItemId, Integer quantity, CartExpectation expected
+    ) {
         if (quantity == null || quantity < 0) {
             throw new BadRequestException("Quantity must be zero or greater");
         }
@@ -233,13 +239,13 @@ public class CartService {
 
         if (orderItem == null) {
             if (quantity == 0) {
-                return;
+                return buildCartDto(cart);
             }
             throw new ResourceNotFoundException("Cart item not found");
         }
 
         if (quantity.equals(orderItem.quantity())) {
-            return;
+            return buildCartDto(cart);
         }
         if (quantity == 0) {
             orderItemRepository.deleteByIdAndCartId(orderItem.id(), cart.id());
@@ -255,7 +261,7 @@ public class CartService {
             orderItemRepository.save(updatedOrderItem);
         }
 
-        syncCartTotal(cart.id(), cart.currency());
+        return syncCartTotal(cart, cart.currency());
     }
 
 
@@ -280,7 +286,7 @@ public class CartService {
         }
         expected.checkVersion(cart);
         if (orderItemRepository.deleteByCartId(cart.id()) > 0) {
-            syncCartTotal(cart.id(), cart.currency());
+            syncCartTotal(cart, cart.currency());
         }
     }
 
@@ -561,7 +567,11 @@ public class CartService {
 
 
     private CartDto buildCartDto(CartEntity cart) {
-        List<OrderItemEntity> orderItems = orderItemRepository.getAllByCartId(cart.id());
+        return buildCartDto(cart, orderItemRepository.getAllByCartId(cart.id()));
+    }
+
+
+    private CartDto buildCartDto(CartEntity cart, List<OrderItemEntity> orderItems) {
         List<OrderItemDto> orderItemDtos = new ArrayList<>();
         Map<Long, MenuItemEntity> menuItemsById = getRequiredMenuItemsById(orderItems);
         for (OrderItemEntity orderItem : orderItems) {
@@ -573,11 +583,16 @@ public class CartService {
 
 
     /**
-     * Recomputes the stored cart total from the cart's lines after a change.
+     * Recomputes the stored cart total from the cart's lines after a change, and returns the changed cart.
+     *
+     * @param cart the cart as its row was locked: only {@code updateTotal} advances the version, by one
      */
-    private void syncCartTotal(Long cartId, String currency) {
-        Money total = cartTotal(currency, orderItemRepository.getAllByCartId(cartId));
-        cartRepository.updateTotal(cartId, total.amount(), total.currencyCode());
+    private CartDto syncCartTotal(CartEntity cart, String currency) {
+        List<OrderItemEntity> lines = orderItemRepository.getAllByCartId(cart.id());
+        Money total = cartTotal(currency, lines);
+        cartRepository.updateTotal(cart.id(), total.amount(), total.currencyCode());
+        return buildCartDto(new CartEntity(
+                cart.id(), cart.customerId(), total.amount(), total.currencyCode(), cart.cartVersion() + 1), lines);
     }
 
 

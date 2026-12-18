@@ -36,8 +36,9 @@ const sameSnapshot = (a: Cart | null, b: Cart) =>
   a?.cart_id === b.cart_id && a.cart_version === b.cart_version;
 
 /**
- * Writes echo exactly the cart the customer saw. A successful command or CART_CHANGED
- * invalidates that snapshot. Until a primary read succeeds, no new command can use it.
+ * Writes echo exactly the cart the customer saw. A successful add or edit answers with the
+ * changed cart, which takes that snapshot's place. CART_CHANGED, a checkout or Clear cart
+ * invalidates it: until a primary read succeeds, no new command can use it.
  * An ordinary network failure keeps the attempted add's key for a retry from the same view.
  */
 export function useCart(user: CurrentUser | null, requireSession: (message: string) => void) {
@@ -81,6 +82,34 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
     [menuItemErrorEntries],
   );
 
+  const show = useCallback((data: Cart, errorsBefore: number, notice = "") => {
+    const previous = lastSnapshot.current;
+    if (previous && previous.cart_id !== data.cart_id) {
+      // Another tab changed the session cookie. Do not adopt that account's cart or
+      // authorize a payment with the form the previous account filled in.
+      needsPrimary.current = true;
+      setCart(EMPTY_CART);
+      setConflict(null);
+      setRecovery("account");
+      return;
+    }
+    if (!sameSnapshot(previous, data)) {
+      addKeys.current.clear();
+      setConflict(null);
+      setConflictError("");
+    }
+    lastSnapshot.current = data;
+    needsPrimary.current = false;
+    setRecovery(null);
+    setCart(data);
+    setError(notice);
+    // A card refused during the read keeps its message.
+    setMenuItemErrorEntries((current) => {
+      const kept = [...current].filter(([, entry]) => entry.seq > errorsBefore);
+      return kept.length === current.size ? current : new Map(kept);
+    });
+  }, []);
+
   const load = useCallback(
     (notice = "", card?: Pick<MenuItem, "id" | "name">) => {
       const signal = nextCartSignal();
@@ -88,32 +117,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
       const latest = needsPrimary.current;
       return getCart({ signal, latest })
         .then((data) => {
-          if (signal.aborted) return;
-          const previous = lastSnapshot.current;
-          if (previous && previous.cart_id !== data.cart_id) {
-            // Another tab changed the session cookie. Do not adopt that account's cart or
-            // authorize a payment with the form the previous account filled in.
-            needsPrimary.current = true;
-            setCart(EMPTY_CART);
-            setConflict(null);
-            setRecovery("account");
-            return;
-          }
-          if (!sameSnapshot(previous, data)) {
-            addKeys.current.clear();
-            setConflict(null);
-            setConflictError("");
-          }
-          lastSnapshot.current = data;
-          needsPrimary.current = false;
-          setRecovery(null);
-          setCart(data);
-          setError(notice);
-          // A card refused during this read keeps its message.
-          setMenuItemErrorEntries((current) => {
-            const kept = [...current].filter(([, entry]) => entry.seq > errorsBefore);
-            return kept.length === current.size ? current : new Map(kept);
-          });
+          if (!signal.aborted) show(data, errorsBefore, notice);
         })
         .catch((requestError: unknown) => {
           if (signal.aborted) return;
@@ -128,7 +132,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
           if (card) setMenuItemError(card.id, card.name, message);
         });
     },
-    [nextCartSignal, setMenuItemError],
+    [nextCartSignal, setMenuItemError, show],
   );
 
   const refresh = useCallback(() => load(), [load]);
@@ -162,6 +166,17 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
     [],
   );
 
+  const applyWrite = useCallback(
+    (snapshot: Cart, changed: Cart | null, card?: Pick<MenuItem, "id" | "name">) => {
+      // Clear cart returns no cart, and a late answer is older than what is shown or being read.
+      if (!changed || !actionable(snapshot)) return invalidate("", card);
+      nextCartSignal(); // A read that started before this write must not replace its cart.
+      show(changed, lastMenuItemErrorSeq.current);
+      return Promise.resolve();
+    },
+    [actionable, invalidate, nextCartSignal, show],
+  );
+
   // An add increments a quantity. Retry it with one key per item, snapshot and action, even
   // after a lost response. A restaurant switch is a distinct, explicitly confirmed action.
   const add = useCallback(
@@ -170,8 +185,9 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
       const key = addKeys.current.get(slot) ?? createIdempotencyKey();
       addKeys.current.set(slot, key);
       setMenuItemError(item.id, item.name, "");
+      let changed: Cart;
       try {
-        await addItemToCart(item.id, snapshot, key, replace);
+        changed = await addItemToCart(item.id, snapshot, key, replace);
       } catch (requestError) {
         if (!actionable(snapshot)) return;
         if (hasErrorCode(requestError, ERROR_CODES.cartChanged)) {
@@ -186,9 +202,9 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
         }
         return;
       }
-      await invalidate("", item);
+      await applyWrite(snapshot, changed, item);
     },
-    [actionable, invalidate, setMenuItemError],
+    [actionable, applyWrite, invalidate, setMenuItemError],
   );
 
   const addItem = useCallback(
@@ -228,13 +244,14 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
 
   const edit = useCallback(
     async (
-      change: () => Promise<void>,
+      change: () => Promise<Cart | null>,
       report: (message: string) => void,
       card?: Pick<MenuItem, "id" | "name">,
     ) => {
       if (!actionable(cart)) return;
+      let changed: Cart | null;
       try {
-        await change();
+        changed = await change();
       } catch (requestError) {
         if (!actionable(cart)) return;
         const message = errorCopy(requestError, "Unable to update the cart.");
@@ -245,9 +262,9 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
         }
         return;
       }
-      await invalidate("", card);
+      await applyWrite(cart, changed, card);
     },
-    [actionable, cart, invalidate],
+    [actionable, applyWrite, cart, invalidate],
   );
 
   const decreaseItem = useCallback(
@@ -283,7 +300,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
 
   const removeAll = useCallback(() => {
     setClearing(true);
-    return edit(() => clearCart(cart), setError).finally(() => setClearing(false));
+    return edit(() => clearCart(cart).then(() => null), setError).finally(() => setClearing(false));
   }, [cart, edit]);
 
   return {
