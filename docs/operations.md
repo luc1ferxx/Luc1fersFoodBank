@@ -86,8 +86,8 @@ Kafka listeners, and the outbox publisher's per-event lines ("Failed to publish 
 with the event's relay span in scope. The publisher's run-level lines (backoff, resume) cover many events at once and
 carry the trace id of the scheduled run, whose spans are not exported.
 
-A response whose client went away while it was written (a console's read aborted by a filter change or a command, a
-closed tab) logs
+A response whose client went away while it was written (a console's read aborted by a filter change, a command or a
+reload once it ran 30 s, a closed tab) logs
 one DEBUG line from `ApiExceptionHandler` ("Client went away while the response was written: GET /merchant/orders:
 ...", with the matched route template, never the raw URI) instead of `DefaultHandlerExceptionResolver`'s WARN
 "Ignoring exception, response committed already"; the

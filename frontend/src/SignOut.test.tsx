@@ -1,6 +1,14 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { apiError, demoUser, installFakeBackend, merchantUser } from "./test/fakeBackend";
+import { sessionReducer } from "./hooks/useSession";
+import {
+  apiError,
+  deferred,
+  demoUser,
+  installFakeBackend,
+  json,
+  merchantUser,
+} from "./test/fakeBackend";
 import { renderApp } from "./test/helpers";
 
 const SIGN_OUT_FAILED = "Sign-out failed: your session may still be active. Try again.";
@@ -41,6 +49,38 @@ describe("signing out", () => {
     expect(screen.getByText("Guest browsing")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(backend.callsTo("POST", "/logout")).toHaveLength(3);
+  });
+
+  it("leaves out of the header an error the page showed before /me restored the session", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    const me = deferred();
+    backend.on("GET", "/me", () => me.promise);
+    const user = renderApp();
+
+    // The public menu shows before /me answers, so a click can still ask the "guest" to sign in.
+    const [add] = await screen.findAllByRole("button", { name: /sign in to add/i });
+    if (!add) {
+      throw new Error("no menu item to add");
+    }
+    await user.click(add);
+    await act(async () => {
+      me.resolve(json(demoUser));
+      await me.promise;
+    });
+
+    await screen.findByText(`${demoUser.first_name} is signed in`);
+    expect(within(screen.getByRole("banner")).queryByRole("alert")).toBeNull();
+  });
+
+  it("ignores a guest's sign-in prompt that arrives after /me restored the session", () => {
+    // A click React handles with the guest's handler just before it renders the restored user.
+    const restored = sessionReducer(
+      { user: null, status: "loading", mode: "login", pending: false, message: "", error: "" },
+      { type: "restored", user: demoUser },
+    );
+    const prompt = "Sign in to add menu items to your cart.";
+
+    expect(sessionReducer(restored, { type: "sessionRequired", error: prompt })).toBe(restored);
   });
 
   it("shows a failed sign-out on a console too", async () => {

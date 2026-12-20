@@ -1148,6 +1148,8 @@ describe("after-sales", () => {
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
     const request = await refundRequest();
     expect(within(request).getByText("Refund of $6.39: Pending")).toBeInTheDocument();
+    const notice = within(request).getByRole("status");
+    expect(notice).toBeEmptyDOMElement();
 
     // The executor gives up: the case stays REFUNDING until an admin retries the refund.
     const { refund } = approved;
@@ -1170,7 +1172,9 @@ describe("after-sales", () => {
     expect(
       within(request).getByText("Refund failed", { selector: ".status-badge" }),
     ).toBeInTheDocument();
-    expect(within(request).getByRole("status")).toHaveTextContent(
+    // In the live region that was in the page before it, so screen readers announce it.
+    expect(within(request).getByRole("status")).toBe(notice);
+    expect(notice).toHaveTextContent(
       "The refund did not go through. Our support team will contact you about it.",
     );
     // The reason is for the platform only.
@@ -1190,7 +1194,7 @@ describe("after-sales", () => {
     await waitFor(() =>
       expect(within(request).getByText("Refund of $6.39: Pending")).toBeInTheDocument(),
     );
-    expect(within(request).queryByRole("status")).toBeNull();
+    expect(notice).toBeEmptyDOMElement();
     expect(overviewReads()).toBe(3);
     await overviewPollingArmed();
     act(() => {

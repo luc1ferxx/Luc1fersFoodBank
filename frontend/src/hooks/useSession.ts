@@ -49,8 +49,9 @@ const initialState: SessionState = {
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
     case "restored":
+      // A guest's error from before /me answered ("Sign in to add ...") is moot once signed in.
       return action.user
-        ? { ...state, user: action.user, status: "signed-in" }
+        ? { ...state, user: action.user, status: "signed-in", error: "" }
         : { ...state, user: null, status: "guest" };
     case "mode":
       return { ...state, mode: action.mode, error: "" };
@@ -86,7 +87,8 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         ? { ...initialState, status: "expired", error: SESSION_EXPIRED_MESSAGE }
         : state;
     case "sessionRequired":
-      return { ...state, mode: "login", message: "", error: action.error };
+      // A click handled as a guest's just after /me restored the session asks for nothing.
+      return state.user ? state : { ...state, mode: "login", message: "", error: action.error };
   }
 }
 

@@ -224,7 +224,7 @@ describe("AutomaticRefund", () => {
     render(<AutomaticRefund afterSalesCase={cancelledOrderRefund({ status: "PROCESSING" })} />);
 
     expect(screen.getByText("Automatic refund $9.00: Refunding")).toBeInTheDocument();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
 
   it("shows that the refund failed and that support will contact the customer", () => {

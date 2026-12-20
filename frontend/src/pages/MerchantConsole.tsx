@@ -41,21 +41,16 @@ const SECTIONS: readonly [MerchantSection, string][] = [
   ["after-sales", "After-sales"],
 ];
 
-/** The notices about the login's restaurant binding that both sections show. */
+/** The notice about the login's restaurant binding that both sections show. */
 function AccountNotices({ binding, locked }: { binding: MerchantBinding | null; locked: boolean }) {
   return (
-    <>
-      {!binding ? (
-        <Alert tone="neutral">
-          This login is not bound to a restaurant yet. Ask an admin to provision it.
-        </Alert>
-      ) : null}
-      {binding && locked ? (
-        <Alert tone="neutral">
-          This merchant account is deactivated. Ask an admin to reactivate it.
-        </Alert>
-      ) : null}
-    </>
+    <Alert tone="neutral">
+      {!binding
+        ? "This login is not bound to a restaurant yet. Ask an admin to provision it."
+        : locked
+          ? "This merchant account is deactivated. Ask an admin to reactivate it."
+          : ""}
+    </Alert>
   );
 }
 

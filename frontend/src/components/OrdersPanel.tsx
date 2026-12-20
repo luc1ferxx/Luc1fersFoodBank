@@ -81,11 +81,13 @@ function OrderAfterSales({
 function OrderCard({
   order,
   canceling,
+  cancelError,
   onCancel,
   children,
 }: {
   order: Order;
   canceling: boolean;
+  cancelError: string;
   onCancel: (order: Order) => Promise<void>;
   children: ReactNode;
 }) {
@@ -130,6 +132,7 @@ function OrderCard({
           {showHistory ? "Hide status history" : "Status history"}
         </button>
       </div>
+      <Alert tone="danger">{cancelError}</Alert>
       {showHistory ? (
         <OrderHistory
           id={historyId}
@@ -187,6 +190,7 @@ export function OrdersPanel({
                   key={order.id}
                   order={order}
                   canceling={orders.cancelingOrderId === order.id}
+                  cancelError={orders.cancelErrorOf(order)}
                   onCancel={orders.cancel}
                 >
                   <OrderAfterSales

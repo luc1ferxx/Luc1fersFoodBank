@@ -6,6 +6,7 @@ export type AlertTone = "neutral" | "success" | "danger";
  * A notice. An error is an alert, which screen readers announce as it appears, so it comes and
  * goes with its text. The other tones write into a status region that stays in the page while
  * empty: several screen readers announce only changes inside a live region that already existed.
+ * So render a notice that can appear on a shown view always, with "" while there is none.
  */
 export function Alert({ tone = "neutral", children }: { tone?: AlertTone; children?: ReactNode }) {
   if (tone === "danger") {

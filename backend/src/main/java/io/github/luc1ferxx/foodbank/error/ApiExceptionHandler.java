@@ -322,8 +322,8 @@ public class ApiExceptionHandler {
 
 
     /**
-     * The client went away while the body was written: a console's read aborted by its next one (it re-reads its list
-     * on every push signal), a closed tab. Jackson's write then ends in HttpMessageNotWritableException over the
+     * The client went away while the body was written: a console's read aborted by a filter change or a command, or by
+     * a reload once it ran 30 s, a closed tab. Jackson's write then ends in HttpMessageNotWritableException over the
      * "Broken pipe" IOException, which no handler covered, so DefaultHandlerExceptionResolver answered it, and its
      * answer for a committed response is the WARN "Ignoring exception, response committed already" (912 lines in two
      * minutes once). A client that left is not a server fault: one DEBUG line, no stack trace, nothing written,

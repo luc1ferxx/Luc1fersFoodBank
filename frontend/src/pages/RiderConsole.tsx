@@ -105,9 +105,7 @@ export function RiderConsole({ user }: { user: CurrentUser }) {
           <h2>{profile?.name ?? binding?.name ?? "Your shift"}</h2>
         </div>
         <Alert tone="danger">{rider.profileError}</Alert>
-        {locked ? (
-          <Alert tone="neutral">{binding ? DEACTIVATED_COPY : NOT_BOUND_COPY}</Alert>
-        ) : null}
+        <Alert tone="neutral">{locked ? (binding ? DEACTIVATED_COPY : NOT_BOUND_COPY) : ""}</Alert>
         {profile || (locked && binding) ? (
           <>
             <label className="toggle-row duty-switch">

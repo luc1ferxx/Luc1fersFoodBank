@@ -291,6 +291,95 @@ describe("push signals", () => {
     expect(reads(backend, "/notifications")).toBe(4);
   });
 
+  it("starts the read a signal owed when a notification read fails, and reads at once after a failure", async () => {
+    useFakeSignalTimers();
+    const backend = installFakeBackend({ user: demoUser });
+    renderApp();
+
+    await screen.findByText("Demo is signed in");
+    await connectEventStream();
+    await waitFor(() => expect(reads(backend, "/notifications")).toBe(2));
+    endCoalesceWindow();
+
+    const failing = deferred();
+    backend.on("GET", "/notifications", () => failing.promise);
+    act(() => backend.addNotification(notice(41, 7, "Order accepted")));
+    expect(reads(backend, "/notifications")).toBe(3);
+    endCoalesceWindow();
+    act(() => backend.addNotification(notice(42, 7, "Order prepared")));
+    await flushPromises();
+    expect(reads(backend, "/notifications")).toBe(3);
+
+    // The read fails: the read the second signal owed starts all the same.
+    await act(async () => {
+      failing.resolve(apiError(503, "Database busy"));
+      await failing.promise;
+    });
+    await waitFor(() => expect(reads(backend, "/notifications")).toBe(4));
+    await flushPromises();
+
+    // A failed read that owed nothing leaves no read in flight: the next signal reads at once.
+    const failingAgain = deferred();
+    backend.on("GET", "/notifications", () => failingAgain.promise);
+    endCoalesceWindow();
+    act(() => backend.addNotification(notice(43, 7, "Order completed")));
+    expect(reads(backend, "/notifications")).toBe(5);
+    await act(async () => {
+      failingAgain.resolve(apiError(503, "Database busy"));
+      await failingAgain.promise;
+    });
+    await flushPromises();
+    expect(reads(backend, "/notifications")).toBe(5);
+    endCoalesceWindow();
+    act(() => backend.addNotification(notice(44, 7, "Order picked up")));
+    expect(reads(backend, "/notifications")).toBe(6);
+  });
+
+  it("starts nothing when a notification read that Refresh dropped answers late", async () => {
+    useFakeSignalTimers();
+    const backend = installFakeBackend({ user: demoUser });
+    const user = renderApp();
+
+    await screen.findByText("Demo is signed in");
+    await user.click(screen.getByRole("button", { name: "Notifications (0)" }));
+    await connectEventStream();
+    await waitFor(() => expect(reads(backend, "/notifications")).toBe(2));
+    endCoalesceWindow();
+
+    const dropped = deferred();
+    const refreshed = deferred();
+    backend.on("GET", "/notifications", () => dropped.promise);
+    backend.on("GET", "/notifications", () => refreshed.promise);
+    act(() => backend.addNotification(notice(41, 7, "Order accepted")));
+    endCoalesceWindow();
+    act(() => backend.addNotification(notice(42, 7, "Order prepared")));
+    const panel = screen.getByRole("region", { name: "Order notifications" });
+    await user.click(within(panel).getByRole("button", { name: "Refresh" }));
+    expect(backend.callsTo("GET", "/notifications")[2]?.signal?.aborted).toBe(true);
+    expect(reads(backend, "/notifications")).toBe(4);
+
+    // The dropped read answers anyway: it starts nothing, not even what the signal owed it.
+    await act(async () => {
+      dropped.resolve(json([notice(41, 7, "Order accepted")]));
+      await dropped.promise;
+    });
+    await flushPromises();
+    expect(reads(backend, "/notifications")).toBe(4);
+    expect(backend.callsTo("GET", "/notifications")[3]?.signal?.aborted).toBe(false);
+
+    // The Refresh read is the one in flight: a signal owes a read, which follows it.
+    endCoalesceWindow();
+    act(() => backend.addNotification(notice(43, 7, "Order completed")));
+    await flushPromises();
+    expect(reads(backend, "/notifications")).toBe(4);
+    await act(async () => {
+      refreshed.resolve(json([notice(42, 7, "Order prepared"), notice(41, 7, "Order accepted")]));
+      await refreshed.promise;
+    });
+    await waitFor(() => expect(reads(backend, "/notifications")).toBe(5));
+    expect(await within(panel).findByRole("heading", { name: "Order completed" })).toBeVisible();
+  });
+
   it("aborts a notification read that hangs at the first signal after STALE_READ_MS", async () => {
     vi.useFakeTimers({
       toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],

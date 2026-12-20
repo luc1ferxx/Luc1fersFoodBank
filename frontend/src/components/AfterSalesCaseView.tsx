@@ -72,7 +72,7 @@ export function AutomaticRefund({ afterSalesCase }: { afterSalesCase: AfterSales
         Automatic refund {formatMoney(amount, afterSalesCase.currency)}:{" "}
         {caseStatusLabel(afterSalesCase)}
       </p>
-      {refundFailed(afterSalesCase) ? <Alert tone="neutral">{REFUND_FAILED_COPY}</Alert> : null}
+      <Alert tone="neutral">{refundFailed(afterSalesCase) ? REFUND_FAILED_COPY : ""}</Alert>
     </>
   );
 }
@@ -241,7 +241,7 @@ export function AfterSalesCaseView({
           {REFUND_STATUS_LABELS[afterSalesCase.refund.status]}
         </p>
       ) : null}
-      {failed ? <Alert tone="neutral">{REFUND_FAILED_COPY}</Alert> : null}
+      <Alert tone="neutral">{failed ? REFUND_FAILED_COPY : ""}</Alert>
       {confirmingWithdraw ? null : <Alert tone="danger">{error}</Alert>}
 
       <div className="after-sales__actions">

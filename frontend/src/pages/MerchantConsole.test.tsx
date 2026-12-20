@@ -366,13 +366,15 @@ describe("merchant console", () => {
     const user = renderApp();
 
     const paid = await card(7);
+    const regions = screen.getAllByRole("status");
     // An admin deactivates the merchant; the backend answers 403 from the next request.
     backend.state.user = withMerchantActive(false);
     act(() => {
       vi.advanceTimersByTime(MERCHANT_POLL_MS);
     });
 
-    expect(await screen.findByText(DEACTIVATED)).toBeInTheDocument();
+    // In a live region that was in the page before it, so screen readers announce it.
+    expect(regions).toContain((await screen.findByText(DEACTIVATED)).closest('[role="status"]'));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(within(paid).getByRole("button", { name: "Accept" })).toBeDisabled();
     expect(within(paid).getByRole("button", { name: "Reject" })).toBeDisabled();
