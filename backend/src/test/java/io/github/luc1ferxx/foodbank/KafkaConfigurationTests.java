@@ -9,6 +9,7 @@ import io.github.luc1ferxx.foodbank.messaging.OrderEventDeadLetterConsumer;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.Consumer;
 import io.github.luc1ferxx.foodbank.messaging.ReplayReference;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -32,6 +33,7 @@ import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
+import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.CommonErrorHandler;
@@ -128,6 +130,28 @@ class KafkaConfigurationTests {
                             Binder.get(context.getEnvironment()).bind("app.kafka.publish-timeout", Duration.class).get()
                     );
                 });
+    }
+
+
+    @Test
+    void consumers_shouldBeDeclaredDeadAfterFifteenSecondsWithoutAHeartbeat() {
+        contextRunner.run(context -> {
+            ConsumerConfig parsed = new ConsumerConfig(consumerConfig(context));
+
+            Assertions.assertEquals(15000, parsed.getInt(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG));
+            // The broker hands the partitions on only after the session timeout, so a few heartbeats must fit in it.
+            Assertions.assertTrue(
+                    parsed.getInt(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG) * 3
+                            <= parsed.getInt(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG),
+                    "Kafka recommends a heartbeat interval of at most a third of the session timeout"
+            );
+        });
+        contextRunner
+                .withPropertyValues("KAFKA_CONSUMER_SESSION_TIMEOUT_MS=45000")
+                .run(context -> Assertions.assertEquals(
+                        "45000",
+                        consumerConfig(context).get(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG)
+                ));
     }
 
 
@@ -326,6 +350,12 @@ class KafkaConfigurationTests {
     private static Map<String, Object> producerConfig(ApplicationContext context) {
         ProducerFactory<?, ?> producerFactory = context.getBean(ProducerFactory.class);
         return producerFactory.getConfigurationProperties();
+    }
+
+
+    private static Map<String, Object> consumerConfig(ApplicationContext context) {
+        ConsumerFactory<?, ?> consumerFactory = context.getBean(ConsumerFactory.class);
+        return consumerFactory.getConfigurationProperties();
     }
 
 

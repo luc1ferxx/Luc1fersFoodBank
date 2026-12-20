@@ -40,9 +40,9 @@ Outbox 和订单同事务写入。多个发布器用 `SKIP LOCKED` 分工，等 
 
 三个应用各开三个商家消费线程，一共九个成员。一个消费组处理同一主题时，三个分区最多同时分给三个成员。固定每秒启动 12 个下单流程，1、2、3 实例的结算 P99 分别为 23.81、38.99、62.04 毫秒。这组数据看不出峰值吞吐。要测容量，应逐级加压，同时看丢弃次数、连接池、CPU、消费积压和收单延迟。
 
-在另一次六分区演练中，先查出应用 2 拥有分区 0 和 4，再停掉它。两个分区都由应用 3 接管，提交位点都前进，约 47 秒后对账通过。如果恰好停掉的是空闲消费者，只看成员数变化会误判接管成功。
+在另一次六分区演练中，先查出应用 2 拥有分区 0 和 4，再停掉它。两个分区都由应用 3 接管，提交位点都前进，约 47 秒后对账通过。这 47 秒基本是 Kafka 客户端默认的 45 秒会话超时：被杀的实例不再发心跳，会话过期后分区才会交给别人。2026-12-19 把会话超时降到 15 秒，同样的演练六分区和三分区都约 15 秒完成；代价是停顿超过 15 秒的实例也会被踢出消费组、触发再均衡，重复投递的消息由 `processed_events` 去重。如果恰好停掉的是空闲消费者，只看成员数变化会误判接管成功。
 
-[分区接管证据](resilience.md#proving-partition-takeover-with-six-partitions) · [探针](../load-tests/resilience/kafka/KafkaProbe.java)
+[分区接管证据](resilience.md#proving-partition-takeover-with-six-partitions) · [15 秒会话超时](resilience.md#takeover-with-a-15-s-consumer-session-timeout-2026-12-19) · [探针](../load-tests/resilience/kafka/KafkaProbe.java)
 
 ### 5. Redis 挂掉，登录、缓存、限流能保证什么？
 

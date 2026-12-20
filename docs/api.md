@@ -93,13 +93,18 @@ API errors use a consistent JSON shape and include the OpenTelemetry trace id, w
 }
 ```
 
+The trace id always finds the request's log lines, but prod records only about one trace in ten; a request sent with
+a `traceparent` whose flags are `01` is always recorded ([docs/operations.md](operations.md) section 1, "Traces").
+
 The errors Spring MVC answers through Spring Boot's error page get Spring Boot's answer instead, for a signed-in and an
 anonymous caller alike: an unsupported `Content-Type` (`415`), an exception no handler covers (`500`), and an `Accept`
 header the API has no converter for (`406`). Its body follows the `Accept` header. A client that prefers `text/html`,
 as a browser loading the URL as a page does, gets Spring Boot's Whitelabel HTML page, which shows the status, its
 reason and the time but no message or stack trace. Otherwise a header that allows JSON (`*/*` does) gets a JSON body
 with `timestamp`, `status`, `error` and `path` and no `code`, `message`, `trace_id` or stack trace, and one that allows
-no type the API writes, such as `application/xml` or `text/plain`, gets no body.
+no type the API writes, such as `application/xml` or `text/plain`, gets no body. Such a `500` still carries
+`X-Trace-Id`, and the server logs the exception's stack trace with that trace id ([docs/operations.md](operations.md)
+section 1, "Logs").
 
 A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
 that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,

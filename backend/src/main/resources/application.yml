@@ -78,6 +78,15 @@ spring:
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        # How long the broker waits for a consumer that stopped sending heartbeats (every 3 s) before it hands its
+        # partitions to the other instances: a killed pod's share of every group stood still for 47 s at the client's
+        # default of 45 s and for 15 s with this value (docs/resilience.md). A pod that stops cleanly leaves its groups
+        # at once. One that sends no heartbeat for 15 s while it runs (a long GC pause, a starved CPU) is taken out too,
+        # and its records are delivered again, which processed_events absorbs; Kafka chose 45 s so that a session
+        # outlasts one timed-out request (30 s). docs/operations.md section 4 weighs the two. Remove the line with
+        # group.protocol=consumer: the broker sets the timeout there and the client refuses to start with it.
+        session.timeout.ms: ${KAFKA_CONSUMER_SESSION_TIMEOUT_MS:15000}
     listener:
       missing-topics-fatal: false
       # Consumer spans continue the producer's trace from the record's traceparent header. TracingConfig applies

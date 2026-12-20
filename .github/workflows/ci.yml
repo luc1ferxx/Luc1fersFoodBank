@@ -86,9 +86,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       # Kept for the 30 days in which GitHub allows a re-run: "Re-run failed jobs" does not run the shards that passed
-      # again, so backend-coverage needs their files from the earlier attempt. It merges whatever it finds: with some
-      # of them gone the gate would fail on a lower number, not on a missing file, and with none left Gradle skips the
-      # report and the gate, so the job would pass without a check.
+      # again, so backend-coverage needs their files from the earlier attempt, and it fails when one is missing.
       - name: Upload coverage data
         uses: actions/upload-artifact@v7
         with:
@@ -122,6 +120,15 @@ jobs:
         with:
           pattern: backend-jacoco-*
           path: backend/build/jacoco/shards
+      # Gradle merges whatever it finds: with a file missing the gate would judge a lower number, and with none it
+      # skips the report and the gate, so the job would pass without a check.
+      - name: Every shard's coverage data is here
+        env:
+          SHARDS: 4 # backend-test's matrix
+        run: |
+          found=$(find build/jacoco/shards -name '*.exec' | wc -l)
+          echo "JaCoCo files: $found of $SHARDS"
+          test "$found" -eq "$SHARDS"
       - name: Coverage report and gate
         run: >-
           ./gradlew jacocoTestReport jacocoTestCoverageVerification -PjacocoShards -x test

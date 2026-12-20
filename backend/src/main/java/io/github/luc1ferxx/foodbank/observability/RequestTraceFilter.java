@@ -7,12 +7,16 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.util.DisconnectedClientHelper;
 
 
 import java.io.IOException;
@@ -31,6 +35,11 @@ import java.util.UUID;
  *
  * <p>When no span is in scope (tracing switched off) the previous behaviour applies: a well-formed incoming
  * {@value #TRACE_ID_HEADER} is echoed, otherwise a random id is generated, and the filter puts it in the MDC itself.
+ *
+ * <p>An exception that no handler answered (a bug, or a failure in a later filter, such as the session store's) is
+ * logged here at ERROR with its stack trace and rethrown unchanged, so the response is still the container's 500.
+ * Tomcat logs it again, but only after the observation filter has closed the request's scope, so its line carries no
+ * trace id, and the id a user reports from the response would not find the stack trace.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 2)
@@ -39,6 +48,7 @@ public class RequestTraceFilter extends OncePerRequestFilter {
     public static final String TRACE_ID_HEADER = "X-Trace-Id";
     public static final String TRACE_ID_ATTRIBUTE = RequestTraceFilter.class.getName() + ".traceId";
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(RequestTraceFilter.class);
     private static final String MDC_TRACE_ID = "traceId";
 
     private final ObjectProvider<Tracer> tracer;
@@ -59,7 +69,7 @@ public class RequestTraceFilter extends OncePerRequestFilter {
         if (traceId != null) {
             response.setHeader(TRACE_ID_HEADER, traceId);
             request.setAttribute(TRACE_ID_ATTRIBUTE, traceId);
-            filterChain.doFilter(request, response);
+            doFilterLoggingFailures(request, response, filterChain);
             return;
         }
 
@@ -68,9 +78,28 @@ public class RequestTraceFilter extends OncePerRequestFilter {
         request.setAttribute(TRACE_ID_ATTRIBUTE, traceId);
         MDC.put(MDC_TRACE_ID, traceId);
         try {
-            filterChain.doFilter(request, response);
+            doFilterLoggingFailures(request, response, filterChain);
         } finally {
             MDC.remove(MDC_TRACE_ID);
+        }
+    }
+
+
+    private static void doFilterLoggingFailures(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            FilterChain filterChain
+    ) throws ServletException, IOException {
+        try {
+            filterChain.doFilter(request, response);
+        } catch (ServletException | IOException | RuntimeException ex) {
+            // A client that went away is not a server fault (ApiExceptionHandler.handleNotWritable says why).
+            if (!DisconnectedClientHelper.isClientDisconnectedException(ex)) {
+                // The route template, never the raw URI (log injection); "?" when no handler was matched.
+                Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+                LOGGER.error("Unhandled exception in {} {}", request.getMethod(), route != null ? route : "?", ex);
+            }
+            throw ex;
         }
     }
 

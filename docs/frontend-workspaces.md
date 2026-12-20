@@ -12,6 +12,9 @@ between them with the tabs under the header; guests and logins without a known r
 
 Each console is its own JavaScript chunk, downloaded the first time its workspace is shown (the workspace shows
 "Loading merchant console..." meanwhile); customers and guests download only the ordering page and the shared code.
+React and the other packages are one more chunk (`vendor-<hash>.js`), whose name changes only when they do, so a
+release that changes only the application's code leaves it in the browser's cache. What a rolling update does to a
+tab that is open meanwhile: [docs/limitations.md](limitations.md).
 
 Switching workspaces preserves the ordering page and the admin console. Retrying the same checkout, cancel, status
 change, refund request or arbitration after a switch reuses its `Idempotency-Key`. Editing payment details or

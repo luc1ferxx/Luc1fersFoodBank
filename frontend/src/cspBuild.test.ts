@@ -92,6 +92,18 @@ describe("postbuild check", () => {
       expect(html).toMatch(
         /<link rel="stylesheet" crossorigin href="\/static\/index-[\w-]+\.css">/,
       );
+      // React has a chunk of its own, preloaded with the entry. It must not import the entry, whose name changes with
+      // every release that changes the app, or its own name would change with it and browsers would fetch it again.
+      const vendorChunks = fs
+        .readdirSync(path.join(outDir, "static"))
+        .filter((name) => /^vendor-[\w-]+\.js$/.test(name));
+      expect(vendorChunks).toHaveLength(1);
+      for (const chunk of vendorChunks) {
+        expect(fs.readFileSync(path.join(outDir, "static", chunk), "utf8")).not.toMatch(
+          /\.\/index-/,
+        );
+        expect(html).toContain(`<link rel="modulepreload" crossorigin href="/static/${chunk}">`);
+      }
     }, 60000);
   });
 });

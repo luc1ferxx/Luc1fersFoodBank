@@ -65,7 +65,14 @@ outgoing Kafka records.
   or alert reads (since Spring Boot 4.2 observations register no `*_active_seconds` long task timers).
 
 Sampling (`TRACING_SAMPLING_PROBABILITY`, default 0.1) decides which new traces are recorded; downstream spans
-follow the caller's decision. Trace ids exist for unsampled requests too. Spans are exported over OTLP/HTTP only when
+follow the caller's decision. Trace ids exist for unsampled requests too, so in prod the trace id of an error finds
+the request's log lines every time but its trace in Tempo about one time in ten (staging and the observability stack
+record every trace). The sampler follows a caller's decision too (`management.opentelemetry.tracing.sampler`,
+`parent-based-trace-id-ratio` by default): a reproduction sent with `traceparent: 00-<32 hex digits>-<16 hex
+digits>-01` is always recorded, and any caller can as well ask for every trace or none of its own, which
+`trace-id-ratio` would ignore. Keeping the trace of every error takes recording every trace (1.0, ten times the
+spans) and a collector that keeps only some of them, such as the OpenTelemetry Collector's `tail_sampling`
+processor, which is not part of this repository. Spans are exported over OTLP/HTTP only when
 `TRACING_EXPORT_ENABLED=true`; local runs and tests never export (`OutboxKafkaTraceContinuityTests` uses an in-memory
 exporter). In Spring Boot 4 terms that is `management.tracing.export.otlp.enabled`, with the endpoint in
 `management.opentelemetry.tracing.export.otlp.endpoint` (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`). Do not set
@@ -85,6 +92,14 @@ one DEBUG line from `ApiExceptionHandler` ("Client went away while the response 
 "Ignoring exception, response committed already"; the
 request still counts in `http_server_requests`, with the status the response already carried and `exception="none"`
 (the observation filter tags only an exception that escaped the dispatcher or was sent through `sendError`).
+
+An exception that no handler answered (a bug, or a failure in a filter after the tracing ones, such as the session
+store's) is logged once at ERROR by `RequestTraceFilter`, with its stack trace and the request's `traceId`
+("Unhandled exception in GET /orders/{orderId}", with the matched route template, or `?` when no handler was
+matched), and the response is the container's `500` ([docs/api.md](api.md)). Tomcat then logs the same stack trace
+again ("Servlet.service() for servlet [dispatcherServlet] ... threw exception") without a trace id, because the
+observation filter has closed the request's scope by then; search for the first line. A client that went away is
+not logged there.
 
 A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
 read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
@@ -640,13 +655,14 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
 | `REDIS_SESSION_NAMESPACE` | `onlineorder:session` (the session format version `:v2` is always appended) | - |
 | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ORDER_TOPIC_REPLICAS` | localhost:9092, 1 | ConfigMap (3 replicas, so `min.insync.replicas=2`; section 8) |
+| `KAFKA_CONSUMER_SESSION_TIMEOUT_MS` | 15000: how long the broker waits for a consumer's heartbeats (every 3 s) before it hands that consumer's partitions to the other instances. A pod that stops cleanly leaves its groups at once; one killed without a shutdown (`SIGKILL`, an OOM kill, a lost node) holds its share of all ten consumer groups until its sessions expire: 47 s at the Kafka client's default of 45 s, 15 s now ([measurements](resilience.md#takeover-with-a-15-s-consumer-session-timeout-2026-12-19)). The price: a pod that sends no heartbeat for 15 s while it still runs (a long GC pause, a CPU starved by its limit) is taken out of its groups too, each of them rebalances with every member pausing (the client's default assignor, `range`, is eager), and the records it had not committed are delivered again, which `processed_events` absorbs. Kafka chose 45 s on purpose (KIP-735), so that a session outlasts one request that times out (30 s). A killed pod's claimed outbox batch still waits for `OUTBOX_CLAIM_TIMEOUT` (30s) and its claimed refund for `AFTER_SALES_REFUND_CLAIM_TIMEOUT` (60s). Remove the setting if the consumers move to `group.protocol=consumer`: the broker sets the timeout there, and the client refuses to start with it | - |
 | `MANAGEMENT_SERVER_PORT` | unset (actuator on 8080) | ConfigMap and observability compose: 8081 |
 | `TRACING_EXPORT_ENABLED` | false | ConfigMap: true |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | ConfigMap: in-cluster collector |
 | `TRACING_SAMPLING_PROBABILITY` | 0.1 | overlays |
 | `KAFKA_OBSERVATION_ENABLED` | true | - |
 | `SESSION_COOKIE_SECURE` | false | ConfigMap: true |
-| `SERVER_REQUEST_HEADER_FORWARDED_STRATEGY` | unset (Boot picks web-server on Kubernetes) | ConfigMap: web-server, stated explicitly (client IP for rate limits from `X-Forwarded-For`). Spring Boot 4.2 deprecated `server.forward-headers-strategy=native` for it |
+| `SERVER_REQUEST_HEADER_FORWARDED_STRATEGY` | unset (Boot picks web-server on Kubernetes) | ConfigMap: web-server, stated explicitly (client IP for rate limits from `X-Forwarded-For`, believed only from a proxy with a private address: docs/correctness.md "Security and Abuse Controls"). Spring Boot 4.2 deprecated `server.forward-headers-strategy=native` for it |
 | `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE` | 30s | ConfigMap |
 | `SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT` | 75s: how long Tomcat keeps a connection open idle between requests. Keep it above the idle timeout of every proxy that reuses connections to the pods: ingress-nginx's `upstream-keepalive-timeout` (60 s by default, a setting of the controller's ConfigMap with no Ingress annotation). Below it, Tomcat closes connections the proxy still reuses, and a `POST` sent into one is answered `502` by nginx without reaching the application, so no metric of the application sees it. Earlier images did not set the property, so it was the 10 s `SERVER_TOMCAT_CONNECTION_TIMEOUT`, which still bounds a new connection's wait for its first request and every read and write within a request, but no longer the idle wait between requests | - |
 | `WEB_VIRTUAL_THREADS_ENABLED` | true: requests on 8080 run on virtual threads; `false` puts them on Tomcat's pool (`SERVER_TOMCAT_THREADS_MAX`, 200) (section 16, "Request threads: virtual threads") | - |
@@ -730,10 +746,10 @@ The shards' JaCoCo files and the jar (`onlineorder-bootjar`) are kept for 30 day
 14, and the repository's default is 90). GitHub allows a re-run for 30 days, and "Re-run failed jobs" runs only the
 failed jobs and what depends on them, so it needs what the other jobs uploaded in the earlier attempt:
 `backend-coverage` merges the JaCoCo files of the shards that passed, and the release's `publish-image` takes the
-jar. Do not shorten the two. Without the jar `publish-image` fails at "Jar from CI". `backend-coverage` merges
-whatever it finds: with some files gone the gate fails on a lower number, not on a missing file, and with none left
-(no shard ran again) Gradle skips the report and the gate, so the job is green without a check (its summary says
-"No JaCoCo report was produced.").
+jar. Do not shorten the two. Without the jar `publish-image` fails at "Jar from CI", and without a shard's JaCoCo
+file `backend-coverage` fails at "Every shard's coverage data is here": Gradle merges whatever it finds, so with some
+files gone the gate would judge a lower number, and with none it would skip the report and the gate and the job would
+pass without a check.
 
 Other workflows:
 
@@ -773,6 +789,12 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
 4. `deploy-production` (environment `production`, `v*` tags only, after a staging deployment): the same for
    `overlays/prod`. Configure the `production` environment with required reviewers so the job waits for an approval,
    and give it its own `KUBE_CONFIG`.
+
+Every Monday at 05:41 UTC the workflow also runs on `master` from its schedule, as a rehearsal: CI, the image build,
+the Trivy gate and the SBOM, but no login to GHCR, no push and no deployment. It fails as the next release would, for
+example on a HIGH or CRITICAL fix that Ubuntu or a library published since the last release, before a tag finds it.
+GitHub mails a failed scheduled run to whoever last changed the workflow's `cron` line, and turns the schedule off
+after 60 days without activity in the repository (Actions > Release > Enable workflow turns it on again).
 
 Sessions across a rollout or rollback: pods of the old and the new release run side by side and share Redis.
 Sessions are JDK-serialized under a versioned namespace (`onlineorder:session:v2` since Spring Boot 4; Spring Boot
@@ -1877,6 +1899,12 @@ version; a replayed older event counts in
 `onlineorder_events_stale_skipped_total{consumer="merchant-aftersales-consumer"}`. Merchant commands need the inbox
 row: until `onlineorder-merchant-aftersales` has consumed the case's `aftersales.case_opened`, the merchant's commands
 on it answer 404 (`OnlineOrderKafkaConsumerLag` covers the group), while the merchant's deadline runs from the opening.
+So a case whose `aftersales.case_opened` stays undelivered for longer than `merchant-response-timeout` (24h), because
+Kafka is down, the event is `FAILED` or dead-lettered, or the group is stopped, ends in `MERCHANT_TIMEOUT` with the
+refund the customer asked for, which the merchant never saw ([ADR 0002](adr/0002-after-sales-state-machine.md)
+section 16, risk 8). `OnlineOrderOutboxBacklogStale`, `OnlineOrderOutboxEventsFailed` and
+`OnlineOrderDeadLettersGrowing` are the warning (the lag alert needs over 1,000 records behind for 10 minutes): keep
+the timeout far above the time it takes to act on them.
 
 **Rate limits.** Every after-sales `POST` has a per-login bucket in `RateLimitingFilter`: `customer-after-sales` (the
 customer's five commands, 20 and one every 3 s), `merchant-after-sales` (approve, reject, offer; 30 and one every 2 s),
@@ -2486,8 +2514,9 @@ client rendering or missing rows. Keep clocks synchronized across instances.
 
 The Kafka-enabled monitor checks the primary every 30 seconds after a 10-second initial delay. It counts payments
 from the previous 15 minutes older than 60 seconds without a matching merchant row with `paid_at`. Sixty seconds is
-longer than a Kafka consumer group takeover (about 47 seconds in
-[the six-partition run](resilience.md#proving-partition-takeover-with-six-partitions)) and than the timer's largest
+longer than a Kafka consumer group takeover (about 15 seconds with the consumers' 15 s session timeout, 47 seconds at
+the client's default of 45 s; [measurements](resilience.md#takeover-with-a-15-s-consumer-session-timeout-2026-12-19))
+and than the timer's largest
 bucket (30 seconds), so a nonzero count means receipts that are stuck or lost (a stopped consumer group, an outbox
 that cannot publish, a backlog of over a minute), not ones merely slow, which the timer and
 `OnlineOrderMerchantReceiptSlow` cover. The price is detection time: a stopped consumer fires the alert about a
