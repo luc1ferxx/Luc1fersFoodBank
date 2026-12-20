@@ -42,7 +42,7 @@ export function MenuCard({
 
         <div className="menu-actions">
           {signedIn && quantity > 0 ? (
-            <div className="stepper" aria-label={`${item.name} quantity`}>
+            <div className="stepper" role="group" aria-label={`${item.name} quantity`}>
               <button
                 type="button"
                 disabled={pending}

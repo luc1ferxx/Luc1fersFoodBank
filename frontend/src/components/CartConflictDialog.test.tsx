@@ -11,7 +11,7 @@ import {
   idempotencyKeys,
   requestJson,
 } from "../test/fakeBackend";
-import { flushPromises, menuCard, renderApp } from "../test/helpers";
+import { menuCard, renderApp } from "../test/helpers";
 
 const whopperLine: CartItem = {
   order_item_id: 501,
@@ -294,22 +294,23 @@ describe("the clear-cart dialog as a modal", () => {
     expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
   });
 
-  it("refuses another add while it is open and never swaps the item it names", async () => {
+  it("refuses another add while the first runs or it is open, and never swaps the item it names", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const firstAdd = deferred();
-    const secondAdd = deferred();
     backend.on("POST", "/cart", () => firstAdd.promise);
-    backend.on("POST", "/cart", () => secondAdd.promise);
     const user = renderApp();
 
-    // Two adds from other restaurants are in flight at once.
+    // A second add cannot start while the first is in flight, from this menu or another.
     await screen.findByRole("button", { name: "Pay $12.78" });
     await user.click(screen.getByRole("button", { name: /Noodle Nook/ }));
     await screen.findByText("Dan Dan Noodles");
     await user.click(screen.getByRole("button", { name: "Add to cart" }));
     await user.click(screen.getByRole("button", { name: /Taco Town/ }));
     await screen.findByText("Fish Taco");
-    await user.click(screen.getByRole("button", { name: "Add to cart" }));
+    const fishTaco = screen.getByRole("button", { name: "Add to cart" });
+    expect(fishTaco).toBeDisabled();
+    await user.click(fishTaco);
+    expect(backend.callsTo("POST", "/cart")).toHaveLength(1);
 
     await act(async () => {
       firstAdd.resolve(cartConflict());
@@ -318,24 +319,16 @@ describe("the clear-cart dialog as a modal", () => {
     const dialog = await screen.findByRole("dialog", { name: "Start a new cart?" });
     expect(dialog).toHaveTextContent("clear the cart and add Dan Dan Noodles?");
 
-    // The later 409 does not replace the open question.
-    await act(async () => {
-      secondAdd.resolve(cartConflict());
-      await secondAdd.promise;
-    });
-    await flushPromises();
-    expect(dialog).toHaveTextContent("clear the cart and add Dan Dan Noodles?");
-
     // inert keeps real browsers from reaching the page; jsdom does not honour it, so a
     // click still lands, and the add is refused without a request.
     await user.click(screen.getByRole("button", { name: "Add to cart", hidden: true }));
-    expect(backend.callsTo("POST", "/cart")).toHaveLength(2);
+    expect(backend.callsTo("POST", "/cart")).toHaveLength(1);
+    expect(dialog).toHaveTextContent("clear the cart and add Dan Dan Noodles?");
 
     await user.click(within(dialog).getByRole("button", { name: "Clear cart & add" }));
     expect(await screen.findByRole("button", { name: "Pay $11.00" })).toBeInTheDocument();
     expect(backend.callsTo("POST", "/cart").map(requestJson)).toMatchObject([
       { menu_id: 20 },
-      { menu_id: 30 },
       { menu_id: 20, replace_cart: true },
     ]);
   });

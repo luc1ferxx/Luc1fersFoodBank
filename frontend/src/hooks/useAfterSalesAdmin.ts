@@ -17,6 +17,7 @@ import {
 } from "../api/endpoints";
 import { errorCopy, formatMoney } from "../lib/format";
 import { amountInputRule, isPartialAmount, parseAmountInput } from "../lib/forms";
+import { withEntry, withoutEntry } from "../lib/maps";
 import { useLatestRequest } from "./useLatestRequest";
 
 /** The longest arbitration note the backend accepts. */
@@ -41,7 +42,9 @@ const idle = <T>(): Loaded<T> => ({ data: null, loading: false, error: "" });
  * arbitration that failed is retried with the same Idempotency-Key for as long as its
  * payload (decision, amount, note) is unchanged, also after other cases were
  * arbitrated meanwhile; a changed payload gets a new key, and a success drops only
- * that case's key. Reads are started by the section (`loadQueue`,
+ * that case's key. A running arbitration and the last error are kept per case too, so
+ * another case's form stays free and an answer that comes after a switch shows on the
+ * case it was for. Reads are started by the section (`loadQueue`,
  * `loadRefunds`, `select`) and each list keeps only its newest read: a superseded
  * response, or one that started before an arbitration's result, is dropped. A refund
  * retry sends no key (the backend makes it idempotent by state).
@@ -52,8 +55,10 @@ export function useAfterSalesAdmin() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<Loaded<AfterSalesCase>>(idle);
   const [refunds, setRefunds] = useState<Loaded<Refund[]>>(idle);
-  const [arbitrating, setArbitrating] = useState(false);
-  const [arbitrateError, setArbitrateError] = useState("");
+  const [arbitrating, setArbitrating] = useState<ReadonlyMap<number, ArbitrationDecision>>(
+    new Map(),
+  );
+  const [arbitrateErrors, setArbitrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
   const [notice, setNotice] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<number>>(new Set());
   const [refundError, setRefundError] = useState("");
@@ -103,7 +108,6 @@ export function useAfterSalesAdmin() {
       const signal = nextDetailSignal();
       selectedIdRef.current = caseId;
       setSelectedId(caseId);
-      setArbitrateError("");
       setDetail((current) => ({
         data: current.data?.id === caseId ? current.data : null,
         loading: true,
@@ -181,23 +185,24 @@ export function useAfterSalesAdmin() {
       amountInput: string,
       noteInput: string,
     ): Promise<boolean> => {
+      const fail = (message: string) => {
+        setArbitrateErrors((errors) => withEntry(errors, current.id, message));
+        return false;
+      };
       const note = noteInput.trim();
       if (!note) {
-        setArbitrateError("Write a note for the customer and the restaurant.");
-        return false;
+        return fail("Write a note for the customer and the restaurant.");
       }
       if (note.length > ARBITRATION_NOTE_MAX) {
-        setArbitrateError(`Keep the note under ${ARBITRATION_NOTE_MAX} characters.`);
-        return false;
+        return fail(`Keep the note under ${ARBITRATION_NOTE_MAX} characters.`);
       }
       const body: ArbitrateAfterSalesRequest = { decision, note };
       if (decision === "PARTIAL") {
         const amount = parseAmountInput(amountInput, current.currency);
         if (amount === null || !isPartialAmount(amount, current.requested_amount)) {
-          setArbitrateError(
+          return fail(
             `Enter an amount more than 0 and less than ${formatMoney(current.requested_amount, current.currency)}, ${amountInputRule(current.currency)}.`,
           );
-          return false;
         }
         body.amount = amount;
       }
@@ -207,8 +212,8 @@ export function useAfterSalesAdmin() {
       const stored = arbitrateKeysRef.current.get(slot);
       const key = stored?.payload === payload ? stored.key : createIdempotencyKey();
       arbitrateKeysRef.current.set(slot, { payload, key });
-      setArbitrating(true);
-      setArbitrateError("");
+      setArbitrating((running) => withEntry(running, current.id, decision));
+      setArbitrateErrors((errors) => withoutEntry(errors, current.id));
       setNotice("");
 
       try {
@@ -218,10 +223,9 @@ export function useAfterSalesAdmin() {
         setNotice(`Case #${updated.id} arbitrated: it is ${updated.status} now.`);
         return true;
       } catch (requestError) {
-        setArbitrateError(errorCopy(requestError, "Unable to arbitrate the refund request."));
-        return false;
+        return fail(errorCopy(requestError, "Unable to arbitrate the refund request."));
       } finally {
-        setArbitrating(false);
+        setArbitrating((running) => withoutEntry(running, current.id));
       }
     },
     [applyCase],
@@ -275,8 +279,10 @@ export function useAfterSalesAdmin() {
     selectedId,
     detail: detail.data?.id === selectedId ? detail : { ...detail, data: null },
     refunds,
+    /** The decision being sent, by case id. */
     arbitrating,
-    arbitrateError,
+    /** The last arbitration error by case id, cleared when that case's next arbitration starts. */
+    arbitrateErrors,
     notice,
     retrying,
     refundError,

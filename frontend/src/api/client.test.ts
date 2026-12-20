@@ -645,6 +645,38 @@ describe("request", () => {
     });
   });
 
+  it("never shows a body that is not JSON, such as a proxy's error page", async () => {
+    const pages = [
+      [502, "Bad Gateway", "The server is unavailable right now. Try again in a moment."],
+      [
+        503,
+        "Service Temporarily Unavailable",
+        "The server is unavailable right now. Try again in a moment.",
+      ],
+      [504, "Gateway Time-out", "The server took too long to answer. Try again in a moment."],
+    ] as const;
+    for (const [status, reason, message] of pages) {
+      const body = `<html>\r\n<head><title>${status} ${reason}</title></head>\r\n<body>\r\n<center><h1>${status} ${reason}</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n`;
+      stubFetch(() =>
+        Promise.resolve(new Response(body, { status, headers: { "Content-Type": "text/html" } })),
+      );
+      // The page stays in `body` for support.
+      await expect(request("/cart", { method: "POST" })).rejects.toMatchObject({
+        status,
+        message,
+        body,
+      });
+    }
+
+    // The backend's own JSON error keeps its message.
+    stubFetch(() =>
+      Promise.resolve(
+        json({ code: "SERVICE_UNAVAILABLE", message: "Database busy" }, { status: 503 }),
+      ),
+    );
+    await expect(request("/cart")).rejects.toMatchObject({ status: 503, message: "Database busy" });
+  });
+
   it("reads the Retry-After seconds of a rate-limited response", async () => {
     stubFetch(() =>
       Promise.resolve(

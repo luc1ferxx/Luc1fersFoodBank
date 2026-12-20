@@ -118,7 +118,17 @@ describe("amount inputs", () => {
     expect(parseAmountInput(" 4.5 ", usd)).toBe(4.5);
     expect(parseAmountInput("4.50", usd)).toBe(4.5);
     expect(parseAmountInput("12", usd)).toBe(12);
-    ["", "4.567", "-1", "1e2", "4,50", ".5", "abc"].forEach((input) =>
+    ["", "4.567", "-1", "1e2", ".5", "abc"].forEach((input) =>
+      expect(parseAmountInput(input, usd)).toBeNull(),
+    );
+  });
+
+  it("take a comma before the last one or two digits as the decimal point", () => {
+    // The decimal keypad of a phone set to a comma region has no ".".
+    expect(parseAmountInput("4,50", usd)).toBe(4.5);
+    expect(parseAmountInput(" 4,5 ", usd)).toBe(4.5);
+    // Three digits after a comma are a thousands group, and only one separator is taken.
+    ["1,000", "4,567", "1,000.50", "1,2,3", "4,5.0", ",5", "4,"].forEach((input) =>
       expect(parseAmountInput(input, usd)).toBeNull(),
     );
   });
@@ -128,7 +138,7 @@ describe("amount inputs", () => {
     expect(minorDigits(currencyCode("KRW"))).toBe(0);
     expect(minorDigits(currencyCode("EUR"))).toBe(2);
     expect(parseAmountInput(" 450 ", jpy)).toBe(450);
-    ["4.50", "4.5", "4.", "", "abc"].forEach((input) =>
+    ["4.50", "4.5", "4,50", "4.", "1,000", "", "abc"].forEach((input) =>
       expect(parseAmountInput(input, jpy)).toBeNull(),
     );
     expect(amountInputRule(jpy)).toBe("as a whole number");

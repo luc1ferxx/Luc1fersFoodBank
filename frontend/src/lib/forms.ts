@@ -10,10 +10,12 @@ export const formText = (form: FormData, name: string): string => {
 /**
  * An amount typed into a money field in `currency`: digits with at most the currency's
  * decimals ("4", "4.5", "4.50" in USD; whole numbers in JPY), as a number; null for
- * anything else. The backend refuses more decimals than the currency has.
+ * anything else. The backend refuses more decimals than the currency has. A comma before
+ * the last one or two digits is the decimal point too ("4,50"), since the decimal keypad
+ * of a phone set to a comma region has no "."; "1,000" stays refused.
  */
 export const parseAmountInput = (value: string, currency: CurrencyCode): number | null => {
-  const trimmed = value.trim();
+  const trimmed = value.trim().replace(/^(\d+),(\d{1,2})$/, "$1.$2");
   const digits = minorDigits(currency);
   const pattern = digits === 0 ? /^\d+$/ : new RegExp(`^\\d+(\\.\\d{1,${digits}})?$`);
   return pattern.test(trimmed) ? Number(trimmed) : null;

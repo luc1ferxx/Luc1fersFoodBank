@@ -52,6 +52,8 @@ configMapGenerator:
       - TRACING_SAMPLING_PROBABILITY=0.1
       # TLS terminates at the Ingress: secure session cookies, and client IPs (rate limiting) from X-Forwarded-For.
       - SESSION_COOKIE_SECURE=true
+      # A sibling host of the site cannot set a __Host- cookie for this one (docs/correctness.md); it needs Secure.
+      - SESSION_COOKIE_NAME=__Host-SESSION
       - SERVER_REQUEST_HEADER_FORWARDED_STRATEGY=web-server
       # Graceful shutdown budget; terminationGracePeriodSeconds (60) covers the preStop sleep (10s) plus this.
       - SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=30s

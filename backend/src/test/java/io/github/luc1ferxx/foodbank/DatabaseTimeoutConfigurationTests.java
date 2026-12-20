@@ -21,6 +21,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,6 +56,11 @@ class DatabaseTimeoutConfigurationTests {
                 for (Connection connection : connections) {
                     Assertions.assertEquals("10s", show(connection, "statement_timeout"));
                     Assertions.assertEquals("3s", show(connection, "lock_timeout"));
+                    Assertions.assertEquals("1min", show(connection, "idle_in_transaction_session_timeout"));
+                    // The server's keepalive probes (seconds): a client gone without closing frees its slot in 2 minutes.
+                    Assertions.assertEquals("60", show(connection, "tcp_keepalives_idle"));
+                    Assertions.assertEquals("10", show(connection, "tcp_keepalives_interval"));
+                    Assertions.assertEquals("6", show(connection, "tcp_keepalives_count"));
                     // The driver's socketTimeout: a primary that stops answering holds a connection 15 s at most.
                     Assertions.assertEquals(15_000, connection.getNetworkTimeout());
                 }
@@ -78,6 +84,7 @@ class DatabaseTimeoutConfigurationTests {
             try (Connection connection = migrationDataSource.getConnection()) {
                 Assertions.assertEquals("0", show(connection, "statement_timeout"));
                 Assertions.assertEquals("0", show(connection, "lock_timeout"));
+                Assertions.assertEquals("0", show(connection, "idle_in_transaction_session_timeout"));
                 // Nor the pool's socket timeout, which would cut a migration that runs longer.
                 Assertions.assertEquals(0, connection.getNetworkTimeout());
             }
@@ -130,6 +137,61 @@ class DatabaseTimeoutConfigurationTests {
                         }
                     }
                 });
+    }
+
+
+    /**
+     * A client that vanished mid-transaction (its node lost) sends nothing more. The server ends such a transaction
+     * after the idle timeout, so its row is free again, and the pool replaces the ended connection.
+     */
+    @Test
+    void idleInTransactionTimeout_shouldEndAnAbandonedTransactionAndFreeItsRowLocks() {
+        postgresContext()
+                .withPropertyValues("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=500", "DATABASE_POOL_MAX_SIZE=2")
+                .run(context -> {
+                    HikariDataSource dataSource = context.getBean(HikariDataSource.class);
+                    Long restaurantId = new JdbcTemplate(dataSource)
+                            .queryForObject("SELECT MIN(id) FROM restaurants", Long.class);
+                    String lockRow = "SELECT id FROM restaurants WHERE id = " + restaurantId + " FOR UPDATE";
+
+                    try (Connection abandoned = dataSource.getConnection()) {
+                        abandoned.setAutoCommit(false);
+                        try (Statement statement = abandoned.createStatement()) {
+                            statement.execute(lockRow);
+                        }
+
+                        awaitRowFree(dataSource, lockRow + " NOWAIT");
+                        SQLException ended = Assertions.assertThrows(SQLException.class, abandoned::commit);
+                        // 25P03 when the driver still reads the server's last message, else a closed connection.
+                        String state = String.valueOf(ended.getSQLState());
+                        Assertions.assertTrue(state.equals("25P03") || state.startsWith("08"), ended.toString());
+                    }
+                    // Both connections of the pool answer, the ended one replaced.
+                    try (Connection first = dataSource.getConnection();
+                         Connection second = dataSource.getConnection()) {
+                        Assertions.assertEquals("500ms", show(first, "idle_in_transaction_session_timeout"));
+                        Assertions.assertEquals("500ms", show(second, "idle_in_transaction_session_timeout"));
+                    }
+                });
+    }
+
+
+    /**
+     * Runs {@code lockNoWait} until it gets the row, at most 5 s.
+     */
+    private static void awaitRowFree(DataSource dataSource, String lockNoWait) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (true) {
+            try (Connection connection = dataSource.getConnection();
+                 Statement statement = connection.createStatement()) {
+                statement.execute(lockNoWait);
+                return;
+            } catch (SQLException ex) {
+                Assertions.assertEquals("55P03", ex.getSQLState(), ex.getMessage());
+                Assertions.assertTrue(System.nanoTime() < deadline, "the abandoned transaction still holds the row");
+                Thread.sleep(50);
+            }
+        }
     }
 
 

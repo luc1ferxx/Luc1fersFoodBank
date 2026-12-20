@@ -681,4 +681,31 @@ describe("admin console: after-sales", () => {
     // The queue is read again: a read in flight may predate the decision.
     expect(backend.callsTo("GET", "/admin/after-sales")).toHaveLength(queueReads + 1);
   });
+
+  it("shows an arbitration's progress and failure on its own case only", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
+    const arbitration = deferred();
+    backend.on("POST", "/admin/after-sales/900/arbitrate", () => arbitration.promise);
+    const user = renderApp();
+    const section = await openAfterSales(user);
+
+    const first = await viewCase(section, user, 900);
+    await decide(first, user, "Reject", "Not supported by the photos");
+    expect(within(first).getByRole("button", { name: "Submitting..." })).toBeDisabled();
+
+    // Another case while #900's decision is on its way: its form is free.
+    const second = await viewCase(section, user, 901);
+    expect(within(second).getByRole("button", { name: "Submit decision" })).toBeEnabled();
+
+    arbitration.resolve(apiError(503, "Arbitration unavailable", { traceId: "trace-900" }));
+    await flushPromises();
+    expect(within(second).queryByRole("alert")).toBeNull();
+
+    const again = await viewCase(section, user, 900);
+    expect(within(again).getByRole("alert")).toHaveTextContent(
+      "503: Arbitration unavailable Trace trace-900.",
+    );
+    expect(within(again).getByRole("button", { name: "Submit decision" })).toBeEnabled();
+  });
 });

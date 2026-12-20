@@ -69,7 +69,11 @@ class ReadWriteRoutingConfigurationTests {
                     Assertions.assertEquals(30, primary.getMaximumPoolSize());
                     Assertions.assertEquals(2000L, primary.getConnectionTimeout());
                     Assertions.assertEquals(
-                            "SET statement_timeout = 10000; SET lock_timeout = 3000", primary.getConnectionInitSql());
+                            "SET statement_timeout = 10000; SET lock_timeout = 3000; "
+                                    + "SET idle_in_transaction_session_timeout = 60000; "
+                                    + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; "
+                                    + "SET tcp_keepalives_count = 6",
+                            primary.getConnectionInitSql());
                     Assertions.assertEquals("15", primary.getDataSourceProperties().getProperty("socketTimeout"));
                     Assertions.assertSame(primary, dataSource.unwrap(HikariDataSource.class),
                             "Boot's health check and pool metadata see the primary");
@@ -210,14 +214,14 @@ class ReadWriteRoutingConfigurationTests {
     void aSessionKeepsItsReplicaByTheConfiguredSessionCookie() {
         contextRunner
                 .withPropertyValues("DATABASE_REPLICA_URLS=" + UNREACHABLE + "replica1")
-                .run(context -> Assertions.assertEquals(ReplicaRouter.DEFAULT_SESSION_COOKIES,
+                .run(context -> Assertions.assertEquals(java.util.Set.of("SESSION"),
                         context.getBean(ReplicaRouter.class).sessionCookies()));
         contextRunner
                 .withPropertyValues(
                         "DATABASE_REPLICA_URLS=" + UNREACHABLE + "replica1",
-                        "server.servlet.session.cookie.name=ONLINEORDER_SESSION"
+                        "SESSION_COOKIE_NAME=__Host-SESSION"
                 )
-                .run(context -> Assertions.assertEquals(java.util.Set.of("ONLINEORDER_SESSION"),
+                .run(context -> Assertions.assertEquals(java.util.Set.of("__Host-SESSION"),
                         context.getBean(ReplicaRouter.class).sessionCookies()));
     }
 

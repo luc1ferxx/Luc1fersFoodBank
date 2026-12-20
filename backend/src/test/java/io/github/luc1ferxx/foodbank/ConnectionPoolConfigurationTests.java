@@ -46,7 +46,9 @@ class ConnectionPoolConfigurationTests {
             Assertions.assertEquals(2000L, dataSource.getConnectionTimeout());
             Assertions.assertTrue(dataSource.getValidationTimeout() < dataSource.getConnectionTimeout());
             Assertions.assertEquals(
-                    "SET statement_timeout = 10000; SET lock_timeout = 3000",
+                    "SET statement_timeout = 10000; SET lock_timeout = 3000; "
+                            + "SET idle_in_transaction_session_timeout = 60000; "
+                            + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 6",
                     dataSource.getConnectionInitSql()
             );
             Assertions.assertEquals("15", dataSource.getDataSourceProperties().getProperty("socketTimeout"));
@@ -63,6 +65,7 @@ class ConnectionPoolConfigurationTests {
                         "DATABASE_POOL_CONNECTION_TIMEOUT_MS=750",
                         "DATABASE_STATEMENT_TIMEOUT_MS=1500",
                         "DATABASE_LOCK_TIMEOUT_MS=500",
+                        "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=20000",
                         "DATABASE_SOCKET_TIMEOUT_SECONDS=5"
                 )
                 .run(context -> {
@@ -71,7 +74,10 @@ class ConnectionPoolConfigurationTests {
                     Assertions.assertEquals(7, dataSource.getMaximumPoolSize());
                     Assertions.assertEquals(750L, dataSource.getConnectionTimeout());
                     Assertions.assertEquals(
-                            "SET statement_timeout = 1500; SET lock_timeout = 500",
+                            "SET statement_timeout = 1500; SET lock_timeout = 500; "
+                                    + "SET idle_in_transaction_session_timeout = 20000; "
+                                    + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; "
+                                    + "SET tcp_keepalives_count = 6",
                             dataSource.getConnectionInitSql()
                     );
                     Assertions.assertEquals("5", dataSource.getDataSourceProperties().getProperty("socketTimeout"));

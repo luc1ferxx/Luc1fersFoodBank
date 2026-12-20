@@ -140,7 +140,10 @@ export interface FakeState {
   afterSalesCases: AfterSalesCase[];
   /** Idempotency-Keys of after-sales commands that succeeded: the request and the case. */
   afterSalesKeys: Map<string, { fingerprint: string; caseId: number }>;
-  /** The end of every completed order's request window (LocalDateTime). */
+  /**
+   * The end of every completed order's request window (LocalDateTime). Once it has passed,
+   * the overview offers no order and a request is 409 AFTER_SALES_NOT_ELIGIBLE.
+   */
   afterSalesRequestDeadline: string;
   /**
    * When a rider picked each order up (orders.picked_up_at): the rider's PICKED_UP move

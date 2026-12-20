@@ -54,7 +54,8 @@ public class RedisCacheStore implements RemoteCacheStore {
 
 
     /**
-     * Builds the namespace for one cache, for example {@code onlineorder:cache:v1:menu::}.
+     * Builds the namespace for one cache, for example {@code onlineorder:cache:<version>:menu::}; the catalog caches'
+     * versions are in {@link CatalogCaches}.
      */
     public static String keyPrefix(String namespace, String version, String cacheName) {
         return namespace + ":" + version + ":" + cacheName + "::";

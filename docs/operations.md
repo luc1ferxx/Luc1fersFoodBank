@@ -130,6 +130,11 @@ trying to authenticate the user."); keep that logger as it is, since it reports 
 whose transaction fails that way retries the record as a transient failure for up to
 `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
+A client that vanished in the middle of a transaction (a pod on a lost node, a cut network path) holds that
+transaction's locks, and the requests that need them get these `503`s, for at most
+`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` (60 s): then PostgreSQL ends its session and frees them (section 4,
+"Environment"). Until then `pg_stat_activity` shows the holder as `idle in transaction`.
+
 A login, a signup or an admin's new staff login that finds every password-hash thread busy and their queue full
 (section 16, "Request threads: virtual threads") answers the same `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and
 logs one WARN line of its own: from `ApiExceptionHandler` for `POST /signup`, `POST /admin/merchants` and
@@ -241,6 +246,10 @@ Grafana `13.3.1`.
 | Tempo API | 3200 | `TEMPO_PORT` |
 | OTLP gRPC / HTTP | 4317 / 4318 | `OTEL_GRPC_PORT` / `OTEL_HTTP_PORT` |
 | App (profile `app`) | 8080 / 8081 | `APP_HTTP_PORT` / `APP_MANAGEMENT_PORT` |
+
+The ports listen on 127.0.0.1 only, like those of every compose file in the repository (section 5): Prometheus'
+lifecycle API, Grafana's admin login and the app's management port would answer anyone on the network. From another
+machine, use an SSH tunnel.
 
 Everything in containers (builds the root `Dockerfile` on first run, seeds the demo data):
 
@@ -631,6 +640,19 @@ kubectl apply -k deploy/k8s/overlays/staging
 kubectl -n onlineorder-staging rollout status deployment/onlineorder
 ```
 
+**Transport security.** The overlays' `sslmode=require` encrypts the database connections but does not verify the
+server's certificate, so whoever can redirect the traffic (DNS, a route) can still read it. Redis and Kafka connections
+are plaintext unless their TLS is turned on. For production:
+
+- PostgreSQL: `sslmode=verify-full&sslrootcert=<file>` in `DATABASE_URL` and in every `DATABASE_REPLICA_URLS` entry,
+  with the provider's CA bundle mounted read-only from a Secret or ConfigMap (the root filesystem is read-only, and the
+  driver's default `~/.postgresql/root.crt` is not there), and host names in the URLs that the certificate names.
+- Redis: `SPRING_DATA_REDIS_SSL_ENABLED=true` (the host name is verified); a private CA goes in an SSL bundle,
+  `SPRING_SSL_BUNDLE_PEM_REDIS_TRUSTSTORE_CERTIFICATE=file:<file>` with `SPRING_DATA_REDIS_SSL_BUNDLE=redis`.
+- Kafka: `SPRING_KAFKA_SECURITY_PROTOCOL=SSL`, or `SASL_SSL` with the brokers' SASL settings (the client verifies the
+  brokers' host names by default); a private CA through `SPRING_KAFKA_SSL_TRUST_STORE_LOCATION=file:<file>` with
+  `SPRING_KAFKA_SSL_TRUST_STORE_TYPE=PEM`.
+
 **Connection budget.** A pod keeps its whole pool open (`minimum-idle` is unset, so Hikari's pool has a fixed size), and
 with read replicas the replica lag monitor holds one connection more to the primary and to each replica. A rolling
 update (`maxSurge: 1`, `maxUnavailable: 0`) runs one pod more than the replica count, and Kubernetes starts the next new
@@ -642,7 +664,10 @@ run without push streams, and open streams do not lengthen it, since a pod compl
 shutdown; one that waits on a long request, or on a Kafka producer that cannot reach its broker, keeps one more pool
 open for those seconds. Keep `(maxReplicas + 2) x (DATABASE_POOL_MAX_SIZE + 1 with replicas)` within `max_connections`
 less `superuser_reserved_connections` (3), PostgreSQL 16's `reserved_connections` (0) and room for operators. Flyway's
-own two connections close before a starting pod opens its pool, so they add nothing.
+own two connections close before a starting pod opens its pool, so they add nothing. A pod that vanished without
+closing its pool (a lost node) adds its pool to the count until the server's TCP keepalives give up on the idle
+connections, about 2 minutes, or `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` (60 s) for one inside a transaction
+("Environment" below); its replacement opens a full pool meanwhile.
 
 | | Pool per pod | Pods (HPA) | Primary: at maxReplicas / rollout peak | Each replica at the peak | The database's `max_connections` |
 | --- | --- | --- | --- | --- | --- |
@@ -674,9 +699,10 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 
 | Variable | Default | Where it is set |
 | --- | --- | --- |
-| `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | local PostgreSQL on 5433 | ConfigMap / Secret |
+| `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | local PostgreSQL on 5433 | ConfigMap / Secret; the overlays' `sslmode=require` does not verify the server ("Transport security" above) |
 | `DATABASE_POOL_MAX_SIZE` | 30 | ConfigMap: 18, prod 20 ("Connection budget" above) |
 | `DATABASE_SOCKET_TIMEOUT_SECONDS` | 15: the longest a statement on the primary's pool waits for an answer before the driver drops its connection, so a primary that stops answering without closing connections (a failover that moved its address, a lost network path) frees the requests and connections then, not when TCP gives up (about 15 minutes on Linux, never for a statement the primary already acknowledged). Keep it above `DATABASE_STATEMENT_TIMEOUT_MS` (10 s); the replica pools use `DATABASE_REPLICA_SOCKET_TIMEOUT` (section 11), and Flyway's migration connections have none | - |
+| `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | 60000: PostgreSQL ends the session of a pooled connection whose transaction has sent nothing for this long (`idle_in_transaction_session_timeout`, set with the statement and lock timeouts on every pooled connection, the replica pools' too), so a client that vanished mid-transaction (a lost node, a cut network path) holds its locks for a minute at most, not until TCP gives up. Keep it well above any transaction's normal idle gap: none of the application's waits that long between statements, since the refund gateway, Kafka sends and password hashes run outside transactions (an admin's new staff login hashes inside one, for seconds at most); a transaction ended this way fails with `25P03` on its next statement, and the pool replaces the connection. The same connections set the server's TCP keepalives (fixed): a probe after 60 s without traffic, then every 10 s, 6 unanswered end the session, so the idle connections of a pod that vanished without closing them free their slots after about 2 minutes, not the operating system's default of about 2 hours ("Connection budget" above). The replica lag monitor's connection keeps the server's defaults | - |
 | `DATABASE_REPLICA_URLS`, `DATABASE_REPLICA_POOL_MAX_SIZE` | empty (no replicas), 20 | overlays (staging 1 replica, prod 2 with 15 each); section 11 |
 | `DATABASE_REPLICA_USERNAME`, `DATABASE_REPLICA_PASSWORD` | the primary's login | Secret, only for a separate replica login |
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
@@ -689,6 +715,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `TRACING_SAMPLING_PROBABILITY` | 0.1 | overlays |
 | `KAFKA_OBSERVATION_ENABLED` | true | - |
 | `SESSION_COOKIE_SECURE` | false | ConfigMap: true |
+| `SESSION_COOKIE_NAME` | `SESSION` | ConfigMap: `__Host-SESSION` (below the table) |
 | `SERVER_REQUEST_HEADER_FORWARDED_STRATEGY` | unset (Boot picks web-server on Kubernetes) | ConfigMap: web-server, stated explicitly (client IP for rate limits from `X-Forwarded-For`, believed only from a proxy with a private address: docs/correctness.md "Security and Abuse Controls"). Spring Boot 4.2 deprecated `server.forward-headers-strategy=native` for it |
 | `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE` | 30s | ConfigMap |
 | `SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT` | 75s: how long Tomcat keeps a connection open idle between requests. Keep it above the idle timeout of every proxy that reuses connections to the pods: ingress-nginx's `upstream-keepalive-timeout` (60 s by default, a setting of the controller's ConfigMap with no Ingress annotation). Below it, Tomcat closes connections the proxy still reuses, and a `POST` sent into one is answered `502` by nginx without reaching the application, so no metric of the application sees it. Earlier images did not set the property, so it was the 10 s `SERVER_TOMCAT_CONNECTION_TIMEOUT`, which still bounds a new connection's wait for its first request and every read and write within a request, but no longer the idle wait between requests | - |
@@ -701,6 +728,17 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
 | `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12; `FULFILMENT_LISTENER_CONCURRENCY`: section 16 | - |
 | `PUSH_FANOUT`, `PUSH_CHANNEL`, `PUSH_STREAM_TIMEOUT`, `PUSH_KEEPALIVE_INTERVAL`, `PUSH_PROBE_INTERVAL`, `PUSH_MAX_STREAMS_PER_USER`, `PUSH_MAX_STREAMS` | `redis`, `onlineorder:push:v1`, 30m, 25s, 30s, 5, 2000 (section 13) | - |
+
+**The session cookie's name.** The ConfigMap names the session cookie `__Host-SESSION`. A browser keeps a cookie with
+that prefix only when it is `Secure`, has `Path=/` and no `Domain`, so another host of the same site (a sibling
+subdomain) cannot set one for this host, as it can a plain `SESSION` cookie (cookie tossing, docs/correctness.md
+"Security and Abuse Controls"). The prefix needs `SESSION_COOKIE_SECURE=true`: the application refuses to start with a
+`__Host-` or `__Secure-` name that its other cookie settings break (`SessionCookieCheck`), since browsers would drop
+the cookie and every sign-in would leave the user signed out, so local runs over plain HTTP keep `SESSION`; the
+`config-lint` job fails when staging or prod lacks either setting. The rename signs every user out once, since a pod
+reads only the cookie of its own name, and while pods of both releases serve, a user can be asked to sign in more than
+once: a sign-in on one release is not seen by the other. The sessions in Redis stay the same (`REDIS_SESSION_NAMESPACE`
+does not change), and logout clears both names.
 
 ## 5. CI gates
 
@@ -724,9 +762,10 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
     pattern + class. New findings of any other pattern fail the build.
 - `package-backend`: builds the jar with the embedded frontend, independently of the test jobs.
 - `config-lint`: promtool check and rule tests, compose config, dashboard JSON, kustomize + kubeconform for base and
-  both overlays, actionlint, and that every Dockerfile and compose image is published for linux/amd64 and
-  linux/arm64 (a tag without arm64 makes Docker on Apple Silicon fall back to linux/arm/v7, where the JVM fails at
-  startup).
+  both overlays (and that staging and prod set `SESSION_COOKIE_NAME=__Host-SESSION` with `SESSION_COOKIE_SECURE=true`,
+  section 4), actionlint, that every compose file, rendered with all its profiles, publishes its ports on 127.0.0.1
+  only, and that every Dockerfile and compose image is published for linux/amd64 and linux/arm64 (a tag without
+  arm64 makes Docker on Apple Silicon fall back to linux/arm/v7, where the JVM fails at startup).
 - `frontend-build`: `npm ci`, `npm run typecheck` (strict TypeScript), `npm run lint`, `npm test`, `npm run build`.
 
 The Gradle dependency cache (`~/.gradle/caches`) is kept with `actions/cache`, and only the
@@ -1616,7 +1655,8 @@ again"); a deadline passing between two checks is not.
 | `lag-check-timeout` | 1s | `DATABASE_REPLICA_LAG_CHECK_TIMEOUT` |
 
 Pools: the primary keeps `onlineorder-db` (`DATABASE_POOL_MAX_SIZE`) and its alerts; each replica gets
-`onlineorder-db-replica-N` with the primary's Hikari settings (statement and lock timeouts) plus read-only connections
+`onlineorder-db-replica-N` with the primary's Hikari settings (statement, lock and idle-in-transaction timeouts, TCP
+keepalives; section 4, "Environment") plus read-only connections
 and an `application_name` naming the pool (visible in `pg_stat_activity`). Budget connections per database server as
 section 4 does ("Connection budget"): a rolling update's `maxReplicas + 2` pods, each with its pool plus one connection
 of the replica lag monitor (prod at the peak: 8 x 21 on the primary, 8 x 16 on each replica). Catalog caching:
@@ -2610,7 +2650,8 @@ WHERE indexrelid = 'idx_payment_receipt_watch'::regclass;
 ```
 
 For V19 stop older refund workers first (section 12). For V20 and V20.1 see the
-[merchant inbox rollout](fulfilment.md) before upgrading producers.
+[merchant inbox rollout](fulfilment.md#fulfilment-apis) before upgrading producers; on a large `merchant_orders`
+table it stops Flyway after V20 (`SPRING_FLYWAY_TARGET=20`) while the index is built concurrently.
 
 ### Optional per-instance admission
 

@@ -5,6 +5,9 @@ server:
       cookie:
         http-only: true
         same-site: lax
+        # __Host-SESSION in Kubernetes: browsers take a cookie of that name only from this host itself, so a sibling host
+        # cannot plant one. They drop it without Secure, so plain HTTP keeps SESSION (SessionCookieCheck).
+        name: ${SESSION_COOKIE_NAME:SESSION}
         secure: ${SESSION_COOKIE_SECURE:false}
   # The application port handles requests on virtual threads (app.web.virtual-threads.enabled), so no thread count
   # caps them there: anonymous menu and restaurant reads are served from the cache without a database connection, and
@@ -122,11 +125,14 @@ spring:
       connection-timeout: ${DATABASE_POOL_CONNECTION_TIMEOUT_MS:2000}
       # Milliseconds; kept below connection-timeout so a dead-connection check cannot outlast it.
       validation-timeout: ${DATABASE_POOL_VALIDATION_TIMEOUT_MS:1000}
-      # Runs once on every new pooled connection. Unitless values are milliseconds in PostgreSQL. Kept out
-      # of the JDBC URL because DATABASE_URL can be overridden. Flyway does not use the pool (see
+      # Runs once on every new pooled connection. Unitless timeouts are milliseconds in PostgreSQL, the TCP keepalives
+      # seconds. Kept out of the JDBC URL because DATABASE_URL can be overridden. Flyway does not use the pool (see
       # spring.flyway.user), so migrations are not bound by these request-path timeouts. The h2 profile
       # overrides this with H2's own settings.
-      connection-init-sql: "SET statement_timeout = ${DATABASE_STATEMENT_TIMEOUT_MS:10000}; SET lock_timeout = ${DATABASE_LOCK_TIMEOUT_MS:3000}"
+      # Frees what a client gone without closing (a lost node) holds: its locks after the idle timeout, its slot in 2 min.
+      connection-init-sql: "SET statement_timeout = ${DATABASE_STATEMENT_TIMEOUT_MS:10000}; SET lock_timeout = ${DATABASE_LOCK_TIMEOUT_MS:3000};
+        SET idle_in_transaction_session_timeout = ${DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS:60000};
+        SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 6"
       data-source-properties:
         # Seconds a statement waits for a primary that stopped answering before the driver drops its connection; keep
         # it above DATABASE_STATEMENT_TIMEOUT_MS. The replica pools and the lag monitor set their own.
