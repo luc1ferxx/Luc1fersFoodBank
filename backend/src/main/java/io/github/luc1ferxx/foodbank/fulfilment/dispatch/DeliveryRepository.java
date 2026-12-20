@@ -86,7 +86,8 @@ public interface DeliveryRepository extends ListCrudRepository<DeliveryEntity, L
 
 
     /**
-     * The rider's deliveries in one of {@code statuses}, newest first; served by idx_deliveries_rider_status.
+     * The rider's deliveries in one of {@code statuses}, newest first. idx_deliveries_rider_status (rider_id, status)
+     * finds them but holds no sort column, so the rider's rows in those statuses are sorted before the limit.
      */
     @Query("""
             SELECT *

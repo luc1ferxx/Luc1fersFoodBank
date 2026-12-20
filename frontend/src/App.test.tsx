@@ -1034,7 +1034,7 @@ describe("after-sales", () => {
     });
   });
 
-  it("drops an overview response that a newer read superseded", async () => {
+  it("reads the overview again after the read that was running when Refresh was clicked", async () => {
     const backend = installFakeBackend({ user: demoUser });
     backend.state.orders = [completedOrder];
     const offered = afterSalesCaseFixture({
@@ -1051,20 +1051,22 @@ describe("after-sales", () => {
 
     await openOrders(user);
     await user.click(screen.getByRole("button", { name: "Refresh" }));
-    const request = await refundRequest();
-    expect(within(request).getByText("Partial refund offered")).toBeInTheDocument();
+    await flushPromises();
+    // Refresh lets the read in flight finish and owes one more read after it.
+    expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(1);
+    expect(backend.callsTo("GET", "/after-sales/cases")[0]?.signal?.aborted).toBe(false);
 
-    // The first read, from before the offer, answers last.
+    // The first read, from before the offer, answers; the owed read brings the offer.
     await act(async () => {
       slowFirstRead.resolve(
         json({ cases: [{ ...offered, status: "PENDING_MERCHANT", offered_amount: null }] }),
       );
       await slowFirstRead.promise;
     });
-    await flushPromises();
-    expect(within(request).getByText("Partial refund offered")).toBeInTheDocument();
+    const request = await refundRequest();
+    expect(await within(request).findByText("Partial refund offered")).toBeInTheDocument();
     expect(within(request).getByRole("button", { name: "Accept $3.00" })).toBeInTheDocument();
-    expect(backend.callsTo("GET", "/after-sales/cases")[0]?.signal?.aborted).toBe(true);
+    expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(2);
   });
 
   // usePolling arms its interval in an effect, which can run a task after the render a waitFor
@@ -1702,5 +1704,51 @@ describe("notification polling", () => {
     });
     await flushPromises();
     expect(notificationCalls()).toBe(1);
+  });
+});
+
+describe.each([
+  {
+    tab: "Orders",
+    path: "/orders",
+    loadingText: "Loading orders...",
+    emptyText: "No orders have been placed yet.",
+  },
+  {
+    tab: "Notifications (0)",
+    path: "/notifications",
+    loadingText: "Loading notifications...",
+    emptyText: "No notifications yet. They may lag checkout or status updates.",
+  },
+])("the first read of $path", ({ tab, path, loadingText, emptyText }) => {
+  it("shows its error without saying the list is empty", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.on("GET", path, () => apiError(503, "Database busy"));
+    const user = renderApp();
+
+    await signedInLabel();
+    await user.click(screen.getByRole("button", { name: tab }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("503: Database busy");
+    expect(screen.queryByText(emptyText)).toBeNull();
+    expect(screen.queryByText(loadingText)).toBeNull();
+  });
+
+  it("shows a loading row until it answers, and the empty list after", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    const firstRead = deferred();
+    backend.on("GET", path, () => firstRead.promise);
+    const user = renderApp();
+
+    await signedInLabel();
+    await user.click(screen.getByRole("button", { name: tab }));
+    expect(screen.getByText(loadingText)).toBeInTheDocument();
+    expect(screen.queryByText(emptyText)).toBeNull();
+
+    await act(async () => {
+      firstRead.resolve(json([]));
+      await firstRead.promise;
+    });
+    expect(await screen.findByText(emptyText)).toBeInTheDocument();
+    expect(screen.queryByText(loadingText)).toBeNull();
   });
 });

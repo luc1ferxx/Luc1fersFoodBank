@@ -79,6 +79,12 @@ class MetricsConfigurationTests {
         // The login above, in Spring Security's authentication observation, tagged with the manager that checked the
         // password: AppConfig observes its ProviderManager, not the wrapper that records the login.
         assertSample(scrape, "spring_security_authentications_seconds_count\\{[^}]*authentication_method=\"ProviderManager\"");
+        // The password-hash pool that checked it, with admission off (AppConfig registers them), tagged like the rest.
+        assertSample(scrape,
+                "onlineorder_password_hash_threads\\{[^}]*application=\"OnlineOrder\"[^}]*} [1-9]\\d*\\.0");
+        assertSample(scrape, "onlineorder_password_hash_active\\{[^}]*} \\d+\\.0");
+        assertSample(scrape, "onlineorder_password_hash_waiting\\{[^}]*} \\d+\\.0");
+        assertSample(scrape, "onlineorder_password_hash_rejected_total\\{[^}]*} 0\\.0");
         // Its per-request observations are off (AppConfig): the login and the menu read above leave no series of
         // the filter chain, the secured request or the authorization.
         Assertions.assertFalse(

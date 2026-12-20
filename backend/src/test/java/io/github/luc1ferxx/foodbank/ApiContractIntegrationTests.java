@@ -49,10 +49,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -137,6 +139,11 @@ class ApiContractIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.openapi").exists())
                 .andExpect(jsonPath("$.paths['/cart']").exists());
+        // springdoc writes the YAML itself, so WebConfig's removal of Spring's YAML converter leaves it alone. Signed
+        // in: the public rule covers /v3/api-docs/**, which this sibling path is not under.
+        mockMvc.perform(get("/v3/api-docs.yaml").session(logIn("demo@example.com", "demo123")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("openapi:")));
     }
 
 

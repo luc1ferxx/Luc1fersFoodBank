@@ -102,9 +102,9 @@ header the API has no converter for (`406`). Its body follows the `Accept` heade
 as a browser loading the URL as a page does, gets Spring Boot's Whitelabel HTML page, which shows the status, its
 reason and the time but no message or stack trace. Otherwise a header that allows JSON (`*/*` does) gets a JSON body
 with `timestamp`, `status`, `error` and `path` and no `code`, `message`, `trace_id` or stack trace, and one that allows
-no type the API writes, such as `application/xml` or `text/plain`, gets no body. Such a `500` still carries
-`X-Trace-Id`, and the server logs the exception's stack trace with that trace id ([docs/operations.md](operations.md)
-section 1, "Logs").
+no type the API writes, such as `application/xml`, `application/yaml` or `text/plain`, gets no body. Such a `500`
+still carries `X-Trace-Id`, and the server logs the exception's stack trace with that trace id
+([docs/operations.md](operations.md) section 1, "Logs").
 
 A body that cannot be read is `400 BAD_REQUEST` with the message `Malformed or missing request body`: a required body
 that is missing, invalid JSON, or a fraction (`1.5`, also `1.0`) for a whole-number field such as a quantity or an id,

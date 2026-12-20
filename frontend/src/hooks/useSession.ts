@@ -7,7 +7,7 @@ import {
   logout as logoutRequest,
   signup as signupRequest,
 } from "../api/endpoints";
-import { errorCopy } from "../lib/format";
+import { errorCopy, errorCopyWith } from "../lib/format";
 import { useLatestRequest } from "./useLatestRequest";
 
 export const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again to keep ordering.";
@@ -33,6 +33,7 @@ export type SessionAction =
   | { type: "signedIn"; user: CurrentUser }
   | { type: "signedUp" }
   | { type: "signedOut" }
+  | { type: "signOutFailed"; error: string }
   | { type: "expired" }
   | { type: "sessionRequired"; error: string };
 
@@ -76,6 +77,9 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       };
     case "signedOut":
       return { ...initialState, status: "guest", message: "Signed out." };
+    case "signOutFailed":
+      // A session that expired meanwhile is gone anyway.
+      return state.user ? { ...state, pending: false, error: action.error } : state;
     case "expired":
       // Only a session we believed was live can expire; guests and repeated 401s are no-ops.
       return state.user
@@ -158,10 +162,21 @@ export function useSession() {
   }, []);
 
   const logout = useCallback(async () => {
+    // Clears the last failure, so a repeated one shows (and is announced) again.
+    dispatch({ type: "pending" });
     try {
       await logoutRequest();
-    } catch {
-      // The local session is cleared either way; the cookie is useless once the server drops it.
+    } catch (error) {
+      // The session cookie is HttpOnly: only the server's logout ends the session, so until
+      // one succeeds the user stays signed in here too.
+      dispatch({
+        type: "signOutFailed",
+        error: errorCopyWith(
+          error,
+          "Sign-out failed: your session may still be active. Try again.",
+        ),
+      });
+      return;
     }
     dispatch({ type: "signedOut" });
   }, []);

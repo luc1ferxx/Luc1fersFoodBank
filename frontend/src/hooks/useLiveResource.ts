@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, isAbortError } from "../api/client";
 import { errorCopy } from "../lib/format";
 import { useLatestRequest } from "./useLatestRequest";
+
+/** A read in flight for this long (a hung connection) no longer holds a reload back: the reload aborts it. */
+export const STALE_READ_MS = 30_000;
 
 interface Snapshot<TKey extends string, TData> {
   key: TKey;
@@ -17,6 +20,12 @@ interface Snapshot<TKey extends string, TData> {
  * again when the key changes and on `reload()`, and only the newest read may update
  * the screen: switching the filter while a read runs drops that read's response.
  *
+ * `reload()` (a poll, a change signal, Refresh) never drops the read in flight: one
+ * reload or more while it runs owe one more read, which starts when it answers or fails,
+ * since it may have started before the change the reload is about. Reloads that come
+ * faster than the backend answers (a burst of signals) then still let every read finish.
+ * A read running for STALE_READ_MS or longer is aborted by the next reload instead.
+ *
  * `applyAndReload(change)` is for command results. It drops the read in flight (it
  * may have started before the command and carry the old state), applies the
  * command's result to the data on screen at once, and reads again.
@@ -31,17 +40,33 @@ export function useLiveResource<TKey extends string, TData>(
   const [token, setToken] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot<TKey, TData> | null>(null);
   const nextReadSignal = useLatestRequest();
+  // The read in flight, null once it settled; `owed` is set by a reload() meanwhile.
+  const readingRef = useRef<{ owed: boolean; startedAt: number } | null>(null);
 
   useEffect(() => {
     const signal = nextReadSignal();
+    const reading = { owed: false, startedAt: Date.now() };
+    readingRef.current = reading;
+    // Only the newest read settles (a newer one aborted the others); it starts the owed one.
+    const settle = () => {
+      readingRef.current = null;
+      if (reading.owed) {
+        setToken((current) => current + 1);
+      }
+    };
     fetcher(key, signal)
       .then((data) => {
         if (!signal.aborted) {
           setSnapshot({ key, token, data, error: "", errorStatus: null });
+          settle();
         }
       })
       .catch((requestError: unknown) => {
-        if (!signal.aborted && !isAbortError(requestError)) {
+        if (signal.aborted) {
+          return;
+        }
+        settle();
+        if (!isAbortError(requestError)) {
           // Keep what is on screen for this key; a failed refresh does not blank it.
           setSnapshot((current) => ({
             key,
@@ -54,7 +79,14 @@ export function useLiveResource<TKey extends string, TData>(
       });
   }, [key, token, fetcher, fallbackMessage, nextReadSignal]);
 
-  const reload = useCallback(() => setToken((current) => current + 1), []);
+  const reload = useCallback(() => {
+    const reading = readingRef.current;
+    if (reading && Date.now() - reading.startedAt < STALE_READ_MS) {
+      reading.owed = true;
+    } else {
+      setToken((current) => current + 1);
+    }
+  }, []);
 
   const applyAndReload = useCallback(
     (change: (data: TData) => TData) => {

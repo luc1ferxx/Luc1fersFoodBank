@@ -12,8 +12,9 @@ busy) cover the whole k6 run after its setup, timeouts (Hikari's connection time
 every paid order of the run. cpu_cores is the JVM's CPU time per second and cpus what it had; containers_cpu is
 docker's figure per container, in cores. login_s shows what a LOGIN=once row still contains of logins.
 consumer_lag_max is the highest reported per-client lag_max, outbox_age_max_s the oldest observed pending age.
-min_hash, max_hash and min_slots are the observed admission limits in this window. refused_delta covers the first
-to last scrape in the window. overdue_peak is the highest number of recent captures without a visible merchant row the monitor sampled.
+min_hash and max_hash are the observed password-hash thread limits (admission lowers them), min_slots the observed
+checkout limit, in this window. refused_delta covers the first to last scrape in the window. overdue_peak is the
+highest number of recent captures without a visible merchant row the monitor sampled.
 With threads.jfr and a JDK's jfr on PATH, *_share_pct are each group's share of summed jdk.ThreadCPULoad
 user + system samples in the same window. Sampling excludes threads the JVM didn't report.
 
@@ -102,6 +103,8 @@ def prom_stats(path, lo, hi):
             if not m:
                 continue
             t, name, labels, value = int(m[1]), m[2], m[3] or '', float(m[4])
+            if name == 'onlineorder_admission_hash_workers':  # its name before the hash pool had meters of its own
+                name = 'onlineorder_password_hash_threads'
             if name == 'hikaricp_connections_acquire_seconds_bucket':
                 le = float(re.search(r'le="([^"]+)"', labels)[1])
                 buckets[t][le] = buckets[t].get(le, 0) + value
@@ -125,8 +128,8 @@ def prom_stats(path, lo, hi):
                            ('outbox_age_max_s', 'onlineorder_outbox_oldest_pending_age_seconds')):
         out[column] = max((samples[t][metric] for t in ts if metric in samples[t]), default=NAN)
     for column, metric, aggregate in (
-            ('min_hash', 'onlineorder_admission_hash_workers', min),
-            ('max_hash', 'onlineorder_admission_hash_workers', max),
+            ('min_hash', 'onlineorder_password_hash_threads', min),
+            ('max_hash', 'onlineorder_password_hash_threads', max),
             ('min_slots', 'onlineorder_admission_checkout_limit', min),
             ('overdue_peak', 'onlineorder_fulfilment_merchant_receipts_overdue', max)):
         out[column] = aggregate((samples[t][metric] for t in ts

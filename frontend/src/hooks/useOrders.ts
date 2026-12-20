@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createIdempotencyKey, isAbortError } from "../api/client";
+import { ApiError, createIdempotencyKey, isAbortError } from "../api/client";
 import type { CurrentUser, Order, OrderStatus } from "../api/dto";
 import { cancelOrder, getOrders } from "../api/endpoints";
-import { errorCopy } from "../lib/format";
+import { errorCopy, errorCopyWith } from "../lib/format";
 import { useLatestRequest } from "./useLatestRequest";
 
 export const CANCELLABLE_STATUSES: ReadonlySet<OrderStatus> = new Set<OrderStatus>([
@@ -16,6 +16,8 @@ export function useOrders(
   { onOrderChanged }: { onOrderChanged?: () => void } = {},
 ) {
   const [orders, setOrders] = useState<Order[]>([]);
+  // Until a read answers, the panel shows neither orders nor an empty list.
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [cancelingOrderId, setCancelingOrderId] = useState<number | null>(null);
@@ -29,6 +31,7 @@ export function useOrders(
       .then((data) => {
         if (!signal.aborted) {
           setOrders(data);
+          setLoaded(true);
           setError("");
         }
       })
@@ -72,8 +75,15 @@ export function useOrders(
           void load();
           onOrderChanged?.();
         })
-        .catch((requestError: unknown) => {
-          setError(errorCopy(requestError, "Unable to cancel order."));
+        .catch(async (requestError: unknown) => {
+          if (requestError instanceof ApiError && requestError.status === 409) {
+            // The order moved on meanwhile (the restaurant started it): read it as it is now.
+            // The reason, in the customer's words, follows that read, which clears the error.
+            await load();
+            setError(errorCopyWith(requestError, "This order can no longer be cancelled."));
+          } else {
+            setError(errorCopy(requestError, "Unable to cancel order."));
+          }
         })
         .finally(() => {
           setCancelingOrderId(null);
@@ -82,7 +92,7 @@ export function useOrders(
     [load, onOrderChanged],
   );
 
-  return { orders, loading, error, cancelingOrderId, load, reload, cancel };
+  return { orders, loaded, loading, error, cancelingOrderId, load, reload, cancel };
 }
 
 export type OrdersState = ReturnType<typeof useOrders>;

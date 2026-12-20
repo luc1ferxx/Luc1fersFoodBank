@@ -119,10 +119,11 @@ export function AuthPanel({ session }: { session: Session }) {
         </>
       ) : (
         <>
-          <div className="auth-tabs" role="tablist" aria-label="Authentication forms">
+          <div className="auth-tabs" role="group" aria-label="Authentication forms">
             <button
               className={mode === "login" ? "active" : ""}
               type="button"
+              aria-pressed={mode === "login"}
               onClick={() => setMode("login")}
             >
               Login
@@ -130,6 +131,7 @@ export function AuthPanel({ session }: { session: Session }) {
             <button
               className={mode === "signup" ? "active" : ""}
               type="button"
+              aria-pressed={mode === "signup"}
               onClick={() => setMode("signup")}
             >
               Signup

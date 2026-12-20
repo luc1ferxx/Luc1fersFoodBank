@@ -39,12 +39,13 @@ export function OperationsPanel({
 
   return (
     <section className="operations-panel">
-      <div className="panel-tabs" role="tablist" aria-label="Customer operations">
+      <div className="panel-tabs" role="group" aria-label="Customer operations">
         {tabs.map(([key, label]) => (
           <button
             className={activePanel === key ? "active" : ""}
             key={key}
             type="button"
+            aria-pressed={activePanel === key}
             onClick={() => onPanelChange(key)}
           >
             {label}

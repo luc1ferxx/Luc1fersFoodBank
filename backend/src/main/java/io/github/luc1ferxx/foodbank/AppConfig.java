@@ -10,6 +10,7 @@ import io.github.luc1ferxx.foodbank.security.ManagementServerRequestMatcher;
 import io.github.luc1ferxx.foodbank.security.OffCarrierPasswordEncoder;
 import io.github.luc1ferxx.foodbank.security.RateLimitingFilter;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -118,11 +119,15 @@ public class AppConfig {
     /**
      * Hashes and checks on the encoder's own platform threads, never on a request's virtual thread, whose carrier a
      * BCrypt check would keep until it ended (OffCarrierPasswordEncoder). Spring closes the bean, and with it those
-     * threads, with the context.
+     * threads, with the context. The pool's meters are registered here, on the encoder itself.
      */
     @Bean
-    OffCarrierPasswordEncoder passwordEncoder(@Value("${app.security.password-hash-threads:0}") int threadLimit) {
-        return new OffCarrierPasswordEncoder(PasswordEncoderFactories.createDelegatingPasswordEncoder(), threadLimit);
+    OffCarrierPasswordEncoder passwordEncoder(@Value("${app.security.password-hash-threads:0}") int threadLimit,
+                                              MeterRegistry meters) {
+        OffCarrierPasswordEncoder encoder =
+                new OffCarrierPasswordEncoder(PasswordEncoderFactories.createDelegatingPasswordEncoder(), threadLimit);
+        encoder.registerMeters(meters);
+        return encoder;
     }
 
 

@@ -174,3 +174,20 @@ export const errorCopy = (error: unknown, fallback: string): string => {
 
   return fallback;
 };
+
+/**
+ * errorCopy with the UI's own `message` in place of the server's, for a failure the server's
+ * words do not explain to the user. Only the message changes: the status and the trace id stay.
+ */
+export const errorCopyWith = (error: unknown, message: string): string =>
+  errorCopy(
+    error instanceof ApiError
+      ? new ApiError(message, {
+          status: error.status,
+          code: error.code,
+          traceId: error.traceId,
+          retryAfter: error.retryAfter,
+        })
+      : null,
+    message,
+  );

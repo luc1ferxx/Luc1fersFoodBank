@@ -271,3 +271,8 @@ as it was. What the release changed for this application:
   with `@AutoConfigureRestTestClient`, keeping their requests and assertions (the requests differ only as the
   **Runtime** note under "Tests" lists). `spring-boot-restclient`, which only `TestRestTemplate` needed (for
   `RestTemplateBuilder`), left the test classpath.
+
+Spring Boot 4.2.1 (released 2026-12-18) followed on 2026-12-20, for its security fixes, which the release's image scan
+could not report yet (docs/operations.md section 6): Spring Framework 7.1.1, Spring Security 7.2.1, Spring Kafka
+4.2.1, Tomcat 11.0.30, pgjdbc 42.7.15, Netty 4.2.22.Final, Jackson 3.1.9, Logback 1.6.8 and Micrometer 1.18.1.
+kafka-clients stays 4.4.0, so the lz4-java and snappy-java pins stay, and the session format did not change.

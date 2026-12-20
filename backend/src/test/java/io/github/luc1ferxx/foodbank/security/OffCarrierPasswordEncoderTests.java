@@ -2,6 +2,9 @@ package io.github.luc1ferxx.foodbank.security;
 
 
 import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -136,6 +139,51 @@ class OffCarrierPasswordEncoderTests {
             Future<Boolean> queued = next.poll(WAIT_SECONDS, TimeUnit.SECONDS);
             Assertions.assertNotNull(queued, "the queued check never ran");
             Assertions.assertTrue(queued.get());
+        }
+    }
+
+
+    /**
+     * Every thread hashing and every place in the queue taken: one more call is refused and counted, and the gauges
+     * read the busy threads and the full queue. Two threads and three places, so no gauge can pass reading the other.
+     */
+    @Test
+    void theMeters_shouldShowEveryThreadBusyTheQueueFullAndTheRefusal() throws Exception {
+        int threads = 2;
+        int queueCapacity = 3;
+        CountDownLatch hashing = new CountDownLatch(threads);
+        CountDownLatch release = new CountDownLatch(1);
+        PasswordEncoder delegate = Mockito.mock(PasswordEncoder.class);
+        Mockito.when(delegate.matches(Mockito.any(), Mockito.any())).thenAnswer(call -> {
+            hashing.countDown();
+            return release.await(WAIT_SECONDS, TimeUnit.SECONDS);
+        });
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+
+        try (OffCarrierPasswordEncoder encoder = new OffCarrierPasswordEncoder(delegate, threads, queueCapacity);
+             ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            encoder.registerMeters(meters);
+            Gauge waiting = meters.get("onlineorder.password.hash.waiting").gauge();
+            List<Future<Boolean>> taken = new ArrayList<>();
+            for (int call = 0; call < threads; call++) {
+                taken.add(requests.submit(() -> encoder.matches("secret", "hash")));
+            }
+            Assertions.assertTrue(hashing.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            for (int call = 0; call < queueCapacity; call++) {
+                taken.add(requests.submit(() -> encoder.matches("secret", "hash")));
+            }
+            Awaitility.await().atMost(Duration.ofSeconds(WAIT_SECONDS)).until(() -> waiting.value() == queueCapacity);
+
+            Assertions.assertThrows(PasswordHashingBusyException.class, () -> encoder.matches("one more", "hash"));
+
+            Assertions.assertEquals(1, meters.get("onlineorder.password.hash.rejected").functionCounter().count());
+            Assertions.assertEquals(queueCapacity, waiting.value());
+            Assertions.assertEquals(threads, meters.get("onlineorder.password.hash.active").gauge().value());
+            Assertions.assertEquals(threads, meters.get("onlineorder.password.hash.threads").gauge().value());
+            release.countDown();
+            for (Future<Boolean> check : taken) {
+                Assertions.assertTrue(check.get(WAIT_SECONDS, TimeUnit.SECONDS));
+            }
         }
     }
 

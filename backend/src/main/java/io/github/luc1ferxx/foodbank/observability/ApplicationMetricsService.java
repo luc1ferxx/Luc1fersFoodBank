@@ -183,7 +183,8 @@ public class ApplicationMetricsService {
 
     /**
      * @param deadlineType PAYMENT or ACCEPT
-     * @param result       cancelled (the order was still waiting) or skipped (it had moved on)
+     * @param result       cancelled (the order was still waiting), skipped (it had moved on) or failed (the firing
+     *                     rolled back and is retried after the back-off: counted once per try, not once per deadline)
      */
     public void recordFulfilmentTimeout(String deadlineType, String result) {
         meterRegistry.counter(

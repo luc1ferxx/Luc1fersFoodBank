@@ -175,8 +175,10 @@ export function OrdersPanel({
         <>
           <Alert tone="danger">{orders.error}</Alert>
           <Alert tone="danger">{afterSales.error}</Alert>
-          {orders.loading ? <div className="loading-row">Loading orders...</div> : null}
-          {orders.orders.length === 0 ? (
+          {orders.loading || (!orders.loaded && !orders.error) ? (
+            <div className="loading-row">Loading orders...</div>
+          ) : null}
+          {!orders.loaded ? null : orders.orders.length === 0 ? (
             <div className="empty-state">No orders have been placed yet.</div>
           ) : (
             <div className="order-list">
