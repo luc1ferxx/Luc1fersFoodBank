@@ -187,6 +187,33 @@ class OrderDeadlineProcessorTests {
     }
 
 
+    /**
+     * A deadline whose cancel keeps failing is retried forever; counting each failed try is what lets
+     * OnlineOrderOrderDeadlinesFailing see it.
+     */
+    @Test
+    void failingDeadline_shouldBeCountedAsFailedAndRescheduledWithTheError() {
+        Mockito.when(orderDeadlineRepository.claimNextDue(Mockito.any()))
+                .thenReturn(deadline(2L, 11L, "PAYMENT"))
+                .thenReturn(null);
+        Mockito.when(orderLifecycleCommands.cancelIfStillIn(11L, OrderStatus.PLACED, "PAYMENT_TIMEOUT", OrderActor.system()))
+                .thenThrow(new IllegalStateException("stock release failed"));
+
+        LocalDateTime before = LocalDateTime.now();
+        Assertions.assertEquals(1, processor.fireDueDeadlines());
+
+        Mockito.verify(orderDeadlineRepository).reschedule(
+                Mockito.eq(2L),
+                Mockito.argThat(retryAt -> !retryAt.isBefore(before.plusSeconds(30))),
+                Mockito.contains("stock release failed"),
+                Mockito.any()
+        );
+        Mockito.verify(orderDeadlineRepository, Mockito.never()).deleteById(2L);
+        Mockito.verify(metricsService).recordFulfilmentTimeout("PAYMENT", "failed");
+        Mockito.verifyNoMoreInteractions(metricsService);
+    }
+
+
     @Test
     void run_shouldStopAtTheBatchSize() {
         OrderDeadlineProcessor smallBatches = new OrderDeadlineProcessor(

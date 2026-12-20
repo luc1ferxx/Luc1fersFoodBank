@@ -32,26 +32,22 @@ src/
   api/          client.ts (fetch wrapper: AbortSignal, ApiError with status/code/trace id, 401 -> onUnauthorized),
                 decode.ts + dto.ts (typed DTOs and their decoders), endpoints.ts, proxyPaths.ts
   hooks/        useSession, useMenu, useCart, useCheckout, useOrders, useOrderHistory, useNotifications,
-                useMerchantOrders, useRiderConsole, useAccounts, useAdminTools,
-                useLatestRequest, useLiveResource, usePolling, useServerSignals
+                useAfterSales, useMerchantOrders, useMerchantAfterSales, useRiderConsole, useAccounts,
+                useAdminTools, useAfterSalesAdmin, useLatestRequest, useLiveResource, usePolling,
+                useServerSignals, useNow
   components/   presentational sections, dialogs, ErrorBoundary, ServerSignalsProvider
   pages/        OrderingPage, MerchantConsole, RiderConsole, AdminConsole
   lib/          formatting, labels, workspaces (roles -> views), form and map helpers
-  test/         fakeBackend.ts + fakeFulfilment.ts + fakeAdmin.ts + fixtures.ts (the in-memory API used by
-                the UI tests), fakeEventSource.ts (the EventSource jsdom lacks), helpers.tsx
+  test/         fakeBackend.ts + fakeFulfilment.ts + fakeAdmin.ts + fakeAfterSales.ts + fixtures.ts (the in-memory
+                API used by the UI tests; fakeAfterSales.ts copies the backend's after-sales 409 codes and messages
+                word for word), fakeHttp.ts (its responses), fakeEventSource.ts (the EventSource jsdom lacks),
+                helpers.tsx
 ```
 
 ## Workspaces
 
-`App.tsx` reads `roles` from `GET /me` (`src/lib/workspaces.ts`):
-
-| Roles                        | Workspace                                                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| guest, `ROLE_USER`           | Order food                                                                                                   |
-| `ROLE_MERCHANT`              | Merchant console: the restaurant's orders with a status filter; accept, reject with a reason, mark preparing |
-| `ROLE_RIDER`                 | Rider console: on-duty switch, own deliveries, picked up and delivered                                       |
-| `ROLE_ADMIN`                 | Admin console: merchant and rider accounts (create, deactivate), order status change, dead-letter replay     |
-| no known role, or no `roles` | Order food                                                                                                   |
+`App.tsx` reads `roles` from `GET /me` (`src/lib/workspaces.ts`) and opens a workspace per role:
+[docs/frontend-workspaces.md](../docs/frontend-workspaces.md) describes them, after-sales included.
 
 A user with several roles gets a switcher; a merchant or rider lands on their console, an admin who also orders on
 ordering. The shell is keyed by the signed-in user, so every workspace resets on login, logout or session expiry; a switch only hides the ordering page and the admin console (they stay mounted, keeping their forms and retry keys) and remounts the merchant and rider consoles.
@@ -63,8 +59,9 @@ only the ordering page and the shared code.
 Behaviour worth knowing before changing things:
 
 - A 401 from any endpoint that needs a session (everything except `/login` and `/me`) signs the UI out and shows a session-expired message.
+- Signing out waits for `POST /logout`: the session cookie is HttpOnly, so while that request fails the user stays signed in and is told the session may still be active.
 - Switching restaurants aborts the previous menu request; a late response for a restaurant the user already left is dropped.
-- Retrying the same checkout, order cancel, or admin status change reuses its `Idempotency-Key`; editing the payment form starts a new attempt. Merchant and rider commands send no key: the backend makes them idempotent by state (a repeat returns the record unchanged), and a 404 or 409 re-reads the list.
+- Retrying the same checkout, order cancel, or admin status change reuses its `Idempotency-Key`; editing the payment form starts a new attempt. The after-sales commands (`useAfterSales`) and the arbitration (`useAfterSalesAdmin`) keep one key per slot (`open:{orderId}:{attempt}`, `{command}:{caseId}`, `arbitrate:{caseId}`): a retry with the same payload reuses it, another payload gets a new one. Merchant and rider commands and the merchant's after-sales answers send no key: the backend makes them idempotent by state (a repeat returns the record unchanged), and a 404 or 409 re-reads the list. The merchant's after-sales inbox follows its `merchant.after_sales` signal like the order inbox. A cancel refused with a 409 (the restaurant started the order meanwhile) re-reads the orders and says on the order's card that it can no longer be cancelled, which later reads keep. Another failed cancel shows there only while the order can still be cancelled, since a read may show that it went through after all; the order's next cancel clears either.
 - Adding an item from another restaurant (`409 CART_RESTAURANT_CONFLICT`) opens a dialog: Cancel leaves the cart alone; "Clear cart & add" sends one more `POST /cart` with `replace_cart: true` and the cart ID and version the dialog was opened for, never a separate `DELETE /cart`. A failed switch keeps the dialog, the old cart and the switch's key for a retry; `409 CART_CHANGED` closes the dialog and reads the cart from the primary.
 - An add or a quantity change shows the cart its answer returns, without another read (`applyWrite` in `useCart`). **Clear cart**, a checkout, `409 CART_CHANGED` and an answer that arrives after the page already shows another cart read `GET /cart?latest=true` instead.
 - Order cards load `GET /orders/{id}/history` on demand and again when the order's status changes.

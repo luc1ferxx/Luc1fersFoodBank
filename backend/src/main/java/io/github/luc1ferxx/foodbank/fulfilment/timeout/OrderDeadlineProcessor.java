@@ -147,6 +147,7 @@ public class OrderDeadlineProcessor {
                 retryBackoff,
                 failure
         );
+        metricsService.recordFulfilmentTimeout(deadline.deadlineType(), "failed");
         transactionTemplate.executeWithoutResult(status -> orderDeadlineRepository.reschedule(
                 deadline.id(),
                 now.plus(retryBackoff),

@@ -86,7 +86,8 @@ Kafka listeners, and the outbox publisher's per-event lines ("Failed to publish 
 with the event's relay span in scope. The publisher's run-level lines (backoff, resume) cover many events at once and
 carry the trace id of the scheduled run, whose spans are not exported.
 
-A response whose client went away while it was written (a console's read aborted by its next one, a closed tab) logs
+A response whose client went away while it was written (a console's read aborted by a filter change, a command or a
+reload once it ran 30 s, a closed tab) logs
 one DEBUG line from `ApiExceptionHandler` ("Client went away while the response was written: GET /merchant/orders:
 ...", with the matched route template, never the raw URI) instead of `DefaultHandlerExceptionResolver`'s WARN
 "Ignoring exception, response committed already"; the
@@ -285,8 +286,10 @@ alerts; every dashboard query evaluated.
 - Outbox, Kafka, dead letters: backlog by status, oldest pending age, publish results, consumer lag (max per client
   and per partition), dead letters stored and by replay status.
 - JVM and Tomcat: heap, GC pause share, CPU, platform threads and virtual-thread pinning, connections.
-- Rate limits: `429` refusals per bucket, and in red the requests let through because the rate-limit store failed
-  (above zero means requests went through unchecked, all of them when Redis is down; `OnlineOrderRateLimiterFailingOpen`).
+- Rate limits and password hashing: `429` refusals per bucket, and in red the requests let through because the
+  rate-limit store failed (above zero means requests went through unchecked, all of them when Redis is down;
+  `OnlineOrderRateLimiterFailingOpen`); next to them the password-hash threads (section 16), with the hashes and
+  checks running and waiting against the threads, and in red those refused with `503`.
 - Push signals (SSE): open streams per instance, signals published and delivered per topic, in red the signals lost
   before Redis, next to the streams refused with `429` or `503`, and the subscription stat: the share of the selected
   instances that receive their own push probe (section 13; `OnlineOrderPush*`).
@@ -301,6 +304,7 @@ paid orders reach the merchant inbox within 2 s (section 17).
 | --- | --- | --- |
 | `OnlineOrderTargetDown` | `up{job="onlineorder"} == 0` for 1m | critical |
 | `OnlineOrderHighErrorRate` | 5xx share > 5% for 5m | critical |
+| `OnlineOrderCheckoutErrors` | an instance answered 5xx to > 5% of its checkouts (`POST /payments/checkout`) over 5m, at least 3 of them, for 5m; checkouts are too small a share of all requests for the overall 5% (runbook below) | critical |
 | `OnlineOrderLatencySLOFastBurn` | > 14.4% of requests slower than 500ms over 1h and 5m | critical |
 | `OnlineOrderLatencySLOSlowBurn` | > 6% slower than 500ms over 6h and 30m, for 15m | warning |
 | `OnlineOrderOutboxBacklogStale` / `...Critical` | oldest unpublished event > 2 min / > 15 min, for 5m | warning / critical |
@@ -321,6 +325,7 @@ paid orders reach the merchant inbox within 2 s (section 17).
 | `OnlineOrderRefundCircuitReopening` | one instance has repeatedly reopened its refund circuit over the last five minutes (section 12) | warning |
 | `OnlineOrderRefundGatewaySaturated` | every refund gateway thread was held by a hung call in every 5m window for 10m; no refund is claimed meanwhile (section 12, "A hung gateway") | warning |
 | `OnlineOrderAfterSalesDeadlinesFailing` | after-sales deadlines failed and backed off (`outcome="failed"`) in every 5m window for 15m; their cases stay past their deadline (section 12, "Deadlines") | warning |
+| `OnlineOrderOrderDeadlinesFailing` | order deadlines (accept and payment timeouts) failed to cancel their orders (`onlineorder_fulfilment_timeouts_total{result="failed"}`) in every 5m window for 15m; those orders stay `PAID` or `PLACED` past their timeout (section 12, "Order deadlines") | warning |
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
 | `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-delay`, `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
 | `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
@@ -332,13 +337,13 @@ paid orders reach the merchant inbox within 2 s (section 17).
 On Kubernetes, load the same file into Prometheus (or wrap it in a `PrometheusRule` for the Prometheus Operator) and
 make sure the scrape job is named `onlineorder` or adjust `OnlineOrderTargetDown`.
 
-Validate after editing:
+Validate after editing, with the Prometheus tag of `deploy/observability/docker-compose.yml` (CI reads it from there):
 
 ```sh
 cd deploy/observability/prometheus
-docker run --rm --entrypoint /bin/promtool -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.13.4 check rules alerts.yml
-docker run --rm --entrypoint /bin/promtool -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.13.4 test rules alerts.test.yml
-docker run --rm --entrypoint /bin/promtool -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.13.4 check config prometheus.yml
+docker run --rm --entrypoint /bin/promtool -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.16.0 check rules alerts.yml
+docker run --rm --entrypoint /bin/promtool -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.16.0 test rules alerts.test.yml
+docker run --rm --entrypoint /bin/promtool -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.16.0 check config prometheus.yml
 ```
 
 Fulfilment staffing (docs/fulfilment.md "Provisioning merchants and riders"):
@@ -374,9 +379,10 @@ Rate limiter failing open (`OnlineOrderRateLimiterFailingOpen`, docs/correctness
   failed logins still applies), nor do checkout, payment and the staff commands. The first failure of a route only
   registers its series, so one failure never fires.
 - Where: `sum by (instance, route) (increase(onlineorder_security_rate_limit_store_failure_total[2m]))`, or the
-  dashboard's "Rate limits" row. Every instance failing points at Redis, one instance at its network path. The WARN log
-  "Rate-limit store unavailable for route ... Failing open." carries the exception (connection refused, command
-  timeout, `OOM command not allowed`, `NOPERM`); a script that returned no result counts without a log line.
+  dashboard's "Rate limits and password hashing" row. Every instance failing points at Redis, one instance at its
+  network path. The WARN log "Rate-limit store unavailable for route ... Failing open." carries the exception
+  (connection refused, command timeout, `OOM command not allowed`, `NOPERM`); a script that returned no result counts
+  without a log line.
 - Check Redis: `redis-cli PING`; `INFO memory` (`used_memory` against `maxmemory`; with `maxmemory-policy noeviction`
   a full Redis refuses the script's `HSET`); `redis-cli --latency` and `LATENCY LATEST`; `INFO clients` against
   `maxclients`; and that the application's Redis user may run `EVALSHA` and `EVAL` (`ACL GETUSER <user>`). Redis also
@@ -385,6 +391,25 @@ Rate limiter failing open (`OnlineOrderRateLimiterFailingOpen`, docs/correctness
 - It resolves about 8.5 minutes after the last failure. Nothing needs replaying: the requests let through ran normally.
   Buckets refuse again from the first successful check (a bucket whose key is gone starts full). Do not silence the
   alert with `SECURITY_RATE_LIMIT_ENABLED=false`: that removes the limits for good and hides the next failure.
+
+Checkout failing (`OnlineOrderCheckoutErrors`):
+
+- What it means: one instance answered 5xx to more than 5% of its `POST /payments/checkout` requests over 5 minutes, at
+  least 3 of them, for 5 minutes. Browsing and polling make most of the requests, so `OnlineOrderHighErrorRate` can stay
+  quiet meanwhile, the more so when one instance fails alone.
+- Where: the dashboard's "5xx error ratio by endpoint" and "Checkout results" panels for that instance;
+  `onlineorder_checkout_requests_total{result="failure"}` counts the failures that reached the checkout by `reason`
+  (the exception's class), each with a WARN "Checkout failed: ... reason=...".
+- The 503s, which the client retries with the same `Idempotency-Key`: the WARN "Database busy, answered 503: POST
+  /payments/checkout: ..." is a statement past `lock_timeout` (3 s), usually behind a hot item's stock row (section 14),
+  or past `statement_timeout`; a saturated pool fires `OnlineOrderHikariConnectionTimeouts` too; `STOCK_BUSY` comes from
+  the opt-in hot-item gate (`STOCK_HOT_ITEM_IDS`, section 18) and "Checkout is busy" from the opt-in admission gate
+  (`ADMISSION_ENABLED`, `onlineorder_admission_checkout_rejected_total`, section 17). A pod that cannot issue order
+  numbers (section 9) fails its checkouts and nothing else: after a clock step back of more than
+  `APP_IDS_MAX_CLOCK_BACKWARD` (50ms), until its clock has caught up
+  (`onlineorder_ids_clock_backward_total{outcome="refused"}`; check the node's NTP), and without a worker-id lease
+  (`onlineorder_ids_worker_id` at -1, its database unreachable for longer than the lease TTL), until it holds one again.
+- A 500 is a bug: the ERROR line "Unhandled exception in POST /payments/checkout" carries the trace id (section 1).
 
 ## 3. Container image
 
@@ -738,9 +763,9 @@ minutes (`org.gradle.internal.repository.max.tentatives` and `.initial.backoff`,
 Gradle upgrade, check they still apply against a server that answers `429`, as done for 9.9.2). A job that fails within
 five minutes on `429` or "Could not resolve" from `repo.maven.apache.org` ran no test: rerun the failed job.
 
-Every job of the four workflows has `timeout-minutes: 20`, and a new job gets the same line. The one exception is the
-release's `ci` job: a job that calls a workflow cannot carry the key, and the six jobs it starts have their own. The
-limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
+Every job of the workflows has `timeout-minutes: 20`, and a new job gets the same line. The exceptions are the jobs
+that call a workflow, which cannot carry the key: the release's `ci` job (the six jobs it starts have their own) and
+the rehearsal's `release` job (the release's jobs have theirs). The limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
 of it. No job has run longer than about 10 minutes and a test shard takes 2 to 5, so the limit only ends a hung job,
 which GitHub would otherwise let run for six hours. A job that hits the limit ends as cancelled, not as failed.
 
@@ -756,7 +781,8 @@ pass without a check.
 Other workflows:
 
 - `codeql.yml`: CodeQL `security-extended` for `java-kotlin` (compiled with Gradle) and `javascript-typescript`, on
-  pushes, pull requests and weekly.
+  pushes and pull requests. It has no weekly schedule: GitHub turns a scheduled workflow off after 60 days without
+  activity, its other triggers included (section 6, the rehearsal).
 - `dependency-review.yml`: submits the Gradle dependency graph, then fails pull requests that add dependencies with
   known HIGH or CRITICAL vulnerabilities. Pull requests from forks cannot submit the Gradle graph.
 - Dependabot is off since 2026-11-26: `.github/dependabot.yml` was removed, and its alerts and security updates are
@@ -795,7 +821,9 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
 Every Monday at 05:41 UTC `.github/workflows/release-rehearsal.yml` runs this workflow on `master` as a rehearsal:
 CI, the image build, the Trivy gate and the SBOM, but no login to GHCR, no push, no code-scanning upload and no
 deployment. It fails as the next release would, for example on a HIGH or CRITICAL vulnerability with a fix in one of
-the jar's libraries, before a tag finds it. An Ubuntu fix normally does not fail it, since the image build installs
+the jar's libraries, before a tag finds it. Trivy knows such a fix only once GitHub has reviewed its advisory, which
+can take weeks or months (in December 2026 the Tomcat, pgjdbc and Netty fixes of Spring Boot 4.2.1 were not reviewed
+yet), so take each Spring Boot patch release when it ships rather than waiting for the rehearsal to fail. An Ubuntu fix normally does not fail it, since the image build installs
 the published ones (section 3); so a green rehearsal says nothing about the image already released, whose packages
 are those of the day it was built. GitHub mails a failed scheduled run to whoever last changed the `cron` line. In a
 public repository it turns a scheduled workflow off after 60 days without activity, with every other trigger of that
@@ -842,7 +870,9 @@ holds the dependency back. `h2.version` there is not a security patch (H2 2.4.24
 
 Since Spring Boot 4.1.2 (2026-11-26) the Tomcat, Jackson 3 and Jackson 2 overrides and the pgjdbc version are gone:
 it manages Tomcat 11.0.27, Jackson 3.1.7 / 2.21.7 and pgjdbc 42.7.14 itself. Spring Boot 4.2.0 (2026-11-26) manages
-H2 2.5.252, which no longer has the 2.4.240 regression, so `h2.version` is gone too. What is left is lz4-java
+H2 2.5.252, which no longer has the 2.4.240 regression, so `h2.version` is gone too. Spring Boot 4.2.1 (2026-12-18)
+manages Tomcat 11.0.30, pgjdbc 42.7.15 and Netty 4.2.22.Final, with security fixes the scan could not report yet (the
+rehearsal paragraph above), and still kafka-clients 4.4.0. What is left is lz4-java
 (1.14.1; kafka-clients 4.4.0 still asks for 1.11.2, below the fixed 1.11.4) and, since the scan stopped the v0.1.0
 release on 2026-11-26, snappy-java (1.1.10.12; kafka-clients 4.4.0 asks for 1.1.10.7, which has CVE-2026-108106 and
 CVE-2026-93451, both HIGH and fixed in 1.1.10.9). Neither codec is in use: no producer sets `compression.type`.
@@ -1891,6 +1921,28 @@ WHERE deadline_at < (now() AT TIME ZONE 'UTC') - INTERVAL '5 minutes'
 ORDER BY deadline_at;
 ```
 
+**Order deadlines** (`OnlineOrderOrderDeadlinesFailing`). The fulfilment deadline poller cancels a `PAID` order no
+merchant accepted in time (`ACCEPT`, `MERCHANT_TIMEOUT`) and a `PLACED` order nobody paid (`PAYMENT`,
+`PAYMENT_TIMEOUT`; docs/fulfilment.md). A deadline whose cancel rolled back (WARN "Order deadline <type> for order <id>
+failed (attempt N); retrying in ..." with the exception) is tried again after `deadline-poller.retry-backoff` (30s),
+with no limit on the tries, and `onlineorder_fulfilment_timeouts_total{result="failed"}` counts every try. A lock
+timeout clears on its own; failures that last 15 minutes point at the cancel path itself: the cancellation refund of a
+paid order (above), the stock it gives back (section 14) or its `order.cancelled` event (one that breaks its schema
+raises `OnlineOrderEventSchemaViolations` as well). Meanwhile an `ACCEPT` deadline's order stays `PAID`, neither
+cancelled nor refunded, and its merchant can still accept it; a `PAYMENT` deadline's order stays `PLACED` and keeps its
+stock. A customer's cancel, a merchant's reject and an admin's cancel of such an order take the same path, so they fail
+too when that path is the cause. Each try moves `due_at` on, so the failing deadlines are found by their attempts:
+
+```sql
+SELECT order_id, deadline_type, due_at, attempts, last_error
+FROM order_deadlines
+WHERE attempts > 0
+ORDER BY attempts DESC;
+```
+
+Fix the cause; the next try fires the deadline, or drops it if the order has moved on meanwhile. A poller that is off
+or stopped counts nothing, so it raises no alert.
+
 **Arbitration queue.** `GET /admin/after-sales` lists `IN_ARBITRATION` cases by default (another status with
 `?status=`, any letter case; 400 for an unknown status), the nearest deadline first. A case nobody arbitrates within
 `arbitration-timeout` (72h) is refunded the amount requested. `POST /admin/after-sales/{caseId}/arbitrate` takes an
@@ -2347,12 +2399,16 @@ workers to the smaller of that value and the CPU count, and a negative value fai
 at 32 places per CPU, so a 2-CPU pod takes 66 passwords at the default and 65 with one worker. A lower cap
 can make logins wait longer. One more is refused at once: the login, the signup or the staff
 provisioning answers `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and logs "Password hashing busy, answered 503:
-..." (section 1), and no account is written and no failed attempt counted. A login and a signup hold no pooled
-connection while they wait for a thread (the signup hashes before its transaction begins, and the login's check runs
-in none); an admin's staff provisioning hashes inside its transaction and holds one. `load-tests/stock-race.js`,
-whose buyers all sign in at the same moment, repeats a sign-in that got this `503`.
+..." (section 1), and no account is written and no failed attempt counted. The pool's meters are there with
+admission on or off: `onlineorder_password_hash_threads` (the thread limit, which admission lowers under pressure,
+section 17), `onlineorder_password_hash_active` and `onlineorder_password_hash_waiting` (hashes and checks running
+and queued) and `onlineorder_password_hash_rejected_total` (the refusals); the dashboard plots them in
+"Password-hash threads". A login and a signup hold no pooled connection while they wait for a thread (the signup
+hashes before its transaction begins, and the login's check runs in none); an admin's staff provisioning hashes
+inside its transaction and holds one. `load-tests/stock-race.js`, whose buyers all sign in at the same moment,
+repeats a sign-in that got this `503`.
 
-What still pins: Tomcat 11.0.27 waits with `Object.wait` inside `synchronized` when a request body has not fully
+What still pins: Tomcat 11.0.30 waits with `Object.wait` inside `synchronized` when a request body has not fully
 arrived as the application reads it, or when the socket's send buffer is full because the client reads slowly, and
 kafka-clients waits the same way for topic metadata it does not have yet (up to `KAFKA_PRODUCER_MAX_BLOCK_MS`, 5s)
 when an admin replays a dead letter. JDK 21 lends the pod an extra carrier for each such wait, up to 256 carriers
@@ -2515,7 +2571,7 @@ client rendering or missing rows. Keep clocks synchronized across instances.
 
 | Alert | Trigger and action |
 | --- | --- |
-| `OnlineOrderMerchantReceiptSlow` | Over five minutes fewer than 95% arrived within two seconds, with at least 20 estimated observations, sustained for two minutes. Compare consumer lag, oldest unpublished event age, DB waits and hash worker utilization. |
+| `OnlineOrderMerchantReceiptSlow` | Over five minutes fewer than 95% arrived within two seconds, with at least 20 estimated observations, sustained for two minutes. Compare consumer lag, oldest unpublished event age, DB waits and the password-hash threads (`onlineorder_password_hash_active` and `onlineorder_password_hash_waiting` against `onlineorder_password_hash_threads`). |
 | `OnlineOrderMerchantReceiptMissing` | At least one payment captured over a minute ago still without a visible merchant row (one with `paid_at`) in the latest samples for a minute. Inspect the primary and consumer, even when the timer is quiet. |
 | `OnlineOrderMerchantReceiptProbeStale` | An instance has no successful sample in over 120 seconds for a minute. Check the scheduler and primary before relying on the count. |
 
@@ -2597,8 +2653,9 @@ one hash worker (up to the ceiling). So a login backlog holds the hash workers w
 2-CPU pod that is the floor of one, on purpose: one more busy worker there is half the CPU) but no longer holds back
 the checkout limit, which below 70% CPU follows only the pool and the consumers.
 A missing lag or pool metric contributes zero. The limits are local to each JVM and may diverge. Track
-`onlineorder_admission_hash_workers`, `onlineorder_admission_hash_waiting`, `onlineorder_admission_checkout_limit`
-and `onlineorder_admission_checkout_rejected_total` alongside login P99, successful orders per second and receipts.
+`onlineorder_password_hash_threads` (the hash workers, section 16), `onlineorder_password_hash_waiting`,
+`onlineorder_admission_checkout_limit` and `onlineorder_admission_checkout_rejected_total` alongside login P99,
+successful orders per second and receipts.
 Compare [local measurements](checkout-benchmarks.md) before changing defaults. To disable, unset the flag and restart.
 
 ## 18. Optional controls and failover exercises

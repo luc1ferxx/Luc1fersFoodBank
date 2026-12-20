@@ -1,5 +1,6 @@
 import type { CurrentUser } from "../api/dto";
 import type { SessionStatus } from "../hooks/useSession";
+import { Alert } from "./Alert";
 
 const sessionLabel = (user: CurrentUser | null, status: SessionStatus) => {
   if (user) {
@@ -17,10 +18,12 @@ const sessionLabel = (user: CurrentUser | null, status: SessionStatus) => {
 interface TopBarProps {
   user: CurrentUser | null;
   status: SessionStatus;
+  /** The session's error, shown here while signed in: only a failed sign-out sets one then. */
+  error: string;
   onLogout: () => void;
 }
 
-export function TopBar({ user, status, onLogout }: TopBarProps) {
+export function TopBar({ user, status, error, onLogout }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand-block">
@@ -38,6 +41,7 @@ export function TopBar({ user, status, onLogout }: TopBarProps) {
         <div>
           <strong>{sessionLabel(user, status)}</strong>
           <span>{user ? user.email : "Public restaurant and menu browsing stays available."}</span>
+          {user ? <Alert tone="danger">{error}</Alert> : null}
         </div>
         {user ? (
           <button className="ghost-button" type="button" onClick={onLogout}>

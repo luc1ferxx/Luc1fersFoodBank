@@ -5,10 +5,12 @@ polled every 10-15 seconds. Now the server pushes **change signals** over Server
 ([ADR 0003](adr/0003-push-signals.md), `io.github.luc1ferxx.foodbank.push`): a signal only says "this list of yours
 changed", and the client answers it by reading the REST endpoint it already uses, at most once a second per topic
 (`PUSH_SIGNAL_COALESCE_MS`: the first signal of a quiet second reads at once, the rest of that second fold into one
-read when it ends). Signals carry no data, so a lost or duplicated one costs a late or an extra read, never a wrong
-screen, and the REST reads (with their access checks, read-replica rules and stale-response handling) stay the only
-source of data. The consoles keep polling, every 60 seconds while their stream is open and at the old interval while
-it is not.
+read when it ends). A signal or a poll does not abort a read still running: it owes one more read, started when that
+one answers or fails, so reads slower than a second still finish during a burst (only a read that has run for 30 s,
+`STALE_READ_MS`, as on a hung connection, is aborted and read again). Signals carry no data, so a lost or
+duplicated one costs a late or an extra read, never a wrong screen, and the REST reads (with their access checks,
+read-replica rules and stale-response handling) stay the only source of data. The consoles keep polling, every 60
+seconds while their stream is open and at the old interval while it is not.
 
 `GET /events/stream` (session login, `text/event-stream`, servlet async: an open stream holds a connection but no
 thread) sends, exactly:

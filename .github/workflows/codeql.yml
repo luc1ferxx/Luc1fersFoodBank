@@ -1,12 +1,12 @@
 name: CodeQL
 
+# No schedule: GitHub turns a public repository's scheduled workflow off after 60 days without activity, push and
+# pull-request triggers included, and every change is analysed here anyway.
 on:
   push:
     branches:
       - master
   pull_request:
-  schedule:
-    - cron: "27 4 * * 1"
 
 permissions:
   contents: read

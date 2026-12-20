@@ -73,8 +73,9 @@ The test suite covers:
   and on a real Redis the capacity, the refusal with `Retry-After`, the refill, separate buckets per login, address
   and route, and the key's expiry (`RateLimitingFilterRedisIntegrationTests`)
 - password hashing off the request threads: hashes and checks on the encoder's own platform threads while the callers
-  wait without keeping their carriers, the refusal at once when every thread hashes and the queue is full, an
-  interrupted waiter and the close (`OffCarrierPasswordEncoderTests`); a real login checked on a `password-hash-N`
+  wait without keeping their carriers, the refusal at once when every thread hashes and the queue is full, the
+  pool's meters at that moment (busy threads, full queue, one refusal), an interrupted waiter and the close
+  (`OffCarrierPasswordEncoderTests`); a real login checked on a `password-hash-N`
   thread and in no transaction, a signup hashing before its transaction begins, and busy hashing answered `503` with
   `Retry-After`: a login with a known or an unknown email, a locked or a disabled account's and the first one after a
   start, each without a session or a counted failed attempt, and a signup, which creates no account

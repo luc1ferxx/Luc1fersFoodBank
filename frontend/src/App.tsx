@@ -121,7 +121,12 @@ function App() {
 
   return (
     <div className="app-shell">
-      <TopBar user={session.user} status={session.status} onLogout={session.logout} />
+      <TopBar
+        user={session.user}
+        status={session.status}
+        error={session.error}
+        onLogout={session.logout}
+      />
       <Workspaces
         key={session.user?.email ?? "guest"}
         session={session}

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
@@ -159,14 +160,36 @@ class AnonymousSessionStoreTests {
 
 
     /**
-     * No converter writes XML: Spring MVC's sendError(406) reaches the error page too, and Spring Boot's error controller
-     * answers the status without a body, since it cannot write XML either.
+     * No converter reads YAML either: Spring's own YAML converter, which WebConfig removes, read it without the
+     * application's Jackson settings (camelCase names, a fraction cut to a whole number, no 1 MiB limit).
      */
     @Test
-    void anonymousGet_thatAcceptsNoMediaTypeTheApiWrites_shouldGet406() {
+    void anonymousPost_inYaml_shouldGet415() {
+        HttpHeaders headers = browserHeaders();
+        headers.setContentType(MediaType.APPLICATION_YAML);
+
+        EntityExchangeResult<String> response = restTestClient.post()
+                .uri(url("/signup"))
+                .headers(requestHeaders -> requestHeaders.addAll(headers))
+                .body("email: yaml-" + System.nanoTime() + "@example.com\npassword: demo123\n")
+                .exchange()
+                .returnResult(String.class);
+
+        Assertions.assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE, response.getStatus());
+        assertNoSessionCreated(response);
+    }
+
+
+    /**
+     * No converter writes XML or YAML: Spring MVC's sendError(406) reaches the error page too, and Spring Boot's error
+     * controller answers the status without a body, since it cannot write either.
+     */
+    @ParameterizedTest
+    @CsvSource({"/restaurants/menu, application/xml", "/restaurants, application/yaml"})
+    void anonymousGet_thatAcceptsNoMediaTypeTheApiWrites_shouldGet406(String path, String accept) {
         EntityExchangeResult<String> response = restTestClient.get()
-                .uri(url("/restaurants/menu"))
-                .accept(MediaType.APPLICATION_XML)
+                .uri(url(path))
+                .accept(MediaType.parseMediaType(accept))
                 .exchange()
                 .returnResult(String.class);
 

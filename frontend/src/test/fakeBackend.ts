@@ -562,13 +562,22 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
     [
       "POST",
       /^\/orders\/(\d+)\/cancel$/,
-      protectedRoute((_request, match) => {
+      protectedRoute((request, match) => {
+        if (request.headers.get("Idempotency-Key") === null) {
+          return apiError(400, "Missing request header 'Idempotency-Key'", { code: "BAD_REQUEST" });
+        }
         const order = state.orders.find((item) => item.id === idParam(match));
         if (!order) {
           return apiError(404, "Order not found");
         }
         const wasPaid = order.status === "PAID" || order.status === "ACCEPTED";
+        // OrderStateMachine's CUSTOMER_CANCEL; a cancelled order answers unchanged.
         if (order.status !== "CANCELLED") {
+          if (!["PLACED", "PAID", "ACCEPTED"].includes(order.status)) {
+            return apiError(409, `Invalid order status transition: ${order.status} -> CANCELLED`, {
+              code: "CONFLICT",
+            });
+          }
           recordStatusChange(order.id, order.status, "CANCELLED", "CUSTOMER");
         }
         order.status = "CANCELLED";

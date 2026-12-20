@@ -11,8 +11,8 @@ on:
 permissions:
   contents: read
 
-# Every job with steps, here and in the other workflows, has timeout-minutes: 20 (release.yml's ci job calls this file
-# and cannot carry the key). No job has run longer than about 10 minutes (a test shard takes 2 to 5), so the limit only
+# Every job with steps, here and in the other workflows, has timeout-minutes: 20 (a job that calls a workflow, such as
+# release.yml's ci job, which calls this file, cannot carry the key). No job has run longer than about 10 minutes (a test shard takes 2 to 5), so the limit only
 # ends a hung job, which GitHub would otherwise let run for six hours.
 jobs:
   frontend-build:
@@ -196,10 +196,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Prometheus rules, rule tests and config
         run: |
+          # The promtool of the Prometheus the observability stack runs, so the two tags cannot drift apart.
+          image=$(grep -oE 'prom/prometheus:v[0-9.]+' deploy/observability/docker-compose.yml)
           promtool() {
             docker run --rm --entrypoint /bin/promtool \
               -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
-              -w /etc/prometheus prom/prometheus:v3.13.4 "$@"
+              -w /etc/prometheus "$image" "$@"
           }
           promtool check rules alerts.yml
           promtool test rules alerts.test.yml

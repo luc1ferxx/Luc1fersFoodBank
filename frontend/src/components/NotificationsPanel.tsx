@@ -37,10 +37,10 @@ export function NotificationsPanel({
             Auto-refresh
           </label>
           <Alert tone="danger">{notifications.error}</Alert>
-          {notifications.loading ? (
+          {notifications.loading || (!notifications.loaded && !notifications.error) ? (
             <div className="loading-row">Loading notifications...</div>
           ) : null}
-          {notifications.notifications.length === 0 ? (
+          {!notifications.loaded ? null : notifications.notifications.length === 0 ? (
             <div className="empty-state">
               No notifications yet. They may lag checkout or status updates.
             </div>

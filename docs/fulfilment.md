@@ -307,9 +307,12 @@ and goes back to the dead-letter topic; a replay after the customer cancelled as
 
 Metrics: `onlineorder.fulfilment.merchant.decisions{decision=accepted|rejected|timeout}`,
 `onlineorder.fulfilment.merchant.orders_received{staffing=staffed|unstaffed}`,
-`onlineorder.fulfilment.timeouts{type=accept|payment,result=cancelled|skipped}`,
+`onlineorder.fulfilment.timeouts{type=accept|payment,result=cancelled|skipped|failed}`,
 `onlineorder.fulfilment.dispatch.assignments{result=assigned|duplicate|cancelled|no_rider_attempt}`. `no_rider_attempt`
-counts attempts, not orders: with no active rider each listener retry and each DLT replay counts once more.
+counts attempts, not orders: with no active rider each listener retry and each DLT replay counts once more. `failed`
+counts tries too: a deadline whose cancel rolled back counts once per try, every `retry-backoff`, until it fires or a
+later event of its order deletes it (`OnlineOrderOrderDeadlinesFailing`, docs/operations.md section 12, "Order
+deadlines").
 
 Capacity: with Kafka on, the app runs 10 listener containers (the 6 fulfilment listeners, the 2 after-sales listeners on
 `after-sales-events`, notifications, the DLT). At the default concurrency of 3 that is 30 consumer threads, against 6

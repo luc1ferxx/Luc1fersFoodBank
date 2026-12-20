@@ -149,7 +149,7 @@ BASE_URL=$BASE MANAGEMENT_URL=$MGMT VUS=$WARMUP_VUS USER_COUNT=$WARMUP_VUS DURAT
   k6 run --quiet --no-usage-report "$HERE/../order-flow.js" > "$O/warm.k6.log" 2>&1
 echo "warmup_k6_exit=$?" >> "$O/run.txt"
 
-METRICS='^(onlineorder_admission_[a-z_]+|onlineorder_fulfilment_merchant_[a-z_]+|onlineorder_outbox_oldest_pending_age_seconds|kafka_consumer_fetch_manager_records_lag_max|jvm_info|system_cpu_count|system_cpu_usage|process_cpu_(usage|time_ns_total)|jvm_threads_(live|peak|daemon)_threads|jvm_memory_used_bytes|jvm_gc_pause_seconds_(count|sum)|hikaricp_connections_(pending|active|timeout_total)|hikaricp_connections_acquire_seconds_(bucket|count|sum)|http_server_requests_seconds_(count|sum)|tomcat_threads_(busy|current)_threads)[{ ]'
+METRICS='^(onlineorder_admission_[a-z_]+|onlineorder_password_hash_[a-z_]+|onlineorder_fulfilment_merchant_[a-z_]+|onlineorder_outbox_oldest_pending_age_seconds|kafka_consumer_fetch_manager_records_lag_max|jvm_info|system_cpu_count|system_cpu_usage|process_cpu_(usage|time_ns_total)|jvm_threads_(live|peak|daemon)_threads|jvm_memory_used_bytes|jvm_gc_pause_seconds_(count|sum)|hikaricp_connections_(pending|active|timeout_total)|hikaricp_connections_acquire_seconds_(bucket|count|sum)|http_server_requests_seconds_(count|sum)|tomcat_threads_(busy|current)_threads)[{ ]'
 (while :; do
   t=$(date +%s)
   # Only a whole scrape is kept: summarize.py would read a metric missing from one cut off at 2 s as 0.

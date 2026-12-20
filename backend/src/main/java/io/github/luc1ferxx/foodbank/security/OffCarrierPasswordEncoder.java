@@ -2,6 +2,9 @@ package io.github.luc1ferxx.foodbank.security;
 
 
 import io.github.luc1ferxx.foodbank.exception.PasswordHashingBusyException;
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 
@@ -12,6 +15,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 
@@ -40,6 +44,7 @@ public final class OffCarrierPasswordEncoder implements PasswordEncoder, AutoClo
 
     private final PasswordEncoder delegate;
     private final ThreadPoolExecutor pool;
+    private final LongAdder rejected = new LongAdder();
 
 
     public OffCarrierPasswordEncoder(PasswordEncoder delegate, int threadLimit) {
@@ -71,6 +76,26 @@ public final class OffCarrierPasswordEncoder implements PasswordEncoder, AutoClo
                 }, new ThreadPoolExecutor.AbortPolicy());
         // Idle threads end after a minute; an application that hashes nothing (most test contexts) holds none.
         this.pool.allowCoreThreadTimeOut(true);
+    }
+
+
+    /**
+     * The pool's meters, with admission on or off. AppConfig registers them on the encoder it builds, not through a
+     * MeterBinder bean, so they read this pool whatever type the bean is declared or wrapped as.
+     */
+    public void registerMeters(MeterRegistry meters) {
+        Gauge.builder("onlineorder.password.hash.threads", pool, ThreadPoolExecutor::getMaximumPoolSize)
+                .description("Most password hashes and checks that run at once (AdaptiveAdmission may lower it)")
+                .register(meters);
+        Gauge.builder("onlineorder.password.hash.active", pool, ThreadPoolExecutor::getActiveCount)
+                .description("Password hashes and checks running")
+                .register(meters);
+        Gauge.builder("onlineorder.password.hash.waiting", pool, executor -> executor.getQueue().size())
+                .description("Password hashes and checks waiting for a thread")
+                .register(meters);
+        FunctionCounter.builder("onlineorder.password.hash.rejected", rejected, LongAdder::doubleValue)
+                .description("Password hashes and checks refused (503): every thread busy and the queue full")
+                .register(meters);
     }
 
 
@@ -137,6 +162,7 @@ public final class OffCarrierPasswordEncoder implements PasswordEncoder, AutoClo
         try {
             result = pool.submit(hash::get);
         } catch (RejectedExecutionException ex) {
+            rejected.increment();
             throw new PasswordHashingBusyException(
                     "No password-hash thread took the hash: their queue is full, or the encoder is closed", ex);
         }

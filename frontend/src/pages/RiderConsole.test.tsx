@@ -265,12 +265,14 @@ describe("rider console", () => {
     renderApp();
 
     const delivery = await deliveryCard(5);
+    const regions = screen.getAllByRole("status");
     setRiderActive(backend, false);
     act(() => {
       vi.advanceTimersByTime(RIDER_POLL_MS);
     });
 
-    expect(await screen.findByText(DEACTIVATED)).toBeInTheDocument();
+    // In a live region that was in the page before it, so screen readers announce it.
+    expect(regions).toContain((await screen.findByText(DEACTIVATED)).closest('[role="status"]'));
     expect(screen.queryByRole("alert")).toBeNull();
     // What was on screen stays, but nothing can be done with it.
     expect(within(delivery).getByRole("button", { name: "Picked up" })).toBeDisabled();

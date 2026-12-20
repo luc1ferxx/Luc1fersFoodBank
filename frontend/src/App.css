@@ -250,6 +250,12 @@ button:disabled {
   color: #244762;
 }
 
+/* An empty status region stays in the accessibility tree but out of the flow, where a flex or
+   grid gap would space it (display: contents can drop it from that tree). */
+.alert-region:empty {
+  position: absolute;
+}
+
 .restaurant-rail {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

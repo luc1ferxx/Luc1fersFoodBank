@@ -58,9 +58,8 @@ public final class AdaptiveAdmission implements WebMvcConfigurer, HandlerInterce
         hashCeiling = encoder.concurrency();
         checkoutCeiling = Math.max(1, connections * 3 / 4);
         slots = new CheckoutSlots(checkoutCeiling);
+        // The hash pool's own meters (onlineorder.password.hash.*) show the worker limit this class moves.
         meters.gauge("onlineorder.admission.checkout.waiting", slots, CheckoutSlots::getQueueLength);
-        meters.gauge("onlineorder.admission.hash.workers", encoder, OffCarrierPasswordEncoder::concurrency);
-        meters.gauge("onlineorder.admission.hash.waiting", encoder, OffCarrierPasswordEncoder::waiting);
         meters.gauge("onlineorder.admission.checkout.limit", slots, s -> s.limit);
         refusals = meters.counter("onlineorder.admission.checkout.rejected");
     }

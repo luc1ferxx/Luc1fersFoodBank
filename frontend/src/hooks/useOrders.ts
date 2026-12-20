@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createIdempotencyKey, isAbortError } from "../api/client";
+import { ApiError, createIdempotencyKey, isAbortError } from "../api/client";
 import type { CurrentUser, Order, OrderStatus } from "../api/dto";
 import { cancelOrder, getOrders } from "../api/endpoints";
-import { errorCopy } from "../lib/format";
+import { errorCopy, errorCopyWith } from "../lib/format";
+import { withEntry, withoutEntry } from "../lib/maps";
 import { useLatestRequest } from "./useLatestRequest";
 
 export const CANCELLABLE_STATUSES: ReadonlySet<OrderStatus> = new Set<OrderStatus>([
@@ -16,8 +17,14 @@ export function useOrders(
   { onOrderChanged }: { onOrderChanged?: () => void } = {},
 ) {
   const [orders, setOrders] = useState<Order[]>([]);
+  // Until a read answers, the panel shows neither orders nor an empty list.
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Why an order's cancel failed, by order id, until that order's next cancel (cancelErrorOf).
+  const [cancelErrors, setCancelErrors] = useState<
+    ReadonlyMap<number, { message: string; refused: boolean }>
+  >(new Map());
   const [cancelingOrderId, setCancelingOrderId] = useState<number | null>(null);
   // One Idempotency-Key per order until its cancel succeeds, so retries are deduplicated.
   const cancelKeysRef = useRef(new Map<number, string>());
@@ -29,6 +36,7 @@ export function useOrders(
       .then((data) => {
         if (!signal.aborted) {
           setOrders(data);
+          setLoaded(true);
           setError("");
         }
       })
@@ -59,7 +67,7 @@ export function useOrders(
       const key = cancelKeysRef.current.get(order.id) ?? createIdempotencyKey();
       cancelKeysRef.current.set(order.id, key);
       setCancelingOrderId(order.id);
-      setError("");
+      setCancelErrors((current) => withoutEntry(current, order.id));
 
       return cancelOrder(order.id, key)
         .then((updatedOrder) => {
@@ -72,8 +80,20 @@ export function useOrders(
           void load();
           onOrderChanged?.();
         })
-        .catch((requestError: unknown) => {
-          setError(errorCopy(requestError, "Unable to cancel order."));
+        .catch(async (requestError: unknown) => {
+          const refused = requestError instanceof ApiError && requestError.status === 409;
+          if (refused) {
+            // The order moved on meanwhile (the restaurant started it): read it as it is now.
+            await load();
+          }
+          setCancelErrors((current) =>
+            withEntry(current, order.id, {
+              message: refused
+                ? errorCopyWith(requestError, "This order can no longer be cancelled.")
+                : errorCopy(requestError, "Unable to cancel order."),
+              refused,
+            }),
+          );
         })
         .finally(() => {
           setCancelingOrderId(null);
@@ -82,7 +102,22 @@ export function useOrders(
     [load, onOrderChanged],
   );
 
-  return { orders, loading, error, cancelingOrderId, load, reload, cancel };
+  /**
+   * Why the order's last cancel failed. A refusal (409) stays true, so it stays; another failure
+   * shows only while the order can still be cancelled, since a read may show that the cancel went
+   * through after all (its answer was lost) or that the restaurant took the order meanwhile.
+   */
+  const cancelErrorOf = useCallback(
+    (order: Order) => {
+      const failure = cancelErrors.get(order.id);
+      return failure && (failure.refused || CANCELLABLE_STATUSES.has(order.status))
+        ? failure.message
+        : "";
+    },
+    [cancelErrors],
+  );
+
+  return { orders, loaded, loading, error, cancelErrorOf, cancelingOrderId, load, reload, cancel };
 }
 
 export type OrdersState = ReturnType<typeof useOrders>;

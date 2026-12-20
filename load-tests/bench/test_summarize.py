@@ -33,9 +33,9 @@ class SummaryTests(unittest.TestCase):
     def test_admission_defaults_and_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, 'prom.txt')
-            path.write_text('''9 onlineorder_admission_hash_workers 1
-10 onlineorder_admission_hash_workers 8
-11 onlineorder_admission_hash_workers 6
+            path.write_text('''9 onlineorder_password_hash_threads 1
+10 onlineorder_password_hash_threads 8
+11 onlineorder_password_hash_threads 6
 10 onlineorder_admission_checkout_rejected_total 12
 11 onlineorder_admission_checkout_rejected_total 14
 10 onlineorder_fulfilment_merchant_receipts_overdue NaN
@@ -46,6 +46,13 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(2, actual['refused_delta'])
             self.assertEqual(4, actual['overdue_peak'])
             self.assertTrue(math.isnan(actual['min_slots']))
+
+    def test_reads_the_hash_threads_of_runs_from_before_the_pools_own_meters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'prom.txt')
+            path.write_text('10 onlineorder_admission_hash_workers 8\n11 onlineorder_admission_hash_workers 6\n')
+            actual = prom_stats(path, 10, 12)
+            self.assertEqual((6, 8), (actual['min_hash'], actual['max_hash']))
 
     def test_cpu_denominator_includes_other_threads_and_excludes_out_of_window_samples(self):
         def sample(second, name, user, system):
