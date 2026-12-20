@@ -71,6 +71,32 @@ final database checks passed. This includes a second broker failure exercise whe
 reached the merchant check 82 ms after the replication requirement was restored. That interval excludes
 the outage. JAR SHA-256 prefix `f2aef70233dc63c7`.
 
+## Takeover with a 15 s consumer session timeout, 2026-12-19
+
+```sh
+(cd backend && ./gradlew bootJar -x buildFrontend -x syncFrontendBuild --no-daemon)
+python3 -B load-tests/resilience/run.py <label> --partitions 6 --only kafka rebalance
+python3 -B load-tests/resilience/run.py <other-label> --partitions 3 --only kafka rebalance
+```
+
+The takeovers above waited for the Kafka client's default session timeout of 45 s: a killed instance sends no
+more heartbeats, and the broker hands its partitions to the other members only once its session has expired. The
+consumers now use 15 s (`KAFKA_CONSUMER_SESSION_TIMEOUT_MS`, [docs/operations.md](operations.md) section 4,
+"Environment", which also lists what it costs). The same exercise, one run each, measured from the kill to the
+last check as above:
+
+| Partitions | Session timeout | Takeover |
+| ---: | ---: | ---: |
+| 6 | 45 s (2026-12-12) | 47.246 s |
+| 6 | 15 s | 15.052 s |
+| 3 | 45 s (2026-12-12) | 46.358 s |
+| 3 | 15 s | 15.243 s |
+
+A takeover still waits for the session to expire, 12-15 s after the kill, since the last heartbeat (every 3 s)
+came before it. Both runs also passed the broker failure exercise, whose leader change the probe observed after
+9.907 s and 13.929 s, and ended with the merchant group fully assigned, lag zero and no unpublished event, dead
+letter or missing receipt. JAR SHA-256 prefix `34ae162c4cfeb37c`.
+
 ## Finding the admission limit
 
 The same three application instances share 30 database connections. Every instance admits at most

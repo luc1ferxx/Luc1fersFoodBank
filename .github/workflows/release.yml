@@ -1,12 +1,15 @@
 name: Release
 
 # v* tag or manual run: CI -> image build -> Trivy gate -> SBOM -> push to GHCR, then staging -> production when the
-# repository variable DEPLOY_ENABLED is true.
+# repository variable DEPLOY_ENABLED is true. release-rehearsal.yml calls it on master every week (event schedule):
+# that run stops after the SBOM, without pushing, uploading to code scanning or deploying, and fails as the next
+# release would, for example on a fixable vulnerability in one of the jar's libraries.
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -87,8 +90,9 @@ jobs:
           format: table
           exit-code: "1"
 
+      # The rehearsal writes no report (and so uploads none): code scanning keeps the alerts of what was released.
       - name: Scan report for code scanning
-        if: always()
+        if: always() && github.event_name != 'schedule'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.75.0
@@ -125,6 +129,7 @@ jobs:
           upload-release-assets: false
 
       - uses: docker/login-action@v4
+        if: github.event_name != 'schedule'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -137,6 +142,7 @@ jobs:
       # later run could use.
       - name: Push image
         id: push
+        if: github.event_name != 'schedule'
         uses: docker/build-push-action@v7
         with:
           context: backend
@@ -148,6 +154,7 @@ jobs:
           provenance: mode=max
 
       - name: Summary
+        if: github.event_name != 'schedule'
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -155,10 +162,10 @@ jobs:
 
   # Deployment is opt-in: set the repository variable DEPLOY_ENABLED to true once a cluster exists. A job that names
   # an environment records a deployment on GitHub as soon as it starts, even when it applies nothing, so without the
-  # variable both deploy jobs are skipped and the release ends with the pushed image.
+  # variable both deploy jobs are skipped and the release ends with the pushed image. The scheduled run pushes none.
   deploy-staging:
     needs: publish-image
-    if: vars.DEPLOY_ENABLED == 'true'
+    if: vars.DEPLOY_ENABLED == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:

@@ -23,7 +23,8 @@ import java.time.ZoneOffset;
 public final class MerchantReceiptMonitor {
     static final String MISSING = "onlineorder.fulfilment.merchant.receipts.overdue";
     static final String LAST_SUCCESS = "onlineorder.fulfilment.merchant.receipts.last.success.seconds";
-    // Past a consumer group takeover (about 47 s) and the inbox timer's largest bucket (30 s): stuck or lost, not slow.
+    // Past a consumer group takeover (about 15 s; 47 s at the Kafka client's default session timeout) and the inbox
+    // timer's largest bucket (30 s): stuck or lost, not slow.
     private static final Duration MISSING_AFTER = Duration.ofSeconds(60);
 
     private final JdbcTemplate jdbc;

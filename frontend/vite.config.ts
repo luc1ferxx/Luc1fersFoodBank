@@ -14,6 +14,13 @@ export default defineConfig({
     emptyOutDir: true,
     // The backend only permits anonymous GETs for /static/** among hashed assets.
     assetsDir: "static",
+    rolldownOptions: {
+      output: {
+        // React and the other packages in a chunk of their own, whose hashed name changes only when they do: browsers
+        // keep /static/ files for a year, so a release that changes only the app's code does not send React again.
+        codeSplitting: { groups: [{ name: "vendor", test: /node_modules/ }] },
+      },
+    },
   },
   server: {
     port: 3000,
