@@ -99,7 +99,9 @@ store's) is logged once at ERROR by `RequestTraceFilter`, with its stack trace a
 matched), and the response is the container's `500` ([docs/api.md](api.md)). Tomcat then logs the same stack trace
 again ("Servlet.service() for servlet [dispatcherServlet] ... threw exception") without a trace id, because the
 observation filter has closed the request's scope by then; search for the first line. A client that went away is
-not logged there.
+not logged there, nor is a request Tomcat rejects itself, a body or parameters it cannot read (`BadRequestException`,
+`InvalidParameterException`): Tomcat answers it `400`, or `413` for a form over its size limit, and logs it at DEBUG
+only.
 
 A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
 read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
@@ -790,11 +792,15 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
    `overlays/prod`. Configure the `production` environment with required reviewers so the job waits for an approval,
    and give it its own `KUBE_CONFIG`.
 
-Every Monday at 05:41 UTC the workflow also runs on `master` from its schedule, as a rehearsal: CI, the image build,
-the Trivy gate and the SBOM, but no login to GHCR, no push and no deployment. It fails as the next release would, for
-example on a HIGH or CRITICAL fix that Ubuntu or a library published since the last release, before a tag finds it.
-GitHub mails a failed scheduled run to whoever last changed the workflow's `cron` line, and turns the schedule off
-after 60 days without activity in the repository (Actions > Release > Enable workflow turns it on again).
+Every Monday at 05:41 UTC `.github/workflows/release-rehearsal.yml` runs this workflow on `master` as a rehearsal:
+CI, the image build, the Trivy gate and the SBOM, but no login to GHCR, no push, no code-scanning upload and no
+deployment. It fails as the next release would, for example on a HIGH or CRITICAL vulnerability with a fix in one of
+the jar's libraries, before a tag finds it. An Ubuntu fix normally does not fail it, since the image build installs
+the published ones (section 3); so a green rehearsal says nothing about the image already released, whose packages
+are those of the day it was built. GitHub mails a failed scheduled run to whoever last changed the `cron` line. In a
+public repository it turns a scheduled workflow off after 60 days without activity, with every other trigger of that
+workflow, which is why the schedule is not in `release.yml`: only the rehearsal stops then (Actions > Release
+rehearsal > Enable workflow turns it on again).
 
 Sessions across a rollout or rollback: pods of the old and the new release run side by side and share Redis.
 Sessions are JDK-serialized under a versioned namespace (`onlineorder:session:v2` since Spring Boot 4; Spring Boot
@@ -1903,8 +1909,9 @@ So a case whose `aftersales.case_opened` stays undelivered for longer than `merc
 Kafka is down, the event is `FAILED` or dead-lettered, or the group is stopped, ends in `MERCHANT_TIMEOUT` with the
 refund the customer asked for, which the merchant never saw ([ADR 0002](adr/0002-after-sales-state-machine.md)
 section 16, risk 8). `OnlineOrderOutboxBacklogStale`, `OnlineOrderOutboxEventsFailed` and
-`OnlineOrderDeadLettersGrowing` are the warning (the lag alert needs over 1,000 records behind for 10 minutes): keep
-the timeout far above the time it takes to act on them.
+`OnlineOrderDeadLettersGrowing` warn of the first three causes: keep the timeout far above the time it takes to act on
+them. A stopped group raises no alert: the lag alert (over 1,000 records behind for 10 minutes) reads the lag the
+consumers report, and a consumer that is not running reports none.
 
 **Rate limits.** Every after-sales `POST` has a per-login bucket in `RateLimitingFilter`: `customer-after-sales` (the
 customer's five commands, 20 and one every 3 s), `merchant-after-sales` (approve, reject, offer; 30 and one every 2 s),

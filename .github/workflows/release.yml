@@ -1,17 +1,15 @@
 name: Release
 
 # v* tag or manual run: CI -> image build -> Trivy gate -> SBOM -> push to GHCR, then staging -> production when the
-# repository variable DEPLOY_ENABLED is true. The weekly scheduled run on master stops after the SBOM: it pushes and
-# deploys nothing, and it fails as the next release would, for example on a fix published since the last one.
+# repository variable DEPLOY_ENABLED is true. release-rehearsal.yml calls it on master every week (event schedule):
+# that run stops after the SBOM, without pushing, uploading to code scanning or deploying, and fails as the next
+# release would, for example on a fixable vulnerability in one of the jar's libraries.
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
-  # GitHub mails a failed scheduled run to whoever last changed this line, and turns the schedule off after 60 days
-  # without activity in the repository.
-  schedule:
-    - cron: "41 5 * * 1"
+  workflow_call:
 
 permissions:
   contents: read
@@ -92,8 +90,9 @@ jobs:
           format: table
           exit-code: "1"
 
+      # The rehearsal writes no report (and so uploads none): code scanning keeps the alerts of what was released.
       - name: Scan report for code scanning
-        if: always()
+        if: always() && github.event_name != 'schedule'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.75.0

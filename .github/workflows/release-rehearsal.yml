@@ -1,0 +1,24 @@
+name: Release rehearsal
+
+# Every Monday: release.yml on master, as the next v* tag would run it, without the push, the code-scanning upload and
+# the deployments (release.yml skips them for the event schedule). A file of its own because GitHub turns a public
+# repository's scheduled workflow off, every trigger of it included, after 60 days without activity: with the
+# schedule in release.yml, tags would then stop releasing. Here only the rehearsal stops.
+on:
+  schedule:
+    # GitHub mails a failed run to whoever last changed this line.
+    - cron: "41 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  # A job that calls a workflow cannot carry timeout-minutes; release.yml's jobs have their own. It has to grant what
+  # those jobs declare, although this run neither pushes nor uploads.
+  release:
+    name: Release
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: read
+      packages: write
+      security-events: write

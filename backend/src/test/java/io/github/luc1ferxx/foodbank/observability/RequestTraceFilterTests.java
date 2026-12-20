@@ -8,6 +8,10 @@ import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import org.apache.coyote.BadRequestException;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -117,6 +121,35 @@ class RequestTraceFilterTests {
         ));
 
         Assertions.assertEquals(List.of(), events);
+    }
+
+
+    @Test
+    void doFilter_whenTomcatRejectsTheRequest_shouldRethrowWithoutLoggingAnError() throws Exception {
+        RequestTraceFilter filter = new RequestTraceFilter(tracerProvider(Tracer.NOOP));
+        // A chunked body Tomcat cannot read (directly, and as a servlet's root cause) and a form it cannot decode:
+        // Tomcat answers them 400 and logs them at DEBUG only.
+        List<Exception> rejections = List.of(
+                new BadRequestException("Invalid chunk header"),
+                new ServletException("Request processing failed", new BadRequestException("Invalid chunk header")),
+                new InvalidParameterException("Character decoding failed", 400)
+        );
+
+        for (Exception rejection : rejections) {
+            FilterChain chain = Mockito.mock(FilterChain.class);
+            Mockito.doThrow(rejection).when(chain).doFilter(Mockito.any(), Mockito.any());
+
+            List<ILoggingEvent> events = capturingFilterLog(() -> Assertions.assertSame(
+                    rejection,
+                    Assertions.assertThrows(Exception.class, () -> filter.doFilter(
+                            new MockHttpServletRequest("POST", "/login"),
+                            new MockHttpServletResponse(),
+                            chain
+                    ))
+            ));
+
+            Assertions.assertEquals(List.of(), events, rejection.toString());
+        }
     }
 
 
