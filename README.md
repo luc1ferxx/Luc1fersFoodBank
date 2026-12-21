@@ -19,7 +19,7 @@ English | [简体中文](README.zh-CN.md)
 Customers order food, merchants accept and prepare it, riders deliver it, and admins handle refunds and recovery. All
 four roles share one Spring Boot backend and one React app. Nothing is deployed: there is no live instance and no real
 traffic. CI renders and validates the Kubernetes overlays, and the release workflow's deploy jobs stay off until a
-cluster exists. Every number below comes from local runs on one laptop.
+cluster exists. Every measurement below comes from local runs on one laptop.
 
 > Keep the critical business transaction correct first. Distribute side effects only after the database commit.
 
@@ -39,7 +39,7 @@ cluster exists. Every number below comes from local runs on one laptop.
 - **Two-level catalog cache**: Caffeine in front of Redis, evicted after commit and once more a second later, with a
   breaker that stops waiting on a hung Redis.
 - **Virtual threads**: requests run on Java 21 virtual threads, and password hashing has platform threads of its own,
-  so a login never holds a carrier thread.
+  so a login's BCrypt check never holds a carrier thread.
 - **Read replicas (optional)**: read-only transactions go to a replica within a lag bound, and a session reads the
   primary for a short window after its own writes.
 - **Operable**: OpenTelemetry tracing, Prometheus metrics and alerts, Grafana, dead-letter replay, Kubernetes manifests
@@ -82,10 +82,10 @@ The [merchant queue](docs/fulfilment.md) pages by deadline. [Refund recovery](do
 an independent simulated ledger after a lost reply. A replayed dead letter can fail only its own attempt.
 See [measurements and reproduction](docs/checkout-benchmarks.md) and the [receipt alerts and optional admission limits](docs/operations.md#17-merchant-receipts-and-admission).
 
-Four hundred buyers paying at the same instant for the last 100 portions of one dish get exactly 100 paid orders and
-300 `409 OUT_OF_STOCK`, in every run ([Stock](docs/correctness.md#stock)). Behind 100,000 pending events and stale
-table statistics, an outbox claim takes 0.3-0.5 ms instead of 3.5 s, and a PostgreSQL probe of 100 deliveries
-measured 101 SELECTs before batching and 2 after.
+Four hundred buyers paying at the same instant for the last 100 portions of one dish got exactly 100 paid orders and
+300 `409 OUT_OF_STOCK` in each of nine stock-race runs ([Stock](docs/correctness.md#stock)). Behind 100,000 pending
+events and stale table statistics, an outbox claim takes 0.4-0.5 ms instead of 3.5 s, and a PostgreSQL probe of 100
+deliveries measured 101 SELECTs before batching and 2 after.
 
 Optional adaptive admission trades checkouts for receipt time. With 500 virtual users logging in every iteration it
 cut merchant inbox P95 from 19.97 s to 0.59 s, while successful checkouts fell from 158.1/s to 133.3/s and login P99
@@ -109,8 +109,8 @@ again at 250 ms: in a burst the gate only moves the queue out of the connection 
 
 ## Measured
 
-On one 15-core laptop that also ran the Docker services and the load: k6, except where a row names a Chromium browser,
-psql or a JUnit probe on Testcontainers. Each row links to its conditions. Rows dated December 2026 come from Java 21
+On one 15-core laptop that also ran the Docker services and the load: k6 for the load runs, and a row measured another
+way names how (a Chromium browser, psql, SQL timings or a JUnit probe on Testcontainers). Each row links to its conditions. Rows dated December 2026 come from Java 21
 builds; the undated rows predate the move to Java 21 (their load tests ran on Java 17 with Tomcat's 200 request
 threads) and were not repeated. Order-flow runs before 2026-12-12 used the script's earlier request mix, which it now
 runs as `CATALOG=full CART_CONFIRM=legacy`. The first request-threads row was measured before password hashing moved
@@ -130,9 +130,9 @@ before and after those two changes.
 | Consumer threads per listener, 500 VUs | a paid order reaches the merchant inbox in 2.2 s (p95) with 3 threads, in 44 s with 1 | same |
 | Requests on virtual threads vs Tomcat's 200 threads, Java 21, one run each (2026-12-01) | the same req/s and 189 platform threads instead of 369; 500 VUs: p95 480 → 199 ms through faster logins, but cart, checkout and order-list p99 up 41-66%; 700 VUs: menu p99 260 → 110 ms, but cart, checkout and order-list p99 about 360 → 1,000 ms and 3 requests got `503` waiting for a connection (none in a second run); JFR saw no pinned park, and 79 monitor waits of 1-17 ms, all in library code | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
 | Password hashing on its own threads and the customer id kept in the session, before vs after (2026-12-03) | one 2-CPU container, 50 VUs signing in every iteration (two runs before, one after): every request but the login p95 133-155 → 5 ms and p99 228-319 → 24 ms, logins p95 213-241 → 145 ms, 131 → 141 req/s; on kept sessions at 28 iterations/s nothing waited in either build (p99 7.4 ms) and the pool lent 17% fewer connections; 500 VUs on the laptop's 15 busy CPUs (two pairs): cart, checkout and order-list p99 down 29-44%, but menu p99 up 29-37%, the login median up, and a paid order reached the merchant inbox in 42-45 s (p95) instead of 5.6-7.0 s | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
-| Stock race: 400 buyers pay at the same instant for the last 100 units of one dish (rerun 2026-12-03) | exactly 100 paid and 300 got `409 OUT_OF_STOCK` in each of 3 runs, as in the first 3 runs on Java 17 (no other error, 0 left); all 400 answered within 0.22-0.34 s | [Stock](docs/correctness.md#stock) |
-| Outbox claim query, 100k unpublished events behind 1M published ones | 115-225 ms → 0.1 ms with the partial index | [ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured) |
-| The outbox on 500,000 published rows, before vs after (PostgreSQL 16, 2026-12-11) | a claim of 200 while the table's statistics predate the backlog: 51-59 ms, 226-234 ms and 3.5 s behind 2,000, 10,000 and 100,000 pending events → 0.3-0.5 ms; the hourly cleanup on each pod, with 100,000 events still pending, 63-79 ms → 0.01-2.3 ms; the per-scrape count of published rows (11-30 ms) removed | [Event contracts and per-aggregate order](docs/operations.md#8-event-contracts-and-per-aggregate-order-v9-v9_2-v13-v14) |
+| Stock race: 400 buyers pay at the same instant for the last 100 units of one dish (rerun 2026-12-03) | exactly 100 paid and 300 got `409 OUT_OF_STOCK` in each of 3 runs of two builds, as in the first 3 runs on Java 17 (no other error, 0 left); all 400 answered within 0.22-0.34 s on the newer build (0.28-0.41 s on the older) | [Stock](docs/correctness.md#stock) |
+| Outbox claim query timed in SQL on PostgreSQL 15, 100k unpublished events behind 1M published ones | 115-225 ms → 0.1 ms with the partial index | [ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured) |
+| The outbox on 500,000 published rows, before vs after (psql on PostgreSQL 16, 2026-12-11) | a claim of 200 while the table's statistics predate the backlog: 51-59 ms, 226-234 ms and 3.5 s behind 2,000, 10,000 and 100,000 pending events → 0.3-0.5 ms; the hourly cleanup on each pod, with 100,000 events still pending, 63-79 ms → 0.01-2.3 ms; the per-scrape count of published rows (11-30 ms) removed | [Event contracts and per-aggregate order](docs/operations.md#8-event-contracts-and-per-aggregate-order-v9-v9_2-v13-v14) |
 | A pod's monitoring overhead, before vs after (2026-12-11) | series with a broker 5,093 → 1,093 (Kafka client meters 4,028 → 99), scrape 1,125 → 200 KB; CPU per request of a signed-in loop 180 → 154 µs (9,293 → 9,922 requests/s); a start with no broker 92,523 → 511 log lines ([logs](docs/operations.md#logs)) | [Metrics and the management port](docs/operations.md#metrics-and-the-management-port) |
 | One pod at the base limits (1Gi, 2 CPUs), G1, the heap at 75% of the limit | at 30 VUs, 79 req/s of the order flow with GC pauses of 5 ms on average and 9 ms at most; saturated at about 120 req/s (100 VUs: p95 1.2 s, 0.18% failed, 696 MiB at peak) | [Container image](docs/operations.md#3-container-image) |
 | A 1Gi pod whose heap fills up, before vs after (2026-12-11) | heap at 75% of the limit: OOM-killed by the kernel (exit 137) before its heap filled (685 of 768 MiB committed 4 s before), no heap dump, no log line; at 55%: `OutOfMemoryError`, a 39-41 MB heap dump in 3-4 s and exit 3, its anonymous memory 89-101 MiB under the limit at 30 and 100 VUs | [Container image](docs/operations.md#3-container-image) |
@@ -142,7 +142,7 @@ before and after those two changes.
 
 ## Quick Start
 
-You need Java 21, Node 24.15+ on the 24 line (22.22.2+ or 26+ also work; Node 25 does not) and Docker.
+You need Java 21, Node 24.15+ on the 24 line (22.22.2+ on the 22 line or 26+ also work; Node 23 and 25 do not) and Docker.
 
 ```sh
 # 1. PostgreSQL (5433), Redis (6379) and Kafka (9092)
