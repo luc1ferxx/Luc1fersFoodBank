@@ -170,6 +170,56 @@ tests:
               summary: Outbox events wait more than 2 minutes for Kafka
               description: The oldest unpublished outbox event is 8m 20s old. Order events are not reaching Kafka; check broker reachability and the outbox publisher logs.
 
+  # Every instance reads the outbox gauges from the same primary, so the two report the same age. The alert takes the
+  # max; their sum (1798 s) would fire at 899 s.
+  - name: outbox backlog older than 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_outbox_oldest_pending_age_seconds{application="OnlineOrder", instance="app:8081"}'
+        values: '899x10 901x10'
+      - series: 'onlineorder_outbox_oldest_pending_age_seconds{application="OnlineOrder", instance="app:8082"}'
+        values: '899x10 901x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: OnlineOrderOutboxBacklogCritical
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: OnlineOrderOutboxBacklogCritical
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: OnlineOrderOutboxBacklogCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Outbox events wait more than 15 minutes for Kafka
+              description: The oldest unpublished outbox event is 15m 1s old.
+
+  # One event reaches FAILED at minute 4 and is retried at minute 10. Both instances report it, and the description
+  # counts it once.
+  - name: an outbox event FAILED
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_outbox_failed{application="OnlineOrder", instance="app:8081"}'
+        values: '0x3 1x5 0x5'
+      - series: 'onlineorder_outbox_failed{application="OnlineOrder", instance="app:8082"}'
+        values: '0x3 1x5 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OnlineOrderOutboxEventsFailed
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: OnlineOrderOutboxEventsFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Outbox events reached FAILED
+              description: '1 outbox event(s) used up app.outbox.max-attempts. Fix the cause, then retry them with POST /admin/outbox/events/{id}/retry.'
+      - eval_time: 10m
+        alertname: OnlineOrderOutboxEventsFailed
+        exp_alerts: []
+
   - name: Kafka consumer lag per client
     interval: 1m
     input_series:
@@ -207,6 +257,44 @@ tests:
             exp_annotations:
               summary: Requests keep waiting for a database connection on app:8081
               description: Threads have been waiting for a pooled connection for 5 minutes (9 now). Requests that wait longer than the 2s connection-timeout fail with 503.
+
+  # Two requests on app:8081 time out waiting for a connection at minute 6; it fires at once. The timeouts of a replica
+  # pool (onlineorder-db-replica-1) on app:8082 do not count. Ranges are left-open, so it resolves at minute 10, when
+  # the 5-minute window no longer holds the sample from before the rise.
+  - name: database connection requests time out on one instance
+    interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_timeout_total{application="OnlineOrder", pool="onlineorder-db", instance="app:8081"}'
+        values: '0x5 2x10'
+      - series: 'hikaricp_connections_timeout_total{application="OnlineOrder", pool="onlineorder-db", instance="app:8082"}'
+        values: '0x15'
+      - series: 'hikaricp_connections_timeout_total{application="OnlineOrder", pool="onlineorder-db-replica-1", instance="app:8082"}'
+        values: '0x5 4x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OnlineOrderHikariConnectionTimeouts
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: OnlineOrderHikariConnectionTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app:8081
+            exp_annotations:
+              summary: Database connection requests time out on app:8081
+              description: '2 connection request(s) timed out in the last 5 minutes and were answered 503.'
+      - eval_time: 9m
+        alertname: OnlineOrderHikariConnectionTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app:8081
+            exp_annotations:
+              summary: Database connection requests time out on app:8081
+              description: '2 connection request(s) timed out in the last 5 minutes and were answered 503.'
+      - eval_time: 10m
+        alertname: OnlineOrderHikariConnectionTimeouts
+        exp_alerts: []
 
   - name: outbox aggregate held back behind a FAILED event
     interval: 1m

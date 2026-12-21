@@ -84,12 +84,14 @@ describe("AfterSalesRequestForm", () => {
     await user.click(screen.getByLabelText("Selected items"));
     expect(screen.getByText("€0.00")).toBeInTheDocument();
     const tacos = screen.getByLabelText("Fish Taco refund quantity");
+    // A named group, which screen readers announce; the count says each change.
+    expect(screen.getByRole("group", { name: "Fish Taco refund quantity" })).toBe(tacos);
     const more = within(tacos).getByRole("button", { name: "More Fish Taco" });
     expect(within(tacos).getByRole("button", { name: "Fewer Fish Taco" })).toBeDisabled();
     await user.click(more);
     await user.click(more);
     await user.click(more);
-    expect(within(tacos).getByText("3")).toBeInTheDocument();
+    expect(within(tacos).getByText("3")).toHaveAttribute("aria-live", "polite");
     expect(more).toBeDisabled();
     // 3 x 0.10 in cents, not 0.30000000000000004.
     expect(screen.getByText("€0.30")).toBeInTheDocument();

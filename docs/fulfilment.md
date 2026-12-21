@@ -206,9 +206,32 @@ receipt and remain undated in the queue, even if a legacy timeout is still sched
 and merchant events before switching producers if all active timers must be visible. Upgrade timeout consumers
 first to honor the version 2 timestamp across configuration changes. V20.1 adds a PostgreSQL partial index
 on the restaurant, missing-deadline flag, deadline or receipt timestamp, and id for visible PAID rows.
-H2 uses the same queries without the index. The Flyway index build holds up writes. For large tables apply
-V20 first, build the identical index from `V20_1__Merchant_queue_index` with `CREATE INDEX CONCURRENTLY`
-outside a transaction, check its definition and `pg_index.indisvalid`, then continue with V20.1.
+H2 uses the same queries without the index. The Flyway index build holds up writes. V17 to V20.1 ship in the
+same release, so Flyway applies them in one run unless told to stop. For a large `merchant_orders` table, stop it
+after V20 and build the index yourself:
+
+1. Roll out the release with `SPRING_FLYWAY_TARGET=20` (`spring.flyway.target`) in the ConfigMap, so that every
+   pod has it until the index is valid: a pod started without it (a surge pod, a restart) runs V20.1 and builds the
+   index itself. Flyway applies the migrations up to V20 and skips V20.1 as above its target, and the application
+   starts; without the index only the merchant queue's reads are slower.
+2. Build the index of `V20_1__Merchant_queue_index` outside a transaction and check its definition and validity.
+   A failed build leaves an index whose `indisvalid` is false, which V20.1 would accept by its name: drop it with
+   `DROP INDEX CONCURRENTLY idx_merchant_orders_accept_queue` and build it again.
+
+   ```sql
+   CREATE INDEX CONCURRENTLY idx_merchant_orders_accept_queue
+   ON merchant_orders (restaurant_id, (accept_by IS NULL), (COALESCE(accept_by, created_at)), id)
+   WHERE status = 'PAID' AND paid_at IS NOT NULL;
+   SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
+   WHERE indexrelid = 'idx_merchant_orders_accept_queue'::regclass;
+   ```
+3. Remove the target from the ConfigMap and roll out again. V20.1's `CREATE INDEX IF NOT EXISTS` finds the index
+   and records the migration without building it. It still takes the table's SHARE lock for a moment, so it waits
+   for the writes in flight and holds up new ones until it commits.
+
+Do not run V20's `ALTER TABLE` by hand instead of step 1: Flyway would then fail at V20 on every new pod, because
+the column already exists.
+
 `MerchantQueueQueryPlanTests` uses `EXPLAIN ANALYZE` on 30,000 PostgreSQL rows to check the first page,
 the timed-to-untimed boundary and a deep undated page for index seeks without a sort or discarded prefix.
 

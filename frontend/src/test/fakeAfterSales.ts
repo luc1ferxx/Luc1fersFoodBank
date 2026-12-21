@@ -470,9 +470,12 @@ export function afterSalesRoutes(context: FakeContext): FakeRoute[] {
       );
     });
 
+  const requestWindowClosed = () => parseTimestamp(state.afterSalesRequestDeadline) <= Date.now();
+
+  // Like findPageOpenToAfterSales: only orders whose request window is still open.
   const eligibleOrders = (): EligibleOrder[] =>
     state.orders.flatMap((order) => {
-      if (order.status !== "COMPLETED") {
+      if (order.status !== "COMPLETED" || requestWindowClosed()) {
         return [];
       }
       const attempt = nextAttempt(
@@ -509,7 +512,7 @@ export function afterSalesRoutes(context: FakeContext): FakeRoute[] {
         `Only COMPLETED orders can get after-sales; this order is ${order.status}`,
       );
     }
-    if (parseTimestamp(state.afterSalesRequestDeadline) <= Date.now()) {
+    if (requestWindowClosed()) {
       return notEligible(
         `The after-sales window of this order closed at ${state.afterSalesRequestDeadline} UTC`,
       );

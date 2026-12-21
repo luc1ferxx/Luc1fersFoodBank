@@ -23,9 +23,9 @@ import java.sql.Timestamp;
  * <p>Existing orders get a number in the same layout, built from their {@code created_at}, with worker id 1023, which
  * no running instance uses (live worker ids are 0-1022). The numbers are assigned in id order and strictly increase,
  * so they are unique among themselves and cannot collide with any number a live instance issues. Orders that already
- * have a number are left alone, and new numbers start after the highest existing one, so the migration can resume
- * after a manual partial backfill (docs/operations.md section 9). Then the column becomes NOT NULL and UNIQUE
- * ({@code uq_orders_order_no}, skipped if a constraint of that name exists).
+ * have a number are left alone, and new numbers start after the highest existing one, so they cannot collide with
+ * those either. Then the column becomes NOT NULL and UNIQUE ({@code uq_orders_order_no}, skipped if a constraint of
+ * that name exists).
  *
  * <p>This is a Java migration because the backfill computes the bit layout row by row; the statements run on
  * PostgreSQL and H2 alike. The layout constants mirror SnowflakeIdGenerator's ({@code ScaleMigration*Tests} and

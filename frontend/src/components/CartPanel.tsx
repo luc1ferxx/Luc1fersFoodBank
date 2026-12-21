@@ -85,12 +85,15 @@ function CheckoutForm({
   itemCount,
   total,
   disabled,
+  cartBusy,
 }: {
   checkout: CheckoutState;
   itemCount: number;
   /** The cart total, already formatted in the cart's currency. */
   total: string;
   disabled: boolean;
+  /** A cart command is running: Pay would confirm the version it is changing. */
+  cartBusy: boolean;
 }) {
   const { form, pending, error, updateField, submit } = checkout;
   const inputDisabled = disabled || pending;
@@ -150,7 +153,7 @@ function CheckoutForm({
           />
         </label>
       </div>
-      <button className="primary-button" type="submit" disabled={inputDisabled}>
+      <button className="primary-button" type="submit" disabled={inputDisabled || cartBusy}>
         {pending ? "Processing..." : `Pay ${total}`}
       </button>
     </form>
@@ -220,7 +223,7 @@ export function CartPanel({
                   <CartLine
                     key={item.order_item_id}
                     item={item}
-                    pending={cart.clearing || cart.pendingCartItemId === item.order_item_id}
+                    pending={cart.busy}
                     onSetQuantity={cart.setLineQuantity}
                   />
                 ))}
@@ -229,7 +232,7 @@ export function CartPanel({
                 <button
                   className="ghost-button"
                   type="button"
-                  disabled={cart.clearing || checkout.pending}
+                  disabled={cart.busy || checkout.pending}
                   onClick={cart.removeAll}
                 >
                   {cart.clearing ? "Clearing..." : "Clear cart"}
@@ -247,6 +250,7 @@ export function CartPanel({
             itemCount={cart.itemCount}
             total={total}
             disabled={!lines.length}
+            cartBusy={cart.busy}
           />
         </>
       )}

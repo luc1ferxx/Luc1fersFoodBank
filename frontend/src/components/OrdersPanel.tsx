@@ -1,18 +1,50 @@
 import { type ReactNode, useId, useState } from "react";
 import type { AfterSalesCase, EligibleOrder, Order } from "../api/dto";
 import { type AfterSalesState, caseTarget, orderTarget } from "../hooks/useAfterSales";
+import { useNow } from "../hooks/useNow";
 import { CANCELLABLE_STATUSES, type OrdersState } from "../hooks/useOrders";
-import { formatDateTime, formatMoney } from "../lib/format";
+import { formatDateTime, formatMoney, timeLeft } from "../lib/format";
 import { orderLabel } from "../lib/labels";
 import { AfterSalesCaseView, AutomaticRefund } from "./AfterSalesCaseView";
 import { AfterSalesRequestForm } from "./AfterSalesRequestForm";
 import { Alert } from "./Alert";
 import { OrderHistory } from "./OrderHistory";
 
+/** How often an offered request checks its window: coarse, since the card shows no countdown. */
+const REQUEST_WINDOW_CHECK_MS = 60_000;
+
+/**
+ * "Request a refund" with the end of the order's request window, until that end by the
+ * browser's clock: nothing reads the overview again then. The backend still decides, and
+ * refuses a late request with a 409.
+ */
+function RequestRefundAction({
+  eligible,
+  onRequest,
+}: {
+  eligible: EligibleOrder;
+  onRequest: () => void;
+}) {
+  const now = useNow(REQUEST_WINDOW_CHECK_MS);
+  if (timeLeft(eligible.request_deadline, now) === null) {
+    return null;
+  }
+  return (
+    <div className="after-sales__actions">
+      <button className="ghost-button" type="button" onClick={onRequest}>
+        {eligible.attempt_no > 1 ? "Request a refund again (1 left)" : "Request a refund"}
+      </button>
+      <span className="quiet-copy">Until {formatDateTime(eligible.request_deadline)}</span>
+    </div>
+  );
+}
+
 /**
  * The after-sales part of an order card: the automatic refund of a cancelled paid
  * order, the customer's refund requests (newest first), and "Request a refund" while
- * the order is open to one (`eligible`), the second time with "1 left".
+ * the order is open to one (`eligible`), the second time with "1 left". A refused
+ * request's error stays on the card when the order is no longer offered (its form is
+ * gone), until the next request; closing the form drops it.
  */
 function OrderAfterSales({
   order,
@@ -28,6 +60,7 @@ function OrderAfterSales({
   const [requesting, setRequesting] = useState(false);
   const label = orderLabel(order);
   const target = orderTarget(order.id);
+  const error = afterSales.errors.get(target) ?? "";
 
   return (
     <>
@@ -55,7 +88,7 @@ function OrderAfterSales({
           order={order}
           attemptNo={eligible.attempt_no}
           pending={afterSales.pending.has(target)}
-          error={afterSales.errors.get(target) ?? ""}
+          error={error}
           onSubmit={(draft) => {
             void afterSales.open(order, eligible.attempt_no, draft).then((done) => {
               if (done) {
@@ -63,16 +96,17 @@ function OrderAfterSales({
               }
             });
           }}
-          onCancel={() => setRequesting(false)}
+          onCancel={() => {
+            setRequesting(false);
+            afterSales.dismissError(target);
+          }}
         />
-      ) : null}
+      ) : eligible ? null : (
+        // A 409 reads the overview again, which may no longer offer the order (its window closed).
+        <Alert tone="danger">{error}</Alert>
+      )}
       {eligible && !requesting ? (
-        <div className="after-sales__actions">
-          <button className="ghost-button" type="button" onClick={() => setRequesting(true)}>
-            {eligible.attempt_no > 1 ? "Request a refund again (1 left)" : "Request a refund"}
-          </button>
-          <span className="quiet-copy">Until {formatDateTime(eligible.request_deadline)}</span>
-        </div>
+        <RequestRefundAction eligible={eligible} onRequest={() => setRequesting(true)} />
       ) : null}
     </>
   );

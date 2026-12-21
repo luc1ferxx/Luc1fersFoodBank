@@ -62,6 +62,9 @@ const statusMessages: Readonly<Record<number, string>> = {
   409: "The server rejected this state change. Refresh and try again.",
   429: "Too many requests. Wait a moment and try again.",
   500: "The server failed to complete the request.",
+  502: "The server is unavailable right now. Try again in a moment.",
+  503: "The server is unavailable right now. Try again in a moment.",
+  504: "The server took too long to answer. Try again in a moment.",
 };
 
 const parseJson = (text: string): unknown => {
@@ -169,12 +172,13 @@ export const request = async (
   if (response.status < 200 || response.status >= 300) {
     const text = await response.text();
     const parsed = text ? parseJson(text) : null;
-    const message = isJsonObject(parsed)
-      ? (stringField(parsed, "message") ??
-        stringField(parsed, "error") ??
-        statusMessages[response.status] ??
-        fallbackMessage)
-      : text || statusMessages[response.status] || fallbackMessage;
+    // Only the backend's JSON error names a message. Any other body (a proxy's HTML error
+    // page) stays in `body` for support and is never shown.
+    const message =
+      stringField(parsed, "message") ??
+      stringField(parsed, "error") ??
+      statusMessages[response.status] ??
+      fallbackMessage;
     const error = new ApiError(message, {
       status: response.status,
       code: stringField(parsed, "code"),

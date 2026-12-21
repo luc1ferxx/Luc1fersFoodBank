@@ -28,12 +28,14 @@ export function RestaurantBrowser({
     restaurants,
     restaurantsLoading,
     restaurantsError,
+    reloadRestaurants,
     selectedRestaurantId,
     selectedRestaurant,
     selectRestaurant,
     menuItems,
     menuLoading,
     menuError,
+    reloadMenu,
   } = menu;
 
   const filteredMenuItems = useMemo(() => {
@@ -66,9 +68,15 @@ export function RestaurantBrowser({
         </label>
       </div>
 
-      <Alert tone="danger">{restaurantsError}</Alert>
       {restaurantsLoading ? (
         <div className="loading-row">Loading restaurants...</div>
+      ) : restaurantsError ? (
+        <>
+          <Alert tone="danger">{restaurantsError}</Alert>
+          <button className="ghost-button" type="button" onClick={reloadRestaurants}>
+            Try again
+          </button>
+        </>
       ) : restaurants.length === 0 ? (
         <div className="empty-state">No restaurants are available from the backend.</div>
       ) : (
@@ -108,7 +116,6 @@ export function RestaurantBrowser({
         </article>
       ) : null}
 
-      <Alert tone="danger">{menuError}</Alert>
       {offScreenErrors.map((notice) => (
         <Alert key={notice.menuItemId} tone="danger">
           {notice.message.includes(notice.name)
@@ -118,7 +125,14 @@ export function RestaurantBrowser({
       ))}
       {menuLoading ? (
         <div className="loading-row">Loading menu...</div>
-      ) : filteredMenuItems.length === 0 ? (
+      ) : menuError ? (
+        <>
+          <Alert tone="danger">{menuError}</Alert>
+          <button className="ghost-button" type="button" onClick={reloadMenu}>
+            Try again
+          </button>
+        </>
+      ) : !selectedRestaurant ? null : filteredMenuItems.length === 0 ? (
         <div className="empty-state">
           {searchValue ? "No menu items match this search." : "No menu items are listed."}
         </div>
@@ -130,11 +144,7 @@ export function RestaurantBrowser({
               item={item}
               signedIn={signedIn}
               quantity={cart.itemsByMenuId.get(item.id)?.quantity ?? 0}
-              pending={
-                (signedIn && !cart.cart.cart_id) ||
-                cart.recovery !== null ||
-                cart.pendingMenuItemId === item.id
-              }
+              pending={(signedIn && !cart.cart.cart_id) || cart.recovery !== null || cart.busy}
               error={cart.menuItemErrors.get(item.id)}
               onAdd={cart.addItem}
               onDecrease={cart.decreaseItem}

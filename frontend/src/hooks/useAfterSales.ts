@@ -173,6 +173,11 @@ export function useAfterSales(
     [applyAndReload, reload, onChanged],
   );
 
+  /** Forgets a target's last error: the customer closed the form it was about. */
+  const dismissError = useCallback((target: string) => {
+    setErrors((current) => withoutEntry(current, target));
+  }, []);
+
   const open = useCallback(
     (order: Order, attemptNo: number, draft: AfterSalesDraft) => {
       const body = openRequestOf(draft);
@@ -266,8 +271,9 @@ export function useAfterSales(
     reload,
     /** The command running per target (`orderTarget` / `caseTarget`). */
     pending,
-    /** The last command error per target, cleared when the next command starts. */
+    /** The last command error per target, cleared when the next command starts or by `dismissError`. */
     errors,
+    dismissError,
     open,
     acceptOffer,
     declineOffer,

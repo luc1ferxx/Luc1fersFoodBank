@@ -40,6 +40,8 @@ const sameSnapshot = (a: Cart | null, b: Cart) =>
  * changed cart, which takes that snapshot's place. CART_CHANGED, a checkout or Clear cart
  * invalidates it: until a primary read succeeds, no new command can use it.
  * An ordinary network failure keeps the attempted add's key for a retry from the same view.
+ * One command runs at a time (`busy`): a second one would echo the version the first is
+ * changing, and the backend would refuse it with CART_CHANGED once the first commits.
  */
 export function useCart(user: CurrentUser | null, requireSession: (message: string) => void) {
   const [cart, setCart] = useState<Cart>(EMPTY_CART);
@@ -57,6 +59,10 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
   const [conflict, setConflict] = useState<CartConflict | null>(null);
   const [conflictPending, setConflictPending] = useState(false);
   const [conflictError, setConflictError] = useState("");
+  // A ref, not `busy`: a second click can run a callback from a render before the first command.
+  const commandRunning = useRef(false);
+  const busy =
+    pendingMenuItemId !== null || pendingCartItemId !== null || clearing || conflictPending;
   const nextCartSignal = useLatestRequest();
 
   const setMenuItemError = useCallback((menuItemId: number, name: string, message: string) => {
@@ -166,6 +172,17 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
     [],
   );
 
+  /** Runs `command` unless another one is running; then it does nothing. */
+  const exclusive = useCallback(async (command: () => Promise<void>) => {
+    if (commandRunning.current) return;
+    commandRunning.current = true;
+    try {
+      await command();
+    } finally {
+      commandRunning.current = false;
+    }
+  }, []);
+
   const applyWrite = useCallback(
     (snapshot: Cart, changed: Cart | null, card?: Pick<MenuItem, "id" | "name">) => {
       // Clear cart returns no cart, and a late answer is older than what is shown or being read.
@@ -193,8 +210,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
         if (hasErrorCode(requestError, ERROR_CODES.cartChanged)) {
           await invalidate(errorCopy(requestError, "Review the changed cart before trying again."));
         } else if (!replace && hasErrorCode(requestError, ERROR_CODES.cartRestaurantConflict)) {
-          // Two requests can race. Keep the first pending confirmation and its original snapshot.
-          setConflict((current) => current ?? { item, snapshot });
+          setConflict({ item, snapshot });
         } else if (replace) {
           setConflictError(errorCopy(requestError, "Unable to switch restaurants."));
         } else {
@@ -214,14 +230,16 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
         return;
       }
       if (conflict || !actionable(cart)) return;
-      setPendingMenuItemId(item.id);
-      try {
-        await add(item, cart, false);
-      } finally {
-        setPendingMenuItemId((current) => (current === item.id ? null : current));
-      }
+      await exclusive(async () => {
+        setPendingMenuItemId(item.id);
+        try {
+          await add(item, cart, false);
+        } finally {
+          setPendingMenuItemId(null);
+        }
+      });
     },
-    [actionable, add, cart, conflict, requireSession, user],
+    [actionable, add, cart, conflict, exclusive, requireSession, user],
   );
 
   const dismissConflict = useCallback(() => {
@@ -232,15 +250,17 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
   }, [conflictPending]);
 
   const resolveConflict = useCallback(async () => {
-    if (!conflict || conflictPending || !actionable(conflict.snapshot)) return;
-    setConflictPending(true);
-    setConflictError("");
-    try {
-      await add(conflict.item, conflict.snapshot, true);
-    } finally {
-      setConflictPending(false);
-    }
-  }, [actionable, add, conflict, conflictPending]);
+    if (!conflict || !actionable(conflict.snapshot)) return;
+    await exclusive(async () => {
+      setConflictPending(true);
+      setConflictError("");
+      try {
+        await add(conflict.item, conflict.snapshot, true);
+      } finally {
+        setConflictPending(false);
+      }
+    });
+  }, [actionable, add, conflict, exclusive]);
 
   const edit = useCallback(
     async (
@@ -273,35 +293,44 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
       if (!item) return Promise.resolve();
       const report = (message: string) =>
         setMenuItemError(menuItemId, item.menu_item_name, message);
-      setPendingMenuItemId(menuItemId);
-      report("");
-      return edit(
-        () => updateCartItem(item.order_item_id, Math.max(item.quantity - 1, 0), cart),
-        report,
-        { id: menuItemId, name: item.menu_item_name },
-      ).finally(() => setPendingMenuItemId((current) => (current === menuItemId ? null : current)));
+      return exclusive(() => {
+        setPendingMenuItemId(menuItemId);
+        report("");
+        return edit(
+          () => updateCartItem(item.order_item_id, Math.max(item.quantity - 1, 0), cart),
+          report,
+          { id: menuItemId, name: item.menu_item_name },
+        ).finally(() => setPendingMenuItemId(null));
+      });
     },
-    [cart, edit, setMenuItemError],
+    [cart, edit, exclusive, setMenuItemError],
   );
 
   const setLineQuantity = useCallback(
-    (item: CartItem, nextQuantity: number) => {
-      setPendingCartItemId(item.order_item_id);
-      return edit(
-        () =>
-          nextQuantity <= 0
-            ? removeCartItem(item.order_item_id, cart)
-            : updateCartItem(item.order_item_id, nextQuantity, cart),
-        setError,
-      ).finally(() => setPendingCartItemId(null));
-    },
-    [cart, edit],
+    (item: CartItem, nextQuantity: number) =>
+      exclusive(() => {
+        setPendingCartItemId(item.order_item_id);
+        return edit(
+          () =>
+            nextQuantity <= 0
+              ? removeCartItem(item.order_item_id, cart)
+              : updateCartItem(item.order_item_id, nextQuantity, cart),
+          setError,
+        ).finally(() => setPendingCartItemId(null));
+      }),
+    [cart, edit, exclusive],
   );
 
-  const removeAll = useCallback(() => {
-    setClearing(true);
-    return edit(() => clearCart(cart).then(() => null), setError).finally(() => setClearing(false));
-  }, [cart, edit]);
+  const removeAll = useCallback(
+    () =>
+      exclusive(() => {
+        setClearing(true);
+        return edit(() => clearCart(cart).then(() => null), setError).finally(() =>
+          setClearing(false),
+        );
+      }),
+    [cart, edit, exclusive],
+  );
 
   return {
     cart,
@@ -315,6 +344,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
     pendingMenuItemId,
     pendingCartItemId,
     clearing,
+    busy,
     conflict,
     conflictPending,
     conflictError,

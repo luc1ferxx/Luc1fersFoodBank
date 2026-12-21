@@ -99,7 +99,9 @@ the steps taken after the change). The after-sales poller fires the timeout once
   repeat of an answer already given: the machine checks for a repeat (see above) before the status and the deadline.
   Withdrawing and arbitrating have no deadline: until the poller fires the timeout, whoever locks the case first wins.
 - `deadline_at` and `request_deadline` are UTC, like every timestamp (see "Timestamps and time zone"): in any browser
-  zone a countdown, and the answer buttons it disables, end when the backend's hard deadline does.
+  zone a countdown, and the answer buttons it disables, end when the backend's hard deadline does. The order card
+  stops offering "Request a refund" within a minute after `request_deadline` by the browser's clock; the backend still
+  decides, and the `409 AFTER_SALES_NOT_ELIGIBLE` of a late request stays on the order card until the next request.
 - The merchant timeout applies to every restaurant, also one without an active merchant account (unlike the order
   accept timeout, which only runs for staffed restaurants).
 - The poller (`AfterSalesPoller`) runs on its own thread, `after-sales-poller`, not on the shared scheduler, on every

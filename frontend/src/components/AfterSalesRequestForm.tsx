@@ -112,7 +112,11 @@ export function AfterSalesRequestForm({
                 <span>
                   {item.menu_item_name} (ordered {item.quantity})
                 </span>
-                <div className="stepper" aria-label={`${item.menu_item_name} refund quantity`}>
+                <div
+                  className="stepper"
+                  role="group"
+                  aria-label={`${item.menu_item_name} refund quantity`}
+                >
                   <button
                     type="button"
                     disabled={quantity === 0}
@@ -121,7 +125,7 @@ export function AfterSalesRequestForm({
                   >
                     -
                   </button>
-                  <strong>{quantity}</strong>
+                  <strong aria-live="polite">{quantity}</strong>
                   <button
                     type="button"
                     disabled={quantity >= item.quantity}

@@ -25,6 +25,7 @@ export function useMenu() {
   const [selectedRestaurantId, setSelectedRestaurantId] = useState<number | null>(null);
   const [menu, setMenu] = useState<MenuState>(idleMenu);
   const nextMenuSignal = useLatestRequest();
+  const nextRestaurantsSignal = useLatestRequest();
 
   const loadMenu = useCallback(
     (restaurantId: number | null) => {
@@ -66,12 +67,17 @@ export function useMenu() {
     [loadMenu, selectedRestaurantId],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const reloadMenu = useCallback(
+    () => loadMenu(selectedRestaurantId),
+    [loadMenu, selectedRestaurantId],
+  );
 
-    getRestaurants({ signal: controller.signal })
+  const readRestaurants = useCallback(() => {
+    const signal = nextRestaurantsSignal();
+
+    getRestaurants({ signal })
       .then((nextRestaurants) => {
-        if (controller.signal.aborted) {
+        if (signal.aborted) {
           return;
         }
         setRestaurants(nextRestaurants);
@@ -81,14 +87,23 @@ export function useMenu() {
         loadMenu(firstRestaurantId);
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted && !isAbortError(error)) {
+        if (!signal.aborted && !isAbortError(error)) {
           setRestaurantsError(errorCopy(error, "Unable to load restaurants."));
           setRestaurantsLoading(false);
         }
       });
+  }, [loadMenu, nextRestaurantsSignal]);
 
-    return () => controller.abort();
-  }, [loadMenu]);
+  useEffect(() => {
+    readRestaurants();
+  }, [readRestaurants]);
+
+  // The Try again of a failed read: a list on screen is never read again.
+  const reloadRestaurants = useCallback(() => {
+    setRestaurantsLoading(true);
+    setRestaurantsError("");
+    readRestaurants();
+  }, [readRestaurants]);
 
   const selectedRestaurant = useMemo(
     () => restaurants.find((restaurant) => restaurant.id === selectedRestaurantId) ?? null,
@@ -99,12 +114,14 @@ export function useMenu() {
     restaurants,
     restaurantsLoading,
     restaurantsError,
+    reloadRestaurants,
     selectedRestaurantId,
     selectedRestaurant,
     selectRestaurant,
     menuItems: menu.items,
     menuLoading: menu.loading,
     menuError: menu.error,
+    reloadMenu,
   };
 }
 

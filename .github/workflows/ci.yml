@@ -208,6 +208,29 @@ jobs:
           promtool check config prometheus.yml
       - name: Observability compose file
         run: docker compose -f deploy/observability/docker-compose.yml --profile app config --quiet
+      # A port published without an address listens on every interface of the developer's machine, and these stacks
+      # hold a PostgreSQL password from this repository, a Redis without one and management ports without a login.
+      - name: Compose files publish on 127.0.0.1 only
+        run: |
+          {
+            # Every compose file of the repository, so a new one is checked too; the lab's files are one project.
+            for file in $(git ls-files '*compose.yml' '*compose.yaml' | grep -v '^load-tests/resilience/'); do
+              docker compose -f "$file" --profile '*' config --format json
+            done
+            (cd load-tests/resilience && RESILIENCE_JAR="$PWD/compose.yml" docker compose -p foodbank-lab-ci \
+              -f compose.yml -f redis/compose.yml -f kafka/compose.yml --profile '*' config --format json)
+          } > "$RUNNER_TEMP/compose.json"
+          # A Compose that took '*' as a profile name would leave the profile-only services out without a word.
+          jq -e -s 'map(.services | keys[]) | index("db-replica")' "$RUNNER_TEMP/compose.json" > /dev/null ||
+            { echo "::error::--profile '*' left out the profile-only service db-replica"; exit 1; }
+          exposed=$(jq -r '.name as $project | .services | to_entries[] | .key as $service | .value.ports[]?
+            | select(.host_ip != "127.0.0.1") | "\($project) \($service): container port \(.target)"' \
+            "$RUNNER_TEMP/compose.json")
+          if [ -n "$exposed" ]; then
+            echo "::error::Publish these ports on 127.0.0.1 only (\"127.0.0.1:<host port>:<container port>\"):"
+            echo "$exposed"
+            exit 1
+          fi
       - name: Order benchmark configuration and acceptance checks
         run: |
           bash -n load-tests/bench/run.sh
@@ -234,6 +257,14 @@ jobs:
           kubectl kustomize deploy/k8s/overlays/prod > "$RUNNER_TEMP/k8s/prod.yaml"
           docker run --rm -v "$RUNNER_TEMP/k8s:/manifests:ro" ghcr.io/yannh/kubeconform:v0.7.0 \
             -strict -summary -kubernetes-version 1.31.0 /manifests
+          # Browsers drop a __Host- cookie without Secure, and the plain name lets a sibling host set the session.
+          for env in staging prod; do
+            if ! grep -qx '  SESSION_COOKIE_NAME: __Host-SESSION' "$RUNNER_TEMP/k8s/$env.yaml" ||
+              ! grep -qx '  SESSION_COOKIE_SECURE: "true"' "$RUNNER_TEMP/k8s/$env.yaml"; then
+              echo "::error::$env must set SESSION_COOKIE_NAME=__Host-SESSION and SESSION_COOKIE_SECURE=true"
+              exit 1
+            fi
+          done
       - name: Workflow files (actionlint)
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
       # A tag can be published without some platforms, and Docker then falls back without a word: on an arm64 host it

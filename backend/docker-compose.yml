@@ -1,3 +1,5 @@
+# Every port is published on 127.0.0.1 only: the PostgreSQL password is in this file, Redis has none and Kafka is
+# plaintext.
 services:
 
 
@@ -12,7 +14,7 @@ services:
       - onlineorder-pg16-local:/var/lib/postgresql/data
       - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
 
 
   # Optional hot standby of db for read/write splitting (docs/operations.md "Read replicas"); not started by default.
@@ -32,7 +34,7 @@ services:
       - onlineorder-pg16-replica-local:/var/lib/postgresql/data
       - ./postgres/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
 
 
   redis:
@@ -44,7 +46,7 @@ services:
     volumes:
       - onlineorder-redis-local:/data
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
 
   kafka:
@@ -66,7 +68,7 @@ services:
     volumes:
       - onlineorder-kafka-local:/tmp/kraft-combined-logs
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
 
 
 volumes:

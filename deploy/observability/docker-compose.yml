@@ -5,7 +5,8 @@
 #   docker compose -f deploy/observability/docker-compose.yml --profile app up -d   # stack + app + its dependencies
 #
 # Host ports are overridable so the stack can run next to backend/docker-compose.yml (5433, 6379, 9092) and the
-# frontend dev server (3000).
+# frontend dev server (3000). They are published on 127.0.0.1 only: Prometheus' lifecycle API and the app's management
+# port need no login.
 name: onlineorder-observability
 
 services:
@@ -15,8 +16,8 @@ services:
     volumes:
       - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     ports:
-      - "${OTEL_GRPC_PORT:-4317}:4317"
-      - "${OTEL_HTTP_PORT:-4318}:4318"
+      - "127.0.0.1:${OTEL_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTEL_HTTP_PORT:-4318}:4318"
     depends_on:
       - tempo
     restart: unless-stopped
@@ -29,7 +30,7 @@ services:
       - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
-      - "${TEMPO_PORT:-3200}:3200"
+      - "127.0.0.1:${TEMPO_PORT:-3200}:3200"
     restart: unless-stopped
 
   prometheus:
@@ -50,7 +51,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     restart: unless-stopped
 
   grafana:
@@ -70,7 +71,7 @@ services:
       - tempo
     ports:
       # Not 3000: that is the frontend dev server.
-      - "${GRAFANA_PORT:-3001}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
     restart: unless-stopped
 
   # --- profile "app": the application and the services it needs, wired to the stack ---
@@ -145,8 +146,8 @@ services:
       otel-collector:
         condition: service_started
     ports:
-      - "${APP_HTTP_PORT:-8080}:8080"
-      - "${APP_MANAGEMENT_PORT:-8081}:8081"
+      - "127.0.0.1:${APP_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${APP_MANAGEMENT_PORT:-8081}:8081"
 
 volumes:
   tempo-data:

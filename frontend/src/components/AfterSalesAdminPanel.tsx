@@ -42,6 +42,7 @@ function ArbitrationForm({ current, admin }: { current: AfterSalesCase; admin: A
   const [note, setNote] = useState("");
   const amountId = useId();
   const noteId = useId();
+  const submitting = admin.arbitrating.has(current.id);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -94,9 +95,9 @@ function ArbitrationForm({ current, admin }: { current: AfterSalesCase; admin: A
           onChange={(event) => setNote(event.target.value)}
         />
       </label>
-      <Alert tone="danger">{admin.arbitrateError}</Alert>
-      <button className="primary-button" type="submit" disabled={admin.arbitrating}>
-        {admin.arbitrating ? "Submitting..." : "Submit decision"}
+      <Alert tone="danger">{admin.arbitrateErrors.get(current.id)}</Alert>
+      <button className="primary-button" type="submit" disabled={submitting}>
+        {submitting ? "Submitting..." : "Submit decision"}
       </button>
     </form>
   );

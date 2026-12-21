@@ -192,6 +192,51 @@ describe("cart and checkout", () => {
     expect(backend.callsTo("GET", "/cart")).toHaveLength(1);
   });
 
+  it("runs one cart command at a time, so the next one confirms the version the first returned", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const fries = { id: 11, restaurant_id: 1, name: "Fries", price: 2.5, currency: USD };
+    backend.on("GET", "/restaurant/1/menu", () => json([...(menusFixture[1] ?? []), fries]));
+    const release = deferred();
+    backend.on("POST", "/cart", async (request) => {
+      await release.promise;
+      return backend.fetch(request.url, {
+        method: "POST",
+        headers: request.headers,
+        body: request.body,
+      });
+    });
+    const user = renderApp();
+    await screen.findByRole("button", { name: "Pay $12.78" });
+    const tab = screen.getByRole("region", { name: "Cart and payment checkout" });
+
+    await user.click(within(menuCard("Whopper")).getByRole("button", { name: "Increase Whopper" }));
+    // Any other command would confirm version 0, which the running add is changing.
+    const others = [
+      within(menuCard("Fries")).getByRole("button", { name: "Add to cart" }),
+      within(menuCard("Whopper")).getByRole("button", { name: "Decrease Whopper" }),
+      ...["Decrease Whopper", "Increase Whopper", "Remove Whopper", "Clear cart", "Pay $12.78"].map(
+        (name) => within(tab).getByRole("button", { name }),
+      ),
+    ];
+    for (const button of others) {
+      expect(button).toBeDisabled();
+      await user.click(button);
+    }
+    expect(backend.calls.filter((call) => call.method !== "GET")).toHaveLength(1);
+
+    await act(async () => {
+      release.resolve(json({}));
+      await release.promise;
+    });
+    expect(await screen.findByRole("button", { name: "Pay $19.17" })).toBeEnabled();
+    await user.click(within(menuCard("Whopper")).getByRole("button", { name: "Increase Whopper" }));
+    expect(await screen.findByRole("button", { name: "Pay $25.56" })).toBeInTheDocument();
+    expect(requestJson(backend.callsTo("POST", "/cart").at(-1))).toMatchObject({
+      menu_id: 10,
+      expected_cart_version: 1,
+    });
+  });
+
   it("keeps an add's cart over a read that started before the add", async () => {
     const backend = installFakeBackend({ user: demoUser });
     const user = renderApp();
@@ -1652,6 +1697,38 @@ describe("menu loading", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Unexpected response from the server: menu[0].restaurant_id should be a number, got undefined.",
     );
+  });
+
+  it("reads the restaurants again on Try again, and never calls a failed read an empty list", async () => {
+    const backend = installFakeBackend();
+    backend.on("GET", "/restaurants", () => apiError(503, "Catalog unavailable"));
+    const user = renderApp();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("503: Catalog unavailable");
+    expect(
+      screen.queryByText("No restaurants are available from the backend."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("No menu items are listed.")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Whopper")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(backend.callsTo("GET", "/restaurants")).toHaveLength(2);
+  });
+
+  it("reads the menu again on Try again", async () => {
+    const backend = installFakeBackend();
+    backend.on("GET", "/restaurant/1/menu", () => apiError(503, "Menu unavailable"));
+    const user = renderApp();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("503: Menu unavailable");
+    expect(screen.queryByText("No menu items are listed.")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Whopper")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(backend.callsTo("GET", "/restaurant/1/menu")).toHaveLength(2);
+    expect(backend.callsTo("GET", "/restaurants")).toHaveLength(1);
   });
 });
 
