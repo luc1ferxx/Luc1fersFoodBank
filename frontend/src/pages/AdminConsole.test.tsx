@@ -708,4 +708,23 @@ describe("admin console: after-sales", () => {
     );
     expect(within(again).getByRole("button", { name: "Submit decision" })).toBeEnabled();
   });
+
+  it("drops a case's error when the admin leaves it, since its form comes back empty", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
+    const user = renderApp();
+    const section = await openAfterSales(user);
+
+    const first = await viewCase(section, user, 900);
+    await decide(first, user, "Partial refund", "Half of it", "20");
+    expect(within(first).getByRole("alert")).toHaveTextContent(
+      "Enter an amount more than 0 and less than $12.78",
+    );
+
+    await viewCase(section, user, 901);
+    const again = await viewCase(section, user, 900);
+    expect(within(again).getByRole("radio", { name: "Full refund" })).toBeChecked();
+    expect(within(again).queryByRole("alert")).toBeNull();
+    expect(backend.callsTo("POST", "/admin/after-sales/900/arbitrate")).toHaveLength(0);
+  });
 });

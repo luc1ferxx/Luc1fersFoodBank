@@ -48,7 +48,8 @@ class ConnectionPoolConfigurationTests {
             Assertions.assertEquals(
                     "SET statement_timeout = 10000; SET lock_timeout = 3000; "
                             + "SET idle_in_transaction_session_timeout = 60000; "
-                            + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 6",
+                            + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 6; "
+                            + "SET tcp_user_timeout = 120000",
                     dataSource.getConnectionInitSql()
             );
             Assertions.assertEquals("15", dataSource.getDataSourceProperties().getProperty("socketTimeout"));
@@ -77,7 +78,7 @@ class ConnectionPoolConfigurationTests {
                             "SET statement_timeout = 1500; SET lock_timeout = 500; "
                                     + "SET idle_in_transaction_session_timeout = 20000; "
                                     + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; "
-                                    + "SET tcp_keepalives_count = 6",
+                                    + "SET tcp_keepalives_count = 6; SET tcp_user_timeout = 120000",
                             dataSource.getConnectionInitSql()
                     );
                     Assertions.assertEquals("5", dataSource.getDataSourceProperties().getProperty("socketTimeout"));

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import {
   USD,
+  apiError,
   backendTimestamp,
   demoUser,
   installFakeBackend,
@@ -65,6 +66,30 @@ describe("the after-sales request window", () => {
     );
     expect(screen.queryByRole("button", { name: /Request a refund/ })).toBeNull();
     expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(2);
+  });
+
+  it("drops a failed request's error when the customer closes the form", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [completedOrder];
+    backend.on("POST", "/orders/7/after-sales", () => apiError(503, "After-sales unavailable"));
+    const user = renderApp();
+
+    await signedIn();
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await user.click(await screen.findByRole("button", { name: "Request a refund" }));
+    const form = screen.getByRole("form", { name: `Refund request for Order #${orderNoFor(7)}` });
+    await user.selectOptions(within(form).getByLabelText("Reason"), "LATE_DELIVERY");
+    await user.type(within(form).getByLabelText("What went wrong?"), "An hour late");
+    await user.click(within(form).getByRole("button", { name: "Submit request" }));
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "503: After-sales unavailable",
+    );
+
+    // The order is still offered: the error went with the form, and a new form starts clean.
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Request a refund" }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("stops offering a request once its window has passed, without reading the overview again", async () => {

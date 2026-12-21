@@ -129,10 +129,12 @@ spring:
       # seconds. Kept out of the JDBC URL because DATABASE_URL can be overridden. Flyway does not use the pool (see
       # spring.flyway.user), so migrations are not bound by these request-path timeouts. The h2 profile
       # overrides this with H2's own settings.
-      # Frees what a client gone without closing (a lost node) holds: its locks after the idle timeout, its slot in 2 min.
+      # Frees what a client gone without closing (a lost node) holds: its locks a minute after its last statement (the
+      # idle timeout), its slot in 2 min (the keepalives, and tcp_user_timeout for a result it was still being sent).
       connection-init-sql: "SET statement_timeout = ${DATABASE_STATEMENT_TIMEOUT_MS:10000}; SET lock_timeout = ${DATABASE_LOCK_TIMEOUT_MS:3000};
         SET idle_in_transaction_session_timeout = ${DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS:60000};
-        SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 6"
+        SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 6;
+        SET tcp_user_timeout = 120000"
       data-source-properties:
         # Seconds a statement waits for a primary that stopped answering before the driver drops its connection; keep
         # it above DATABASE_STATEMENT_TIMEOUT_MS. The replica pools and the lag monitor set their own.

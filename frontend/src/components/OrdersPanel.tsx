@@ -43,7 +43,8 @@ function RequestRefundAction({
  * The after-sales part of an order card: the automatic refund of a cancelled paid
  * order, the customer's refund requests (newest first), and "Request a refund" while
  * the order is open to one (`eligible`), the second time with "1 left". A refused
- * request's error stays on the card after its form is gone, until the next request.
+ * request's error stays on the card when the order is no longer offered (its form is
+ * gone), until the next request; closing the form drops it.
  */
 function OrderAfterSales({
   order,
@@ -95,9 +96,12 @@ function OrderAfterSales({
               }
             });
           }}
-          onCancel={() => setRequesting(false)}
+          onCancel={() => {
+            setRequesting(false);
+            afterSales.dismissError(target);
+          }}
         />
-      ) : (
+      ) : eligible ? null : (
         // A 409 reads the overview again, which may no longer offer the order (its window closed).
         <Alert tone="danger">{error}</Alert>
       )}

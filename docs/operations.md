@@ -131,9 +131,10 @@ whose transaction fails that way retries the record as a transient failure for u
 `KAFKA_LISTENER_TRANSIENT_RETRY_TIMEOUT` (5m) before dead-lettering it.
 
 A client that vanished in the middle of a transaction (a pod on a lost node, a cut network path) holds that
-transaction's locks, and the requests that need them get these `503`s, for at most
-`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` (60 s): then PostgreSQL ends its session and frees them (section 4,
-"Environment"). Until then `pg_stat_activity` shows the holder as `idle in transaction`.
+transaction's locks, and the requests that need them get these `503`s, until PostgreSQL ends its session:
+`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` (60 s) after its last statement ended, or about 2 minutes after the server
+last sent it data if the server was still sending it a result (`tcp_user_timeout`; section 4, "Environment"). Until
+then `pg_stat_activity` shows the holder as `idle in transaction` (`active` in the second case).
 
 A login, a signup or an admin's new staff login that finds every password-hash thread busy and their queue full
 (section 16, "Request threads: virtual threads") answers the same `503 SERVICE_UNAVAILABLE` with `Retry-After: 1` and
@@ -665,9 +666,9 @@ shutdown; one that waits on a long request, or on a Kafka producer that cannot r
 open for those seconds. Keep `(maxReplicas + 2) x (DATABASE_POOL_MAX_SIZE + 1 with replicas)` within `max_connections`
 less `superuser_reserved_connections` (3), PostgreSQL 16's `reserved_connections` (0) and room for operators. Flyway's
 own two connections close before a starting pod opens its pool, so they add nothing. A pod that vanished without
-closing its pool (a lost node) adds its pool to the count until the server's TCP keepalives give up on the idle
-connections, about 2 minutes, or `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` (60 s) for one inside a transaction
-("Environment" below); its replacement opens a full pool meanwhile.
+closing its pool (a lost node) adds its pool to the count until the server gives up on its connections, about 2
+minutes (the TCP keepalives and `tcp_user_timeout`), or `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` (60 s) after the last
+statement for one inside a transaction ("Environment" below); its replacement opens a full pool meanwhile.
 
 | | Pool per pod | Pods (HPA) | Primary: at maxReplicas / rollout peak | Each replica at the peak | The database's `max_connections` |
 | --- | --- | --- | --- | --- | --- |
@@ -702,7 +703,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | local PostgreSQL on 5433 | ConfigMap / Secret; the overlays' `sslmode=require` does not verify the server ("Transport security" above) |
 | `DATABASE_POOL_MAX_SIZE` | 30 | ConfigMap: 18, prod 20 ("Connection budget" above) |
 | `DATABASE_SOCKET_TIMEOUT_SECONDS` | 15: the longest a statement on the primary's pool waits for an answer before the driver drops its connection, so a primary that stops answering without closing connections (a failover that moved its address, a lost network path) frees the requests and connections then, not when TCP gives up (about 15 minutes on Linux, never for a statement the primary already acknowledged). Keep it above `DATABASE_STATEMENT_TIMEOUT_MS` (10 s); the replica pools use `DATABASE_REPLICA_SOCKET_TIMEOUT` (section 11), and Flyway's migration connections have none | - |
-| `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | 60000: PostgreSQL ends the session of a pooled connection whose transaction has sent nothing for this long (`idle_in_transaction_session_timeout`, set with the statement and lock timeouts on every pooled connection, the replica pools' too), so a client that vanished mid-transaction (a lost node, a cut network path) holds its locks for a minute at most, not until TCP gives up. Keep it well above any transaction's normal idle gap: none of the application's waits that long between statements, since the refund gateway, Kafka sends and password hashes run outside transactions (an admin's new staff login hashes inside one, for seconds at most); a transaction ended this way fails with `25P03` on its next statement, and the pool replaces the connection. The same connections set the server's TCP keepalives (fixed): a probe after 60 s without traffic, then every 10 s, 6 unanswered end the session, so the idle connections of a pod that vanished without closing them free their slots after about 2 minutes, not the operating system's default of about 2 hours ("Connection budget" above). The replica lag monitor's connection keeps the server's defaults | - |
+| `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | 60000: PostgreSQL ends the session of a pooled connection whose transaction has sent nothing for this long (`idle_in_transaction_session_timeout`, set with the statement and lock timeouts on every pooled connection, the replica pools' too), so a client that vanished mid-transaction (a lost node, a cut network path) holds its locks for a minute after its last statement, not until TCP gives up. Keep it well above any transaction's normal idle gap: none of the application's waits that long between statements, since the refund gateway, Kafka sends and password hashes run outside transactions (an admin's new staff login hashes inside one, for seconds at most); a transaction ended this way fails on its next statement with `25P03`, or with a connection error (`08006`) when the driver sees the closed socket first, and the pool replaces the connection. The same connections set the server's TCP keepalives (fixed: a probe after 60 s without traffic, then every 10 s, 6 unanswered end the session) and `tcp_user_timeout` (120 s: data the server sent that stays unacknowledged that long ends the session, a case keepalives do not probe), so the connections of a pod that vanished without closing them free their slots, and their locks, after about 2 minutes, also when the server was still sending one a result, not after the operating system's defaults of about 2 hours idle or 15 minutes mid-send ("Connection budget" above). The replica lag monitor's connection keeps the server's defaults | - |
 | `DATABASE_REPLICA_URLS`, `DATABASE_REPLICA_POOL_MAX_SIZE` | empty (no replicas), 20 | overlays (staging 1 replica, prod 2 with 15 each); section 11 |
 | `DATABASE_REPLICA_USERNAME`, `DATABASE_REPLICA_PASSWORD` | the primary's login | Secret, only for a separate replica login |
 | `REDIS_HOST`, `REDIS_PORT`, `SPRING_DATA_REDIS_PASSWORD` | localhost:6379 | ConfigMap / Secret |
@@ -735,7 +736,8 @@ subdomain) cannot set one for this host, as it can a plain `SESSION` cookie (coo
 "Security and Abuse Controls"). The prefix needs `SESSION_COOKIE_SECURE=true`: the application refuses to start with a
 `__Host-` or `__Secure-` name that its other cookie settings break (`SessionCookieCheck`), since browsers would drop
 the cookie and every sign-in would leave the user signed out, so local runs over plain HTTP keep `SESSION`; the
-`config-lint` job fails when staging or prod lacks either setting. The rename signs every user out once, since a pod
+`config-lint` job fails when the ConfigMap rendered for staging or prod lacks either setting (it does not look for
+a container `env` entry or a Secret key that would override them). The rename signs every user out once, since a pod
 reads only the cookie of its own name, and while pods of both releases serve, a user can be asked to sign in more than
 once: a sign-in on one release is not seen by the other. The sessions in Redis stay the same (`REDIS_SESSION_NAMESPACE`
 does not change), and logout clears both names.

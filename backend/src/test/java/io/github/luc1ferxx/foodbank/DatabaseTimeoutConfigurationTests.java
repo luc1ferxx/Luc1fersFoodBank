@@ -61,6 +61,8 @@ class DatabaseTimeoutConfigurationTests {
                     Assertions.assertEquals("60", show(connection, "tcp_keepalives_idle"));
                     Assertions.assertEquals("10", show(connection, "tcp_keepalives_interval"));
                     Assertions.assertEquals("6", show(connection, "tcp_keepalives_count"));
+                    // Milliseconds; ends a session whose sent data stays unacknowledged, which keepalives do not probe.
+                    Assertions.assertEquals("120000", show(connection, "tcp_user_timeout"));
                     // The driver's socketTimeout: a primary that stops answering holds a connection 15 s at most.
                     Assertions.assertEquals(15_000, connection.getNetworkTimeout());
                 }
@@ -85,6 +87,7 @@ class DatabaseTimeoutConfigurationTests {
                 Assertions.assertEquals("0", show(connection, "statement_timeout"));
                 Assertions.assertEquals("0", show(connection, "lock_timeout"));
                 Assertions.assertEquals("0", show(connection, "idle_in_transaction_session_timeout"));
+                Assertions.assertEquals("0", show(connection, "tcp_user_timeout"));
                 // Nor the pool's socket timeout, which would cut a migration that runs longer.
                 Assertions.assertEquals(0, connection.getNetworkTimeout());
             }

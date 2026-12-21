@@ -213,8 +213,8 @@ jobs:
       - name: Compose files publish on 127.0.0.1 only
         run: |
           {
-            for file in backend/docker-compose.yml deploy/observability/docker-compose.yml \
-                load-tests/catalog-bench.compose.yml load-tests/bench/compose.yml; do
+            # Every compose file of the repository, so a new one is checked too; the lab's files are one project.
+            for file in $(git ls-files '*compose.yml' '*compose.yaml' | grep -v '^load-tests/resilience/'); do
               docker compose -f "$file" --profile '*' config --format json
             done
             (cd load-tests/resilience && RESILIENCE_JAR="$PWD/compose.yml" docker compose -p foodbank-lab-ci \

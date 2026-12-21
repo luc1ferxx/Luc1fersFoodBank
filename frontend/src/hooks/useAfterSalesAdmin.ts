@@ -106,6 +106,12 @@ export function useAfterSalesAdmin() {
   const select = useCallback(
     (caseId: number) => {
       const signal = nextDetailSignal();
+      const left = selectedIdRef.current;
+      if (left !== null && left !== caseId) {
+        // Its form comes back empty, so the error would describe inputs that are gone. A running
+        // arbitration has none yet: its failure still lands on its case.
+        setArbitrateErrors((errors) => withoutEntry(errors, left));
+      }
       selectedIdRef.current = caseId;
       setSelectedId(caseId);
       setDetail((current) => ({
@@ -281,7 +287,7 @@ export function useAfterSalesAdmin() {
     refunds,
     /** The decision being sent, by case id. */
     arbitrating,
-    /** The last arbitration error by case id, cleared when that case's next arbitration starts. */
+    /** The last arbitration error by case id, cleared when that case's next arbitration starts or the admin leaves it. */
     arbitrateErrors,
     notice,
     retrying,

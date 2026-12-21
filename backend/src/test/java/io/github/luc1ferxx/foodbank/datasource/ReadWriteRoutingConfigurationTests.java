@@ -72,7 +72,7 @@ class ReadWriteRoutingConfigurationTests {
                             "SET statement_timeout = 10000; SET lock_timeout = 3000; "
                                     + "SET idle_in_transaction_session_timeout = 60000; "
                                     + "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; "
-                                    + "SET tcp_keepalives_count = 6",
+                                    + "SET tcp_keepalives_count = 6; SET tcp_user_timeout = 120000",
                             primary.getConnectionInitSql());
                     Assertions.assertEquals("15", primary.getDataSourceProperties().getProperty("socketTimeout"));
                     Assertions.assertSame(primary, dataSource.unwrap(HikariDataSource.class),
