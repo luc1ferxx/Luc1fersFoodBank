@@ -1525,6 +1525,34 @@ Inspect the leases with `SELECT worker_id, owner, lease_until, issued_until_ms F
 IS NOT NULL ORDER BY worker_id`. Several clusters sharing one database share the table as well; clusters with their
 own databases but one Kafka topology and shared order numbers would need disjoint static ranges instead.
 
+### Query times at 2,000,000 orders
+
+Measured on 2026-12-22 on PostgreSQL 16 with generated data: 2,000,000 orders of 300,000 customers at 1,000
+restaurants, 7.95 million history rows, 6.0 million notifications and 1.98 million deliveries, 8.4 GB in all. One
+restaurant had 100,000 of the orders, one customer 5,000 and one rider 50,000 deliveries. The orders are spread evenly
+over two years, 114 an hour, and no event was waiting in the outbox: the pollers, the monitors and the cleanups depend
+on that, not on the total (the receipt monitor took 7 ms at 10 orders a second, section 17). Of the statements the
+application runs on PostgreSQL, 173, among them all 149 written in `@Query`, were prepared, executed 3 to 9 times and
+then timed with `EXPLAIN (ANALYZE)`, in two runs. The admin's delivery list, changed since, and checkout's payment
+insert, missing from both runs, were timed on a third load (under 0.1 ms each):
+
+| Statement | Average owner | Largest owner |
+| --- | --- | --- |
+| 170 of the 173, checkout, the pollers, the monitors and every list but one among them | under 0.3 ms | under 0.5 ms unless a row below says more; 1.9-2.1 ms to mark a full claim of 200 outbox events |
+| A customer's order page: the orders, then their lines | 0.02 ms each | 0.02 ms, then 0.06-0.2 ms |
+| A merchant's queue, its pages and its waiting count | 0.01-0.03 ms | 0.01-0.03 ms |
+| A customer's orders that may still be refunded (`GET /after-sales/cases`) | 0.03 ms | 1.0-2.2 ms |
+| A rider's Delivered list, 4,756 and 50,000 deliveries | 2.0-2.2 ms | 25-26 ms; 0.1-1 s on a first read |
+| Hourly cleanup of idempotency records (220-470 of 32,880 rows) | 3.6-4.1 ms | |
+| Hourly cleanup of published outbox rows (250-690 rows) | 0.3-0.9 ms | |
+
+These are execution times on a laptop, without planning, on one connection, with the pages a statement reads in memory
+(not the whole database: the container had 3 GB), autovacuum and `fsync` off and every write rolled back, so no commit
+is in them. They show that the indexes serve the statements at this size, not what a loaded server answers in. The
+cleanup of idempotency records has no index to use: it reads its whole table, three days of records. The largest tables
+were `order_notifications` (1,564 MB with its indexes), `order_status_history` (1,514 MB), `merchant_orders` (1,084 MB)
+and `order_history_items` (1,021 MB); `orders` itself took 562 MB.
+
 ## 10. Money with currency (V11)
 
 V11 (`backend/src/main/java/db/migration/V11__Money_with_currency.java`) gives every amount a currency and a fixed

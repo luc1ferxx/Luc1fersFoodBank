@@ -333,3 +333,54 @@ MODE=pod IMAGE=onlineorder-bench:gate CATALOG=summary CART_CONFIRM=guarded LOGIN
   PLATEAU=60 VUS=600 RATE='' ADMISSION_ENABLED=true load-tests/bench/run.sh pod-gate-1
 python3 -B load-tests/bench/summarize.py load-tests/bench/runs/pod-gate-1
 ```
+
+## Where the CPU time goes, 2026-12-22
+
+The runs above that sign in every time spend most of their CPU on password hashing. This one shows the rest: a JFR
+recording of the application under the order flow with sessions kept (`LOGIN=once`), 250 iterations started per second,
+1,743 HTTP requests per second. The JVM used 2.6 of the host's 15 cores with a 1 GiB heap. Merchants accepted nothing,
+so every paid order was cancelled and refunded after 30 s, work of the deadline and after-sales pollers below and of
+some of the Kafka listeners. It began 6 s into the measured 50 s: over the last 30 s those pollers took 5.6%, not 4%.
+
+| Threads | Share of the recorded CPU time |
+| --- | ---: |
+| Requests (the carriers of the virtual threads) | 55% |
+| Kafka listeners | 21% |
+| Redis client | 8% |
+| Pollers that wake virtual threads after network reads | 6% |
+| Deadline and after-sales pollers | 4% |
+| Everything else: Tomcat's acceptor and poller, JIT compiler, push, scheduler, metrics | 6% |
+
+The shares are user plus system time from `jdk.ThreadCPULoad` over 50 s of the plateau. The event leaves out the
+garbage collector and other threads inside the JVM: about 5% of the 2.6 cores is in no row. 37% of the recorded time was
+spent in the kernel. A second run, a closed loop of 600 users at 1,906 requests per second, gave 57, 20, 7, 5 and 3%,
+and 32% in the kernel. Garbage collection paused the application for 0.44% of the time (48 young collections, the
+longest 15 ms, and 3 concurrent cycles, whose longest pause took 30 ms) while it allocated 581 MB/s, 333 KB per request,
+64% of it in the request threads. No virtual thread pinned its carrier for 20 ms or longer, the shortest pin the
+recording keeps.
+
+The execution samples of the same 50 s, by the library whose code was running (JDK frames count for their caller):
+
+| Library | Share of the samples |
+| --- | ---: |
+| Spring Data JDBC, Spring JDBC, PostgreSQL driver and pool | 34% |
+| Other Spring classes: core, beans, context, utilities | 22% |
+| Jackson | 11% |
+| Tomcat | 8.5% |
+| Metrics and tracing | 4.6% |
+| Event schema validation | 4.2% |
+| Spring MVC | 4.1% |
+| The project's own code | 3.4% |
+| The rest: Kafka client, proxies and transactions, logging, security, sessions, cache | 9% |
+
+Sample shares are not CPU shares. JFR samples Java frames only, so the kernel time above is missing from them, and it
+took one sample for every 13 ms of user time, unevenly: the Redis client had 6% of the user time and 0.6% of the
+samples. One hot spot shows the difference. Spring Data builds the SQL text of `CartRepository.getByCustomerId` again on
+every `GET /cart`, which took 4.5% of the samples. A trial with the statement written out in `@Query` saved about 40 µs
+of the 720 µs of CPU such a request costs in a run of `GET /cart` alone (four rounds, one of them with the opposite
+result), well under 1% of the CPU of the whole flow, so the method stayed as it is.
+
+These are runs with the JVM on macOS with 15 cores, not in a Linux pod with 2 CPUs. `MODE=host JAR=<jar> JFR=true
+LOGIN=once RATE=250 VUS=600 RAMP=15 PLATEAU=60 load-tests/bench/run.sh <label>` records the thread times of such a run.
+The samples need `'jdk.ExecutionSample#period=1ms'` in the script's `JFR.start` line as well: at the profile's default
+of 10 ms, JDK 21 on macOS took only 11 samples a second.

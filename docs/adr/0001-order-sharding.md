@@ -25,6 +25,7 @@ events plus one synchronous seam, `OrderLifecycleCommands`.
 | Outbox relay now | up to 200 events per 500 ms claim per instance | `application.yml` |
 | Outbox claim query with 1M published rows ahead of a 100k backlog | 115-225 ms per claim without the partial index, 0.1 ms with it (V3) | `V3__Add_outbox_unpublished_index` |
 | Cached catalog reads (`load-tests/catalog-read.js`, 50 VUs) | 52-56k req/s, p99 2.3-2.8 ms, no database connection | docs/correctness.md "Catalog Caching" |
+| 173 of the application's statements on 2,000,000 orders (8.4 GB), one connection, the pages they read in memory | 170 of them under 0.3 ms for an average customer, restaurant or rider, the slowest about 4 ms (an hourly cleanup) | docs/operations.md "Query times at 2,000,000 orders" (2026-12-22) |
 
 Connection budget (`deploy/k8s`, docs/operations.md section 4): every pod keeps its pool open, and a rolling update
 briefly runs `maxReplicas + 2` pods. The base manifests peak at (3 + 2) x 18 = 90 pooled connections and staging at
