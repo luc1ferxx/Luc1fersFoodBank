@@ -20,6 +20,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | Menu item stock (V15 rollout) | `backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java`, section 14 |
 | Login lookups (V16 rollout) | `backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`, section 15 |
 | Request and listener threads, the database pool, virtual threads | `VirtualThreadsConfig`, `application.yml` (`server.tomcat`, `spring.datasource.hikari`), section 16 |
+| Restoring the database while Kafka and Redis are ahead of it | section 19 |
 
 ## 1. Telemetry in the application
 
@@ -936,7 +937,7 @@ A session also remembers its login's customer id (`CustomerService.getCustomerId
 a stored session (`RedisSessionFormatTests`), so the namespace stays `v2`, and pods of the previous release ignore
 them. A session answers from that id without asking the database for up to 5 minutes after its last database read,
 plus however far the clock of the pod that read runs ahead of the answering pod's. So after restoring the database
-from a backup or recreating it, or after changing a login's email or deleting a customer by hand, keep the
+from a backup (section 19) or recreating it, or after changing a login's email or deleting a customer by hand, keep the
 application stopped for 5 minutes or delete the session keys (`onlineorder:session:v2:*` in Redis) before it serves
 requests again; otherwise a session can be served as the customer that now holds its old id.
 
@@ -2815,3 +2816,92 @@ Compare [local measurements](checkout-benchmarks.md) before changing defaults. T
 - For refund settings and the reopening alert, see section 12. For broker quorum, minimum ISR, consumer
   ownership and checks on outbox recovery, see [Kafka failover](../load-tests/resilience/kafka/README.md).
   These exercises use their own isolated deployment and leave the default Compose topology unchanged.
+
+## 19. Restoring the database
+
+A restored database goes back to an earlier moment, the restore point, while Kafka and Redis stay where they are, with
+the events, sessions and prices of the minutes that are lost. The restore point in the commands is 2026-12-22 10:00 UTC:
+the recovery target, or the moment `pg_dump` started.
+
+1. Stop all pods, because a running one keeps writing and consuming:
+   `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
+   `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`.
+2. Save the order events since the restore point, because no table names the lost orders and the topic deletes its
+   events after a time (7 days by default). The second command ends with a `TimeoutException`, which is normal; repeat
+   it only together with the first, or it empties the file.
+
+   ```sh
+   bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+     --group restore-audit --topic order-events --reset-offsets --to-datetime 2026-12-22T10:00:00.000Z --execute
+   bin/kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --consumer.config client.properties \
+     --group restore-audit --topic order-events --timeout-ms 10000 > lost-events.jsonl
+   ```
+3. Restore into a new, empty database as the application's user, who has to own the tables (section 9):
+   `pg_restore --exit-on-error --no-owner --jobs=4 --dbname=onlineorder backup.dump`. Then run
+   `psql -d onlineorder -c ANALYZE`, because a dump holds no planner statistics (a point-in-time recovery keeps them).
+   `psql -d onlineorder -c 'SELECT max(created_at) FROM orders'` must show a time just before the restore point. If not,
+   this is another database, or the restore point is a local time instead of UTC, and step 5 could cancel orders.
+4. Set every consumer group to the end of its topic, because one that had not read the lost minutes would apply them.
+   Repeat the loop while a group prints `Error:`: it still has a consumer and was not moved.
+
+   ```sh
+   for pair in order-events/onlineorder order-events/onlineorder-merchant order-events/onlineorder-timeout \
+       order-events/onlineorder-dispatch order-events.dlt/onlineorder-dlt merchant-events/onlineorder-timeout-merchant \
+       delivery-events/onlineorder-order-delivery delivery-events/onlineorder-notification-delivery \
+       after-sales-events/onlineorder-merchant-aftersales after-sales-events/onlineorder-aftersales-notification; do
+     bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+       --topic "${pair%/*}" --group "${pair#*/}" --reset-offsets --to-latest --execute
+   done
+   ```
+5. In `psql -d onlineorder`, move what came back past the lost minutes. Once the block has printed `COMMIT`, do not run
+   it again, or the deadlines move twice.
+   - The sequences go above every id used so far, or new orders get the ids that events of lost ones still carry, and
+     new cases their [refund keys](after-sales.md#refund-execution). Take more than 1000000 if more ids were used, and
+     add it once more for each further restore of the same or an older backup.
+   - The events of the last hour go out again, or a paid order whose event was still unread at the restore point never
+     reaches its restaurant. Consumers skip what they applied before. Take longer if a group was further behind.
+   - The deadlines move by the length of the outage, or the start cancels the orders that waited for their restaurant
+     and pays the refund requests whose answer fell due. The `INSERT` adds a deadline that was still an unread event.
+
+   ```sql
+   BEGIN;
+   SELECT setval(format('%I.%I', schemaname, sequencename)::regclass, coalesce(last_value, 0) + 1000000)
+   FROM pg_sequences WHERE schemaname = 'public';
+   UPDATE outbox_events SET status = 'PENDING', attempts = 0, published_at = NULL, updated_at = now() AT TIME ZONE 'utc'
+   WHERE status = 'PUBLISHED' AND published_at > timestamp '2026-12-22 10:00:00' - interval '1 hour';
+   SELECT now() AT TIME ZONE 'utc' - timestamp '2026-12-22 10:00:00' AS outage \gset
+   UPDATE order_deadlines SET due_at = due_at + interval :'outage';
+   UPDATE merchant_orders SET accept_by = accept_by + interval :'outage' WHERE status = 'PAID';
+   INSERT INTO order_deadlines (order_id, deadline_type, due_at, created_at, updated_at)
+   SELECT order_id, 'ACCEPT', accept_by, now() AT TIME ZONE 'utc', now() AT TIME ZONE 'utc'
+   FROM merchant_orders WHERE status = 'PAID' AND accept_by IS NOT NULL ON CONFLICT DO NOTHING;
+   UPDATE after_sales_cases SET deadline_at = deadline_at + interval :'outage' WHERE deadline_at IS NOT NULL;
+   UPDATE merchant_after_sales_cases SET deadline_at = deadline_at + interval :'outage' WHERE deadline_at IS NOT NULL;
+   COMMIT;
+   ```
+6. Delete the sessions, which remember customer ids (section 6), and the catalog cache, which can hold later prices:
+   `redis-cli --scan --pattern 'onlineorder:session:v2:*' | xargs -r redis-cli UNLINK`, then the same with
+   `onlineorder:cache:*`.
+7. Switch the read replicas off until they are rebuilt from this primary: one of the lost primary is ahead of it, so the
+   routing takes it for fresh (section 11). `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS=`
+   overrides the ConfigMap, and `DATABASE_REPLICA_URLS-` in its place removes the override later. Set `DATABASE_URL` the
+   same way if the database has a new address or name. Start with
+   `kubectl -n <ns> scale deployment/onlineorder --replicas=1`; the autoscaler takes over from there. Soon after,
+   `psql -d onlineorder -f backend/src/main/resources/db/ops/missing_merchant_receipts.sql` must list nothing. If an
+   order stays, a group was further behind: run the outbox statement of step 5 again with a longer time.
+8. Settle what was lost:
+   `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .aggregate_id] | @tsv' lost-events.jsonl | sort`
+   lists it, the order id last. Of the lines from after the restore point, an order with a line of sequence 1, its
+   first event, is gone; if that is `order.paid`, its customer has paid. Any other order exists and has to go through
+   the steps of its lines again. The backup can have the orders of earlier lines: look them up. An order whose event had
+   not left the outbox is only in the application log (`Checkout completed`, with the order id). Sign-ups, refund
+   requests and admin changes are gone too: a login deactivated since is active again. Before you cancel or refund an
+   order again, ask the refund provider whether it has paid: the new refund has a new key, so it may pay twice.
+
+Rehearsed as written on 2026-12-22, twice from one backup, with PostgreSQL 16.16, Redis 7.4 and Kafka 3.9.2 in
+containers, while most consumer groups had not read the lost minutes: every waiting order reached its restaurant,
+nothing was notified twice and no dead letter appeared. With the offsets left alone instead, two lost orders stood at
+their restaurants, three orders had another status there than their own, and five dead letters appeared. Not rehearsed:
+`kubectl`, the Kafka scripts themselves (a stand-in made their client calls), a point-in-time recovery from WAL, and
+read replicas. `pg_dump`, `pg_restore` and `ANALYZE` of 2,000,000 orders (a dump of 866 MB) took 14.5 s, 34.7 s and
+7.4 s on a laptop with `fsync` off; these are not recovery times.

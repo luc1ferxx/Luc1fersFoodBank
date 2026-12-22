@@ -79,7 +79,7 @@ single managed PostgreSQL instance with fast storage sustains, before any vertic
 - WAL generation that replicas cannot apply within the lag budget of the read routing (replica lag alert firing at
   peak);
 - the order tables (orders, items, history) above ~1 TB or ~5 billion rows even with partitioning, or a restore of the
-  primary that no longer fits the recovery time objective;
+  primary that no longer fits the recovery time objective (steps and a first size: docs/operations.md section 19);
 - connection demand above what PgBouncer in transaction mode can multiplex onto the primary;
 - `OnlineOrderLatencySLO*` burning because of database lock or I/O waits (not pool saturation, which is solved by
   more connections or replicas).
