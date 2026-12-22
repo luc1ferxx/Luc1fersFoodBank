@@ -116,7 +116,7 @@ flowchart LR
 
 演示数据（`backend/src/main/resources/db/demo`）还为每家餐厅建了一个商家账号，另有三个在岗的骑手账号；账号列表和管理员怎么再开账号见 [docs/fulfilment.md](docs/fulfilment.md#provisioning-merchants-and-riders)。同一个浏览器的所有标签页共用一个登录，想同时扮演两个角色，就再开一个浏览器或无痕窗口。
 
-**不想装 PostgreSQL 和 Kafka：** 装好前端依赖后，`(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` 用 H2 内存数据库启动后端，但仍然需要 Redis。会话存在 Redis 里，而 H2 数据库每次启动都是新的，所以重启后端后要重新登录。再加上 `demo` 配置（`h2,demo`），售后的答复截止时间会从几小时缩短到几分钟，方便演示，见 [docs/after-sales.md](docs/after-sales.md#after-sales-demo)。
+**不想装 PostgreSQL 和 Kafka：** 装好前端依赖后，`(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` 用 H2 内存数据库启动后端，但仍然需要 Redis。会话存在 Redis 里，而 H2 数据库每次启动都是新的，所以重启后端后要先退出再重新登录。再加上 `demo` 配置（`h2,demo`），售后的答复截止时间会从几小时缩短到几分钟，方便演示，见 [docs/after-sales.md](docs/after-sales.md#after-sales-demo)。
 
 ### 各角色能看到什么
 

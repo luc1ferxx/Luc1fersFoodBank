@@ -173,7 +173,7 @@ private window.
 
 **Without PostgreSQL and Kafka:** after step 2, `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs
 the backend on H2. Redis is still needed, and it keeps the sessions while the H2 database is new at every start, so
-sign in again after a restart. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
+sign out and in again after a restart. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
 [docs/after-sales.md](docs/after-sales.md#after-sales-demo).
 
 ### What each role sees
