@@ -567,9 +567,10 @@ public final class RefundExecutor implements DisposableBean, MeterBinder {
         boolean rejected = !lookup && result instanceof RefundGatewayResult.RetryableFailure;
         if ((absent || rejected) && decide(status, RefundTrigger.RETRY_LATER, locked, now)
                 instanceof Decision.Apply<RefundStatus, RefundTrigger>) {
-            // A lookup already waited through the ambiguity backoff. A new submission takes a fresh claim
+            // The wait before the lookup already counted as the first backoff. A new submission takes a fresh claim
             // and version, so a worker that lost the lease cannot issue it.
-            LocalDateTime next = absent ? now : now.plus(backoff(locked.attempts()));
+            LocalDateTime next = now.plus(backoff(locked.attempts()))
+                    .minus(absent ? settings.retryBackoff() : Duration.ZERO);
             refundRepository.save(moved(locked, RefundStatus.PENDING, locked.attempts(), next, null, null,
                     truncate(failure(result)), null, now));
             return RETRIED;

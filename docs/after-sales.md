@@ -195,14 +195,16 @@ uses the same due-time index as a submission. Expiry of a processing lease alway
 | --- | --- |
 | Verified credit | Commit the refund and case together. |
 | Timeout, exception, missing reply or unconfirmed lookup | Schedule a lookup with exponential backoff (`DEFER_RECONCILIATION`). |
-| Lookup found no credit and submissions remain | Schedule a new submission with the original key under a fresh lease (`RETRY_LATER`). |
+| Lookup found no credit and submissions remain | Schedule a new submission with the original key under a fresh lease (`RETRY_LATER`), after the rest of the last submission's backoff. |
 | Lookup found no credit after the last permitted submission | Keep checking within the lookup budget in case the credit arrives late. |
 | Provider explicitly rejected the submission as retryable without moving money | Retry with exponential backoff while submissions remain. |
 | Receipt mismatch, permanent refusal or exhausted budget | Mark the refund `FAILED` for manual review and leave the case `REFUNDING`. |
 
 Both budgets start at eight by default. Backoff starts at `retry-backoff`, doubles and is capped at
-`retry-backoff-max`. A claim transaction that rolls back backs off only that refund by `retry-backoff` without
-using a submission or lookup. After `max-claim-failures` consecutive failed claims the refund goes to `FAILED`.
+`retry-backoff-max`. The wait before a lookup already counts as the first `retry-backoff`: when the lookup finds no
+credit, the next submission waits only the rest of the last one's backoff, so the second submission follows at once.
+A claim transaction that rolls back backs off only that refund by `retry-backoff` without using a submission or
+lookup. After `max-claim-failures` consecutive failed claims the refund goes to `FAILED`.
 
 `GET /admin/refunds` defaults to failed refunds and includes `last_error`, which customers never see. Check the
 receipt before intervening. `POST /admin/refunds/{refundId}/retry` resets both budgets, makes a lookup due at once

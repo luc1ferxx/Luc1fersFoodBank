@@ -1860,14 +1860,16 @@ The refund becomes `PENDING`, due at once, with its attempts reset, and the next
 `PROCESSING` or `SUCCEEDED` answers 409 `REFUND_STATUS_CONFLICT`, an unknown id 404. The retry takes no
 `Idempotency-Key`.
 
-**Many refunds given up at once** (a gateway outage longer than the 8 attempts, about 21 minutes with the defaults).
-Fix the gateway first. The retries share the admin's `refund-retry` bucket in `RateLimitingFilter`: 10 tokens per
-login, one more every 6 s, the console's retry button included. A loop over more than 10 refunds therefore paces itself
-at one retry every 6 s after the first 10 (100 refunds take about 9 minutes) or retries a `429 RATE_LIMITED`, which
-retried nothing. The loop below does the latter: `--retry 5 --retry-delay 6` waits one refill and sends the request
-again on a 429 (also on a 408, 500, 502, 503 or 504, which is safe: a refund already `PENDING` answers unchanged), and
-`-sS -f` prints every other failure, such as a 409 for a refund another admin retried meanwhile, and goes on with the
-next one. curl also prints each 429 it retries; only the refunds the loop names were not retried.
+**Many refunds given up at once** (a gateway outage longer than the refunds keep trying: with the defaults about 21
+minutes when the gateway refuses every submission, 30 to 32 when neither submissions nor lookups get an answer, and up
+to about 52 when only submissions fail). Fix the gateway first. The retries share the admin's `refund-retry` bucket in
+`RateLimitingFilter`: 10 tokens per login, one more every 6 s, the console's retry button included. A loop over more
+than 10 refunds therefore paces itself at one retry every 6 s after the first 10 (100 refunds take about 9 minutes) or
+retries a `429 RATE_LIMITED`, which retried nothing. The loop below does the latter: `--retry 5 --retry-delay 6` waits
+one refill and sends the request again on a 429 (also on a 408, 500, 502, 503 or 504, which is safe: a refund already
+`PENDING` answers unchanged), and `-sS -f` prints every other failure, such as a 409 for a refund another admin retried
+meanwhile, and goes on with the next one. curl also prints each 429 it retries; only the refunds the loop names were
+not retried.
 
 ```sh
 curl -sS -f "$BASE_URL/admin/refunds?status=FAILED&limit=100" -b "$ADMIN_COOKIE" | jq -r '.[].id' > failed-refunds.txt
@@ -1881,7 +1883,8 @@ curl -sS -f "$BASE_URL/admin/refunds?status=FAILED&limit=100" -b "$ADMIN_COOKIE"
 The last command lists `status=FAILED` again and should print 0. With more than 100 given up, run the loop again for
 the next ones (the retried refunds have left `FAILED`). A refund that is listed again failed once more: read its
 `last_error` rather than retrying it again. A mismatch from the table above fails at its next claim, within seconds; a
-gateway that still fails gives the refunds up again after about 21 minutes, so list `FAILED` once more after that.
+gateway that still fails gives the refunds up again after the times above, so list `FAILED` once more after the longest
+of them, or when `OnlineOrderRefundsGivenUp` fires again.
 
 **Refunds that keep backing off** (`OnlineOrderRefundsBackingOff`, `outcome="backed_off"`). The claim transaction failed
 after it had claimed the refund, before any call: a database error (lock or statement timeout, a lost connection) or an
