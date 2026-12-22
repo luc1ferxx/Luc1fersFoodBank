@@ -164,6 +164,9 @@ spring:
         # Security 7 (FactorGrantedAuthority, unknown to Spring Boot 3.5). Bump it when RedisSessionFormatTests
         # reports a change. REDIS_SESSION_NAMESPACE replaces only the prefix.
         namespace: ${REDIS_SESSION_NAMESPACE:onlineorder:session}:v2
+    servlet:
+      # Not async, one of the defaults: a push stream ending after its logout would fail to save the deleted session.
+      filter-dispatcher-types: request, error
   mvc:
     # The event names the session id and the user, so publishing it read the session of every request with a session
     # cookie, public reads included. Nothing listens for it. WebConfig removes the other such lookup.

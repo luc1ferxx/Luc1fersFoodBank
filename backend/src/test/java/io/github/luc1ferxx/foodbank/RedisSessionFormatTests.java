@@ -1,14 +1,19 @@
 package io.github.luc1ferxx.foodbank;
 
 
+import io.github.luc1ferxx.foodbank.push.PushStreamRegistry;
+import io.github.luc1ferxx.foodbank.push.SseTestClient;
 import io.github.luc1ferxx.foodbank.service.CustomerService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.env.Environment;
 import org.springframework.data.redis.connection.RedisConnection;
@@ -47,6 +52,7 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectStreamClass;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +69,9 @@ import java.util.UUID;
  * password login, a class Spring Boot 3.5 (Spring Security 6.5) does not have. The session namespace therefore
  * carries a format version, like the catalog cache keys: releases with different formats never read each other's
  * sessions, and their users sign in again once (a JSON 401) instead.
+ *
+ * <p>Two other cases of a stored session run on the same Redis: one a logout deleted in the middle of a save, and one
+ * a logout deleted while its push stream was still open.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("h2")
@@ -132,6 +141,9 @@ class RedisSessionFormatTests {
 
     @Autowired
     private Environment environment;
+
+    @Autowired
+    private PushStreamRegistry pushStreamRegistry;
 
 
     @Test
@@ -229,6 +241,33 @@ class RedisSessionFormatTests {
 
         String newSessionId = loginAndGetSessionId(cookieOf(saveHalfDeletedSession()));
         Assertions.assertEquals(HttpStatus.OK, get("/me", newSessionId).getStatus());
+    }
+
+
+    /**
+     * A page closes its push stream after its logout. The async dispatch that then ends the stream here tried to save
+     * the deleted session: two ERROR lines with stack traces for every sign-out.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void streamEndingAfterItsLogout_shouldLeaveTheDeletedSessionAlone(CapturedOutput output) {
+        String sessionId = loginAndGetSessionId();
+        try (SseTestClient stream = SseTestClient.open(url(""), cookieOf(sessionId).getFirst(HttpHeaders.COOKIE))) {
+            stream.awaitLine("retry: 5000", Duration.ofSeconds(10));
+            restTestClient.post()
+                    .uri(url("/logout"))
+                    .headers(headers -> headers.addAll(cookieOf(sessionId)))
+                    .exchange()
+                    .expectStatus().isOk();
+            pushStreamRegistry.close();
+            stream.awaitEnd(Duration.ofSeconds(10));
+        } finally {
+            pushStreamRegistry.open();
+        }
+
+        Assertions.assertTrue(sessionHash(NAMESPACE, sessionId).isEmpty(), "the session stays deleted");
+        // Tomcat's line about an exception. A context of another class may log an ERROR of its own meanwhile.
+        Assertions.assertFalse(output.getAll().contains("Servlet.service()"), output.getAll());
     }
 
 
