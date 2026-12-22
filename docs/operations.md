@@ -865,10 +865,10 @@ Other workflows:
 - `dependency-review.yml`: submits the Gradle dependency graph, then fails pull requests that add dependencies with
   known HIGH or CRITICAL vulnerabilities. Pull requests from forks cannot submit the Gradle graph.
 - `docker-quick-start.yml`: runs the README's Docker command on a clean runner, the only build of the root `Dockerfile`
-  in any workflow, and checks that the page and the demo restaurants answer. It runs for a pull request that changes a
-  file in its `paths` (a new file the image build needs goes there, the sources aside) and every Monday, called by the
-  release rehearsal (section 6), because base images and packages change without a commit here. It has no schedule of
-  its own, for the reason CodeQL has none.
+  in any workflow, and checks that the page and the demo restaurants answer and that the application reaches Redis and
+  Kafka. It runs for a pull request that changes a file in its `paths` (a new file the image build needs goes there, the
+  sources aside) and every Monday, called by the release rehearsal (section 6), because base images and packages change
+  without a commit here. It has no schedule of its own, for the reason CodeQL has none.
 - Dependabot is off since 2026-11-26: `.github/dependabot.yml` was removed, and its alerts and security updates are
   off in the repository settings. Nothing proposes dependency updates any more; they are made by hand.
   `dependency-review.yml` still fails a pull request that adds a dependency with a known HIGH or CRITICAL
@@ -1840,7 +1840,7 @@ side.
 
 V19 adds the reconciliation column and seeds `simulated_refund_ledger` from successful refunds. Stop older
 refund workers before migration and keep them off after the switch. The ledger shares the database. A real
-provider would need a key unique across environment restores and an authoritative lookup contract.
+provider would need a key unique across environments and an authoritative lookup contract.
 See [refund execution](after-sales.md#refund-execution) for failure modes and a lost-response exercise.
 
 The settings with their variables and defaults, what startup refuses and the demo profile are under
@@ -2860,8 +2860,10 @@ the recovery target, or the moment `pg_dump` started.
      add it once more for each further restore of the same or an older backup.
    - The events of the last hour go out again, or a paid order whose event was still unread at the restore point never
      reaches its restaurant. Consumers skip what they applied before. Take longer if a group was further behind.
-   - The deadlines move by the length of the outage, or the start cancels the orders that waited for their restaurant
-     and pays the refund requests whose answer fell due. The `INSERT` adds a deadline that was still an unread event.
+   - The deadlines move by the length of the outage and 15 minutes for the steps up to the start; take more if these
+     need longer. Otherwise the start cancels the orders that waited for their restaurant, and the refund requests whose
+     answer fell due are paid. The `INSERT` adds a deadline that was still an unread event. An unpaid order whose first
+     event was still unread keeps its old deadline and is cancelled once that has passed, which moves no money.
 
    ```sql
    BEGIN;
@@ -2869,39 +2871,72 @@ the recovery target, or the moment `pg_dump` started.
    FROM pg_sequences WHERE schemaname = 'public';
    UPDATE outbox_events SET status = 'PENDING', attempts = 0, published_at = NULL, updated_at = now() AT TIME ZONE 'utc'
    WHERE status = 'PUBLISHED' AND published_at > timestamp '2026-12-22 10:00:00' - interval '1 hour';
-   SELECT now() AT TIME ZONE 'utc' - timestamp '2026-12-22 10:00:00' AS outage \gset
-   UPDATE order_deadlines SET due_at = due_at + interval :'outage';
-   UPDATE merchant_orders SET accept_by = accept_by + interval :'outage' WHERE status = 'PAID';
+   SELECT now() AT TIME ZONE 'utc' - timestamp '2026-12-22 10:00:00' + interval '15 minutes' AS shift \gset
+   UPDATE order_deadlines SET due_at = due_at + interval :'shift';
+   UPDATE merchant_orders SET accept_by = accept_by + interval :'shift' WHERE status = 'PAID';
    INSERT INTO order_deadlines (order_id, deadline_type, due_at, created_at, updated_at)
    SELECT order_id, 'ACCEPT', accept_by, now() AT TIME ZONE 'utc', now() AT TIME ZONE 'utc'
    FROM merchant_orders WHERE status = 'PAID' AND accept_by IS NOT NULL ON CONFLICT DO NOTHING;
-   UPDATE after_sales_cases SET deadline_at = deadline_at + interval :'outage' WHERE deadline_at IS NOT NULL;
-   UPDATE merchant_after_sales_cases SET deadline_at = deadline_at + interval :'outage' WHERE deadline_at IS NOT NULL;
+   UPDATE after_sales_cases SET deadline_at = deadline_at + interval :'shift' WHERE deadline_at IS NOT NULL;
+   UPDATE merchant_after_sales_cases SET deadline_at = deadline_at + interval :'shift' WHERE deadline_at IS NOT NULL;
    COMMIT;
    ```
 6. Delete the sessions, which remember customer ids (section 6), and the catalog cache, which can hold later prices:
    `redis-cli --scan --pattern 'onlineorder:session:v2:*' | xargs -r redis-cli UNLINK`, then the same with
    `onlineorder:cache:*`.
-7. Switch the read replicas off until they are rebuilt from this primary: one of the lost primary is ahead of it, so the
-   routing takes it for fresh (section 11). `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS=`
-   overrides the ConfigMap, and `DATABASE_REPLICA_URLS-` in its place removes the override later. Set `DATABASE_URL` the
-   same way if the database has a new address or name. Start with
+7. Override two settings:
+   `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS= AFTER_SALES_POLLER_ENABLED=false`. Without the
+   first, reads go to replicas of the lost primary, which are ahead of this one, so the routing takes them for fresh
+   (section 11); `DATABASE_REPLICA_URLS-` in its place removes the override once they are rebuilt. The second holds all
+   refunds back until step 9 (`OnlineOrderDeadlinesOverdue` may fire meanwhile). Set `DATABASE_URL` the same way if the
+   database has a new address or name. Start with
    `kubectl -n <ns> scale deployment/onlineorder --replicas=1`; the autoscaler takes over from there. Soon after,
    `psql -d onlineorder -f backend/src/main/resources/db/ops/missing_merchant_receipts.sql` must list nothing. If an
-   order stays, a group was further behind: run the outbox statement of step 5 again with a longer time.
+   order stays, a group was further behind: run the outbox statement of step 5 again with a longer time. The same goes
+   for a refund request that the `SELECT` below lists. Repeat the block until it lists none: its `UPDATE` gives those
+   that reached their restaurant only now the moved deadline, or the page takes them for late and they are paid without
+   the restaurant's answer:
+
+   ```sql
+   SELECT c.id, c.order_id FROM after_sales_cases c WHERE c.kind = 'CUSTOMER_REQUEST'
+   AND NOT EXISTS (SELECT 1 FROM merchant_after_sales_cases m WHERE m.case_id = c.id);
+   UPDATE merchant_after_sales_cases m SET deadline_at = c.deadline_at
+   FROM after_sales_cases c WHERE c.id = m.case_id AND m.deadline_at < c.deadline_at;
+   ```
 8. Settle what was lost:
    `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .aggregate_id] | @tsv' lost-events.jsonl | sort`
    lists it, the order id last. Of the lines from after the restore point, an order with a line of sequence 1, its
    first event, is gone; if that is `order.paid`, its customer has paid. Any other order exists and has to go through
-   the steps of its lines again. The backup can have the orders of earlier lines: look them up. An order whose event had
-   not left the outbox is only in the application log (`Checkout completed`, with the order id). Sign-ups, refund
-   requests and admin changes are gone too: a login deactivated since is active again. Before you cancel or refund an
-   order again, ask the refund provider whether it has paid: the new refund has a new key, so it may pay twice.
+   the steps of its lines again. Begin with the `order.accepted` lines: these orders wait for their restaurant again and
+   are cancelled when the moved deadline passes. One that was marked as paid in these minutes but that the start
+   cancelled (step 5) has to be placed again first. The backup can have the orders of earlier lines: look them up. An
+   order whose event had not left the outbox is only in the application log (`Checkout completed`, with the order id).
+   Sign-ups, refund requests, the answers to them and admin changes are gone too: a login deactivated since is active
+   again, and a request that was rejected waits for its answer again.
+9. Release the refunds once every cancellation of step 8 is repeated. The database does not know what the refund
+   provider paid in the lost minutes, and an order that is cancelled again, by hand or by its deadline, gets a new case
+   and so a new key: it would be paid twice. Compare the refunds that wait with the provider's list of payments refunded
+   since the restore point:
+
+   ```sql
+   SELECT order_id, payment_reference, gateway_key, amount, currency FROM refunds WHERE status = 'PENDING';
+   ```
+
+   Take out each one whose payment the provider has refunded under another key, here that of order 123:
+
+   ```sql
+   UPDATE refunds SET status = 'FAILED', last_error = 'Paid before the restore, do not retry' WHERE order_id = 123;
+   ```
+
+   A payment on the list without a row here was refunded for a request that is gone: its restaurant has to reject a
+   second one. Then `kubectl -n <ns> set env deployment/onlineorder AFTER_SALES_POLLER_ENABLED-` lets the others go.
 
 Rehearsed as written on 2026-12-22, twice from one backup, with PostgreSQL 16.16, Redis 7.4 and Kafka 3.9.2 in
 containers, while most consumer groups had not read the lost minutes: every waiting order reached its restaurant,
 nothing was notified twice and no dead letter appeared. With the offsets left alone instead, two lost orders stood at
-their restaurants, three orders had another status there than their own, and five dead letters appeared. Not rehearsed:
-`kubectl`, the Kafka scripts themselves (a stand-in made their client calls), a point-in-time recovery from WAL, and
-read replicas. `pg_dump`, `pg_restore` and `ANALYZE` of 2,000,000 orders (a dump of 866 MB) took 14.5 s, 34.7 s and
-7.4 s on a laptop with `fsync` off; these are not recovery times.
+their restaurants, three orders had another status there than their own, and five dead letters appeared. With the refunds
+not held back, an order refunded in the lost minutes was refunded again when its deadline passed (the simulated
+provider's rule of one refund per payment was off for this). Not rehearsed: `kubectl`, the Kafka scripts themselves (a
+stand-in made their client calls), a point-in-time recovery from WAL, and read replicas. `pg_dump`, `pg_restore` and
+`ANALYZE` of 2,000,000 orders (a dump of 866 MB) took 14.5 s, 34.7 s and 7.4 s on a laptop with `fsync` off; these are
+not recovery times.
