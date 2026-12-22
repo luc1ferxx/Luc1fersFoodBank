@@ -87,12 +87,15 @@ class ManagementPortIntegrationTests {
         Assertions.assertEquals(HttpStatus.OK, scrape.getStatus());
         Assertions.assertNotNull(scrape.getResponseBody());
         Assertions.assertTrue(scrape.getResponseBody().contains("onlineorder_outbox_oldest_pending_age_seconds"));
-        // Also with Kafka off, as here, and by the name OnlineOrderDeadlinesOverdue reads.
-        Assertions.assertTrue(scrape.getResponseBody().contains("onlineorder_deadlines_oldest_overdue_age_seconds"));
         // NaN until the scheduled refresh has read the database; it first runs at startup.
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> restTestClient.get()
                 .uri(management("/actuator/prometheus")).exchange().returnResult(String.class).getResponseBody()
                 .contains("onlineorder_outbox_backlog{application=\"OnlineOrder\"} 0.0"));
+        // The gauge OnlineOrderDeadlinesOverdue reads, also with Kafka off, as here; its first read is 10 s after the
+        // start.
+        Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> restTestClient.get()
+                .uri(management("/actuator/prometheus")).exchange().returnResult(String.class).getResponseBody()
+                .contains("onlineorder_deadlines_oldest_overdue_age_seconds{application=\"OnlineOrder\"} 0.0"));
 
         assertUp(management("/actuator/health/liveness"));
         assertUp(management("/actuator/health/readiness"));
