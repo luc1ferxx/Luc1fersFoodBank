@@ -2831,14 +2831,15 @@ the recovery target, or the moment `pg_dump` started.
    `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
    `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`.
 2. Save the order and refund events since the restore point, because no table names what was lost and the topics delete
-   their events after a time (7 days by default). Each consumer ends with a `TimeoutException`, which is normal.
+   their events after a time (7 days by default). Each consumer ends with a `TimeoutException`, which is normal, and the
+   `grep` drops the notice that the scripts of Kafka 4.2 and later print first.
 
    ```sh
    for topic in order-events after-sales-events; do
      bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
        --group restore-audit --topic $topic --reset-offsets --to-datetime 2026-12-22T10:00:00.000Z --execute
      bin/kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --consumer.config client.properties \
-       --group restore-audit --topic $topic --timeout-ms 10000 > lost-$topic.jsonl
+       --group restore-audit --topic $topic --timeout-ms 10000 | grep '^{' > lost-$topic.jsonl
    done
    ```
 3. Keep the old database if it can still be read, because step 9 can look there. Restore into a new, empty one as the
@@ -2947,8 +2948,8 @@ the recovery target, or the moment `pg_dump` started.
      `aftersales.case_opened` line is gone: unless it was paid (`aftersales.case_refunded`), its customer has to make it
      again.
    - Settle the gone orders with their customers. One whose first line is `order.paid` was paid. Before you pay it back,
-     look for its refund in the provider's list. The case, and so the refund key, is in an `aftersales.case_refunded`
-     line or in the log line
+     look for its refund in the provider's list. The case, and so the refund key, is in its `aftersales.` lines or in
+     the log line
      `Refund ... of case ... (order ...) succeeded`.
 
    What had not left the outbox is at most in the application log: a checkout is there as `Checkout completed`, with the
