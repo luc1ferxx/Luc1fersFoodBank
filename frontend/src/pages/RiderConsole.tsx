@@ -175,7 +175,13 @@ export function RiderConsole({ user }: { user: CurrentUser }) {
               type="checkbox"
               checked={rider.polling && !rider.forbidden}
               disabled={rider.forbidden}
-              onChange={(event) => rider.setPolling(event.target.checked)}
+              onChange={(event) => {
+                rider.setPolling(event.target.checked);
+                // The next poll may be a minute away.
+                if (event.target.checked) {
+                  rider.reload();
+                }
+              }}
             />
             Auto-refresh
           </label>

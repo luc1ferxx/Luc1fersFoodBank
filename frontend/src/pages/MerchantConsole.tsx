@@ -25,7 +25,11 @@ import { AFTER_SALES_STATUS_LABELS, ORDER_STATUS_LABELS, orderLabel } from "../l
 
 const REJECT_REASON_MAX = 200;
 
-const FILTERS: readonly MerchantStatusFilter[] = ["ALL", ...ORDER_STATUSES];
+// The inbox receives an order once it is paid, so "Placed" would never match one.
+const FILTERS: readonly MerchantStatusFilter[] = [
+  "ALL",
+  ...ORDER_STATUSES.filter((status) => status !== "PLACED"),
+];
 
 const parseFilter = (value: string): MerchantStatusFilter =>
   FILTERS.find((filter) => filter === value) ?? "ALL";
@@ -257,7 +261,13 @@ function MerchantOrdersSection({
             type="checkbox"
             checked={merchant.polling && !merchant.forbidden}
             disabled={merchant.forbidden}
-            onChange={(event) => merchant.setPolling(event.target.checked)}
+            onChange={(event) => {
+              merchant.setPolling(event.target.checked);
+              // The next poll may be a minute away.
+              if (event.target.checked) {
+                merchant.reload();
+              }
+            }}
           />
           Auto-refresh
         </label>
@@ -379,7 +389,13 @@ function MerchantAfterSalesSection({
             type="checkbox"
             checked={afterSales.polling && !afterSales.forbidden}
             disabled={afterSales.forbidden}
-            onChange={(event) => afterSales.setPolling(event.target.checked)}
+            onChange={(event) => {
+              afterSales.setPolling(event.target.checked);
+              // The next poll may be a minute away.
+              if (event.target.checked) {
+                afterSales.reload();
+              }
+            }}
           />
           Auto-refresh
         </label>

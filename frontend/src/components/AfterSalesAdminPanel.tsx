@@ -175,7 +175,7 @@ function CaseDetails({ current, admin }: { current: AfterSalesCase; admin: After
       </dl>
 
       {current.refund ? (
-        <div className="after-sales" aria-label={`Refund #${current.refund.id}`}>
+        <div className="after-sales" role="group" aria-label={`Refund #${current.refund.id}`}>
           <h4>
             Refund #{current.refund.id} ·{" "}
             <StatusBadge

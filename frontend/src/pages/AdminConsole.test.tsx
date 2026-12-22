@@ -412,9 +412,10 @@ describe("admin console: after-sales", () => {
       ),
     );
     const refunding = await viewCase(section, user, 905);
-    expect(refunding).toHaveTextContent("Refund #906 · Failed");
-    expect(refunding).toHaveTextContent("5 attempt(s)");
-    expect(refunding).toHaveTextContent("Last error: Gateway timeout");
+    const refund = within(refunding).getByRole("group", { name: "Refund #906" });
+    expect(refund).toHaveTextContent("Refund #906 · Failed");
+    expect(refund).toHaveTextContent("5 attempt(s)");
+    expect(refund).toHaveTextContent("Last error: Gateway timeout");
     expect(within(refunding).queryByRole("form")).toBeNull();
 
     const failed = within(section).getByRole("region", { name: "Failed refunds" });

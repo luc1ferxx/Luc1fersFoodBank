@@ -243,6 +243,21 @@ describe("rider console", () => {
     expect(reads()).toBe(2);
   });
 
+  it("reads the deliveries at once when auto-refresh is turned on again", async () => {
+    const backend = riderBackend();
+    const user = renderApp();
+
+    await deliveryCard(5);
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    backend.assignDelivery(deliveryFixture({ delivery_id: 6, order_id: 102 }));
+    await flushPromises();
+    expect(backend.callsTo("GET", "/rider/deliveries")).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    expect(await deliveryCard(6)).toBeInTheDocument();
+    expect(backend.callsTo("GET", "/rider/deliveries")).toHaveLength(2);
+  });
+
   it("explains a rider deactivated before sign-in instead of polling 403s", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     // Like the backend: /me shows "active": false and every /rider/** request is 403.

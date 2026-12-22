@@ -89,6 +89,18 @@ describe("merchant console", () => {
     expect(await screen.findByText("No completed orders.")).toBeInTheDocument();
   });
 
+  it("offers only the statuses an order in the inbox can have", async () => {
+    merchantBackend();
+    renderApp();
+    await card(7);
+
+    expect(
+      within(screen.getByLabelText("Status"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["All orders", "New (paid)", "Accepted", "Preparing", "Completed", "Cancelled"]);
+  });
+
   it("names an order by its public number and falls back to the id without one", async () => {
     const backend = installFakeBackend({ user: merchantUser });
     // Order 6 is from before order numbers reached the inbox: the backend sends none.
@@ -379,6 +391,21 @@ describe("merchant console", () => {
     });
     await flushPromises();
     expect(ordersRequests(backend)).toHaveLength(1);
+  });
+
+  it("reads the orders at once when auto-refresh is turned on again", async () => {
+    const backend = merchantBackend();
+    const user = renderApp();
+
+    await card(7);
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    backend.receiveMerchantOrder(merchantOrderFixture({ order_id: 9, status: "PAID" }));
+    await flushPromises();
+    expect(ordersRequests(backend)).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    expect(await card(9)).toBeInTheDocument();
+    expect(ordersRequests(backend)).toHaveLength(2);
   });
 
   it("explains a deactivated merchant account instead of showing the 403", async () => {
@@ -740,6 +767,22 @@ describe("merchant after-sales", () => {
     ["Approve refund", "Offer partial refund", "Reject"].forEach((name) =>
       expect(within(late).getByRole("button", { name })).toBeDisabled(),
     );
+  });
+
+  it("reads the requests at once when auto-refresh is turned on again", async () => {
+    const backend = afterSalesBackend();
+    const user = renderApp();
+
+    await openAfterSales(user);
+    await requestCard(101);
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    backend.state.afterSalesCases.unshift(afterSalesCaseFixture({ id: 902, order_id: 103 }));
+    await flushPromises();
+    expect(caseRequests(backend)).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    expect(await requestCard(103)).toBeInTheDocument();
+    expect(caseRequests(backend)).toHaveLength(2);
   });
 
   it("stops polling the requests once the account is deactivated and recovers on Refresh", async () => {
