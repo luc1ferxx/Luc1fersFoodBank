@@ -1034,7 +1034,7 @@ tests:
               instance: app:8081
             exp_annotations:
               summary: Push streams are refused with 503 on app:8081
-              description: '10 push stream(s) were refused in the last 5 minutes on app:8081, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too) or has been shutting down for longer than its grace period (docs/operations.md section 13).'
+              description: '10 push stream(s) were refused in the last 5 minutes on app:8081, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too), Redis does not save the sessions (WARN "Session store unavailable, answered 503: GET /events/stream"), or the instance has been shutting down for longer than its grace period (docs/operations.md section 13).'
       - eval_time: 45m
         alertname: OnlineOrderPushStreamsRefused
         exp_alerts: []

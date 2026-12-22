@@ -109,8 +109,10 @@ error) fails in Spring Session's filter. `RequestTraceFilter` answers it `503 SE
 `Retry-After: 1` and logs one WARN line without a stack trace ("Session store unavailable, answered 503: GET ?:
 io.lettuce.core.RedisCommandTimeoutException: ..."). The route is `?` when no handler had run: the session could not be
 read, or the request was a login or a logout. A route template there means that only the save after the handler failed,
-so what the request wrote stands, although its answer was dropped. When part of the answer had already left, the request
-ends with the ERROR line above instead.
+so what the request wrote stands, although its answer was dropped. One or two WARN lines with a stack trace, from
+`ApiExceptionHandler` or Spring MVC, come before it when the save failed while the answer was being sent (an error
+answer, a body over 8 KB, the start of a push stream); after a timeout one of them may read "Database busy". When part of
+the answer had already left, the request ends with the ERROR line above instead.
 
 A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
 read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
@@ -202,7 +204,7 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, the Kafk
 | `onlineorder_partitions_created_total{table}`, `onlineorder_partitions_dropped_total{table}`, `onlineorder_partitions_maintenance_failures_total{table}` | Partition maintenance job |
 | `onlineorder_ids_worker_id`, `onlineorder_ids_clock_backward_total{outcome}`, `onlineorder_ids_lease_lost_total` | Snowflake order numbers (section 9): the worker id in use (-1 without a lease), clock steps back waited out or refused, leases taken over |
 | `onlineorder_db_routing_reads_total{target,reason}`, `onlineorder_db_replica_lag_seconds{replica}`, `onlineorder_db_replica_routable{replica}` | Read replicas (only with `DATABASE_REPLICA_URLS`; section 11) |
-| `onlineorder_aftersales_refunds_total{outcome}`, `onlineorder_aftersales_cancellations_undercaptured_total`, `onlineorder_aftersales_deadlines_total{trigger,outcome}`, `onlineorder_aftersales_steps_total{action,from,to}`, `onlineorder_aftersales_merchant_decisions_total{decision}` | After-sales refunds, deadlines, case steps and merchant answers (section 12) |
+| `onlineorder_aftersales_*` | After-sales refunds, deadlines, case steps and merchant answers: section 12 has the list |
 | `onlineorder_deadlines_oldest_overdue_age_seconds` | How long the oldest due refund, after-sales deadline or order deadline has waited for its poller, 0 when none is past due (section 12) |
 | `onlineorder_security_rate_limit_rejected_total{route}`, `onlineorder_security_rate_limit_store_failure_total{route}` | Requests refused with `429 RATE_LIMITED` per bucket, and requests let through unchecked because the bucket check failed in Redis (fail open; `OnlineOrderRateLimiterFailingOpen`) |
 | `onlineorder_push_streams`, `onlineorder_push_signals_total{topic}`, `onlineorder_push_deliveries_total{topic}`, `onlineorder_push_publish_failures_total`, `onlineorder_push_subscribed` | Push signals (section 13): open streams on the instance, signals published after a commit, signals written to a stream, signals that could not be handed on, 1 while the instance receives the channel's messages (its own probe comes back) |
@@ -349,7 +351,7 @@ paid orders reach the merchant inbox within 2 s (section 17).
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
 | `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-delay`, `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
 | `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
-| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, or its database unreachable (section 13) | warning |
+| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, its database unreachable, or Redis not saving the session (section 13) | warning |
 | `OnlineOrderMerchantReceiptSlow` | fewer than 95% of new paid orders reached the merchant inbox within 2 s over 5m (with at least 20 arrivals), for 2m; check Kafka lag, pending outbox age, password hashing and database waits (section 17) | warning |
 | `OnlineOrderMerchantReceiptMissing` | a payment captured 1-15 minutes ago still has no visible merchant row (one with `paid_at`) in the receipt monitor's samples, for 1m: stuck or lost, not merely slow; check the primary with `db/ops/missing_merchant_receipts.sql` and inspect the order consumer before any replay (section 17) | warning |
 | `OnlineOrderMerchantReceiptProbeStale` | an instance's receipt monitor has had no successful read of the primary for over 120s, for 1m; check its scheduler and database before trusting the count (section 17) | warning |
@@ -1043,7 +1045,7 @@ target-less `ON CONFLICT DO NOTHING`, which silently inserts a duplicate when th
   replayed paid checkout creates no second order. A repeated add to the cart is refused with `409 CART_CHANGED`, or
   adds the dish again when the client sent no cart version.
 - `uq_delivery_order` (a redelivered `order.accepted` would assign a second rider), `uq_merchant_order_order`,
-  `uq_order_deadline_order_type`, `dispatch_orders_pkey` and `uq_notification_order_event`: the consumers' inserts.
+  `uq_order_deadline_order_type` and `dispatch_orders_pkey`: the consumers' inserts.
 
 So a checkout that works after the swap proves nothing. Compare the constraints with the inventory query
 `backend/src/main/resources/db/ops/key_dependents.sql` (steps 0 and 4). `SchemaRolloutPostgresTests` runs the procedure
@@ -2018,7 +2020,9 @@ poller (thread `fulfilment-deadline-poller`). For that poller, check in this ord
   ("Deadlines" above; `OnlineOrderAfterSalesDeadlinesFailing` fires too). A refund whose claim fails and an order
   deadline that fails get a new time with every try and have alerts of their own.
 - The payment gateway. Refunds stay due while hung calls hold every gateway thread ("A hung gateway") or the circuit is
-  open ("Repeated gateway failures").
+  open ("Repeated gateway failures"). They also fall behind while every call times out, which no other alert shows: a
+  poller runs one refund at a time, so an instance gets through only five or six a minute (WARN "Refund ... needs
+  reconciliation after submission ..." for each).
 
 Once the poller works again it takes the backlog by itself, the oldest first.
 
@@ -2175,7 +2179,7 @@ whose `onlineorder_push_subscribed` is 1).
 | --- | --- | --- |
 | `OnlineOrderPushPublishFailures` | `onlineorder_push_publish_failures_total` rose in every 5-minute window for 10 minutes | The WARN log "Could not publish a push signal on Redis channel ...; clients fall back to polling" (one per streak) has the cause of a failed publish. Check Redis as for `OnlineOrderRateLimiterFailingOpen` (`PING`, latency, memory) and that the application's Redis user may `PUBLISH` on the channel (`ACL GETUSER <user>`). A Redis outage fires the rate-limit alert and breaks the sessions too; failures here alone are pub/sub or a queue full behind a stuck thread (its drops log at DEBUG only; a thread dump, section 3, shows the thread): `push-publisher` behind a stuck publish, or `push-delivery` behind stuck writes to the pod's streams. A stuck `push-delivery` also holds back the pod's own probes, so `OnlineOrderPushSubscriptionDown` fires for that pod first. With read replicas, a full `push-delay` queue drops signals too; that thread never waits, so its queue is full only while the pod commits 10,000 signals within `DATABASE_REPLICA_MAX_LAG` (its `onlineorder_push_signals_total`, summed over the topics, then rises by about 5,000 a second with the default 2s). The INFO log "Push signals reach Redis channel ... again" ends a streak of failed publishes; the signals lost meanwhile are not replayed, the consoles' next poll shows the changes |
 | `OnlineOrderPushSubscriptionDown` | `onlineorder_push_subscribed` of an instance has been 0 for 5 minutes: its own probe has not come back (not subscribed while publishing fine, Redis unreachable, or its `push-delivery` thread stuck), so it delivers nothing to its streams | That pod is not subscribed to `onlineorder:push:v1` (Redis restarted and Lettuce has not subscribed again, a channel renamed on one side) or cannot reach Redis: `redis-cli PUBSUB NUMSUB onlineorder:push:v1` should show one subscriber per running pod, and the pod's log has the WARN "Push subscription lost on channel ..." where it started and the INFO "Push subscription restored on channel ..." once it is back. If the pod is subscribed and reaches Redis, its `push-delivery` thread may be stuck: the pod's probes are handled on that thread, behind the signals it has not yet written to its streams. A thread dump (section 3) shows where it waits, and once its queue is full the signals it drops count in `onlineorder_push_publish_failures_total`. Its streams get keepalives only meanwhile and its consoles poll every 60 s; nothing needs replaying. A pod that does not get the subscription back is restarted (a restart renews it). Pods of two releases with different `PUSH_CHANNEL` values each probe their own channel, so this does not see that split. A whole Redis outage fires `OnlineOrderPushPublishFailures` and the rate-limit alert too; this one alone is that pod's subscription, its path to Redis or its `push-delivery` thread |
-| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5-minute window for 10 minutes | `onlineorder_push_streams` of that instance near `PUSH_MAX_STREAMS` (2000): add pods or raise the limit (below `SERVER_TOMCAT_MAX_CONNECTIONS`). Otherwise the instance's login lookups cannot reach the database (the 5xx rate and the Hikari alerts show it too), or it has been shutting down for longer than its grace period. The refused browsers poll and try again after 30 s, doubling to 5 minutes; nothing needs replaying |
+| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5-minute window for 10 minutes | `onlineorder_push_streams` of that instance near `PUSH_MAX_STREAMS` (2000): add pods or raise the limit (below `SERVER_TOMCAT_MAX_CONNECTIONS`). Otherwise the instance's login lookups cannot reach the database (the 5xx rate and the Hikari alerts show it too), Redis reads the sessions but does not save them (WARN "Session store unavailable, answered 503: GET /events/stream"; check its memory, its disk and that it is still a master), or the instance has been shutting down for longer than its grace period. The refused browsers poll and try again after 30 s, doubling to 5 minutes; nothing needs replaying |
 
 ### Limits and capacity
 

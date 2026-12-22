@@ -449,10 +449,11 @@ groups:
           description: 'Instance {{ $labels.instance }} has not received its own push probe for 5 minutes: it is not subscribed to onlineorder:push:v1, cannot reach Redis, or its push-delivery thread is stuck (a thread dump shows it), so signals published anywhere do not reach its streams and its consoles are on the 60 s fallback poll. The WARN log "Push subscription lost on channel ..." marks the start and the INFO log "Push subscription restored on channel ..." the end. redis-cli PUBSUB NUMSUB onlineorder:push:v1 should show one subscriber per instance; a restart renews the subscription (docs/operations.md section 13).'
 
       # A stream connect is answered 503 when the instance already holds app.push.max-streams (2000), while it shuts
-      # down, or when the login lookups at connect (merchant and rider bindings) cannot reach the database. The browser
-      # polls at its old interval and tries the stream again after 30 s, doubling to 5 minutes, so refusals go on while
-      # the cause stays. A rolling restart answers a few in each pod's shutdown window; this fires only when every
-      # 5-minute window of 10 minutes has some. The series is registered by the first 503, which increase() cannot see.
+      # down, when the login lookups at connect (merchant and rider bindings) cannot reach the database, or when Redis
+      # does not save the session (one it cannot read either counts under uri="UNKNOWN"). The browser polls at its old
+      # interval and tries the stream again after 30 s, doubling to 5 minutes, so refusals go on while the cause stays.
+      # A rolling restart answers a few in each pod's shutdown window; this fires only when every 5-minute window of
+      # 10 minutes has some. The series is registered by the first 503, which increase() cannot see.
       # A 429 PUSH_STREAM_LIMIT is one login with more than 5 tabs on the instance, not an alert.
       - alert: OnlineOrderPushStreamsRefused
         expr: sum by (instance) (increase(http_server_requests_seconds_count{application="OnlineOrder", uri="/events/stream", status="503"}[5m])) > 0
@@ -461,7 +462,7 @@ groups:
           severity: warning
         annotations:
           summary: Push streams are refused with 503 on {{ $labels.instance }}
-          description: '{{ $value | humanize }} push stream(s) were refused in the last 5 minutes on {{ $labels.instance }}, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too) or has been shutting down for longer than its grace period (docs/operations.md section 13).'
+          description: '{{ $value | humanize }} push stream(s) were refused in the last 5 minutes on {{ $labels.instance }}, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too), Redis does not save the sessions (WARN "Session store unavailable, answered 503: GET /events/stream"), or the instance has been shutting down for longer than its grace period (docs/operations.md section 13).'
 
       - alert: OnlineOrderMerchantReceiptSlow
         expr: |
