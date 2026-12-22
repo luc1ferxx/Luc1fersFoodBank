@@ -680,6 +680,16 @@ are plaintext unless their TLS is turned on. For production:
   brokers' host names by default); a private CA through `SPRING_KAFKA_SSL_TRUST_STORE_LOCATION=file:<file>` with
   `SPRING_KAFKA_SSL_TRUST_STORE_TYPE=PEM`.
 
+**Ingress controller.** Both Ingresses are written for ingress-nginx (its class and its annotations), which was
+[retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/): no releases, bug fixes or
+security fixes any more, while the Ingress API itself stays. Choose a maintained controller or the Gateway API before
+the first real deployment. A replacement has to provide what the annotations and that controller's defaults give now:
+request bodies of at most 1 MiB, buffered before a pod gets them (section 16), the redirect to HTTPS, response buffering
+for `/` but neither buffering nor compression for `/events/stream` (section 13), whose read timeout stays well above the
+25 s between keepalives (120 s now), both Ingresses of the host merged into one server, an `X-Forwarded-For` that the
+proxy sets itself, from an address Tomcat believes (docs/correctness.md "Security and Abuse Controls"), and an idle
+timeout on its connections to the pods below Tomcat's 75 s (`SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT` below).
+
 **Connection budget.** A pod keeps its whole pool open (`minimum-idle` is unset, so Hikari's pool has a fixed size), and
 with read replicas the replica lag monitor holds one connection more to the primary and to each replica. A rolling
 update (`maxSurge: 1`, `maxUnavailable: 0`) runs one pod more than the replica count, and Kubernetes starts the next new
