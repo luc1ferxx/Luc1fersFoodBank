@@ -32,7 +32,12 @@ export function NotificationsPanel({
             <input
               type="checkbox"
               checked={notifications.polling}
-              onChange={(event) => notifications.setPolling(event.target.checked)}
+              onChange={(event) => {
+                notifications.setPolling(event.target.checked);
+                if (event.target.checked) {
+                  void notifications.load();
+                }
+              }}
             />
             Auto-refresh
           </label>

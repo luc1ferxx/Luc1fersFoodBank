@@ -16,10 +16,11 @@ React and the other packages are one more chunk (`vendor-<hash>.js`), whose name
 release that changes only the application's code leaves it in the browser's cache. What a rolling update does to a
 tab that is open meanwhile: [docs/limitations.md](limitations.md).
 
-Switching workspaces preserves the ordering page and the admin console. Retrying the same checkout, cancel, status
-change, refund request or arbitration after a switch reuses its `Idempotency-Key`. Editing payment details or
-confirming a different cart version starts a new checkout attempt. An add or a quantity change shows the cart it
-returns. After `409 CART_CHANGED` the ordering page
+Switching workspaces preserves the ordering page and the admin console, and a look at another tab of the ordering
+page keeps a half-written refund request. Retrying the same checkout, cancel, status change, refund request or
+arbitration after a switch reuses its `Idempotency-Key`. Editing payment details or confirming a different cart
+version starts a new checkout attempt. An add or a quantity change shows the cart it returns. After
+`409 CART_CHANGED` the ordering page
 reloads the cart from the primary for [review and confirmation](cart-confirmation.md). A signed-in user's browser
 holds one change-signal stream (`GET /events/stream`, ADR 0003): the merchant and rider consoles and the notifications
 read again on a signal of their list while the tab is visible, at most once a second per list (the first signal of a

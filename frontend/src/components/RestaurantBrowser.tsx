@@ -83,7 +83,7 @@ export function RestaurantBrowser({
       ) : restaurants.length === 0 ? (
         <div className="empty-state">No restaurants are available from the backend.</div>
       ) : (
-        <div className="restaurant-rail" aria-label="Restaurants">
+        <div className="restaurant-rail" role="group" aria-label="Restaurants">
           {restaurants.map((restaurant) => (
             <button
               className={`restaurant-button ${restaurant.id === selectedRestaurantId ? "restaurant-button--active" : ""}`}

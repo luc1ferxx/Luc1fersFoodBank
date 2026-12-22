@@ -62,9 +62,7 @@ function OrderConfirmation({ order }: { order: Order }) {
   return (
     <article className="confirmation-card">
       <p className="section-kicker">Order confirmation</p>
-      <h3>
-        {orderLabel(order)} · {order.status}
-      </h3>
+      <h3>{orderLabel(order)}</h3>
       <p>
         {formatMoney(order.total_price, order.currency)} · {formatDateTime(order.created_at)}
       </p>

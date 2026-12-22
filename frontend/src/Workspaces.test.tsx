@@ -215,7 +215,9 @@ describe("role-based workspaces", () => {
     expect(screen.getByLabelText("Cardholder name")).toHaveValue("Demo User");
     expect(screen.getByRole("alert")).toHaveTextContent("Trace trace-71.");
     await user.click(await screen.findByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/payments/checkout"));
     expect(keys).toHaveLength(2);

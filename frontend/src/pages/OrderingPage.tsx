@@ -120,11 +120,13 @@ export function OrderingPage({
           cart={cart}
           cartShown={activePanel === "cart"}
         />
-        <CartConflictDialog
-          cart={cart}
-          restaurants={menu.restaurants}
-          checkoutPending={checkout.pending}
-        />
+        {active ? (
+          <CartConflictDialog
+            cart={cart}
+            restaurants={menu.restaurants}
+            checkoutPending={checkout.pending}
+          />
+        ) : null}
       </ErrorBoundary>
 
       <aside className="side-workbench" aria-label="Account and order tools">

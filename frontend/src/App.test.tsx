@@ -456,7 +456,9 @@ describe("cart and checkout", () => {
     expect(screen.getByLabelText("Card number")).toHaveValue("4242 4242 4242 4242");
     await user.click(payButton);
 
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
     expect(
       await screen.findByText("Your cart is empty. Checkout is disabled."),
     ).toBeInTheDocument();
@@ -484,6 +486,24 @@ describe("cart and checkout", () => {
     expect(await screen.findByRole("button", { name: "Notifications (1)" })).toBeInTheDocument();
   });
 
+  it("does not call an order paid in its confirmation once it was cancelled", async () => {
+    installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    await user.click(pay);
+    await screen.findByText("Order confirmation");
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel order" }));
+    expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cart (0)" }));
+    const cartTab = screen.getByRole("region", { name: "Cart and payment checkout" });
+    expect(cartTab).toHaveTextContent(`Order confirmationOrder #${orderNoFor(100)}`);
+    expect(cartTab).not.toHaveTextContent("PAID");
+  });
+
   it("names the order by its public order number in the confirmation, orders, and notifications", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const user = renderApp();
@@ -492,7 +512,7 @@ describe("cart and checkout", () => {
     await fillPaymentForm(user);
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
     const orderNo = orderNoFor(100);
-    expect(await screen.findByText(`Order #${orderNo} · PAID`)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: `Order #${orderNo}` })).toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: "Notifications (1)" }));
     const panel = await screen.findByRole("region", { name: "Order notifications" });
@@ -660,7 +680,9 @@ describe("cart and checkout", () => {
     await user.clear(screen.getByLabelText("CVV"));
     await user.type(screen.getByLabelText("CVV"), "456");
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/payments/checkout"));
     expect(keys).toHaveLength(3);
@@ -820,7 +842,9 @@ describe("rate-limited requests", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/payments/checkout"));
@@ -1004,7 +1028,9 @@ describe("menu card errors", () => {
 
     await fillPaymentForm(user);
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
     expect(within(card).queryByRole("alert")).not.toBeInTheDocument();
     expect(backend.callsTo("GET", "/cart")).toHaveLength(2);
   });
@@ -1119,6 +1145,24 @@ describe("after-sales", () => {
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).toEqual(expect.any(String));
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("keeps a half-written request through a look at another tab", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [completedOrder];
+    const user = renderApp();
+
+    await openOrders(user);
+    await fillRequest(user);
+    const form = { name: `Refund request for Order #${orderNoFor(7)}` };
+    await user.click(screen.getByRole("button", { name: "Notifications (0)" }));
+    expect(screen.queryByRole("form", form)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    const request = within(screen.getByRole("form", form));
+    expect(request.getByRole("group", { name: "Whopper refund quantity" })).toHaveTextContent("1");
+    expect(request.getByLabelText("Reason")).toHaveValue("QUALITY_ISSUE");
+    expect(request.getByLabelText("What went wrong?")).toHaveValue("Cold");
   });
 
   it("retries a failed withdrawal with its key, then requests once more with a new key", async () => {
@@ -1916,7 +1960,7 @@ describe("notification polling", () => {
     await waitFor(() => expect(notificationCalls()).toBe(4));
   });
 
-  it("stops polling when the user turns it off", async () => {
+  it("stops polling when the user turns it off, and reads at once when it is on again", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = installFakeBackend({ user: demoUser });
     const notificationCalls = () => backend.callsTo("GET", "/notifications").length;
@@ -1932,6 +1976,9 @@ describe("notification polling", () => {
     });
     await flushPromises();
     expect(notificationCalls()).toBe(1);
+
+    fireEvent.click(screen.getByLabelText("Auto-refresh"));
+    await waitFor(() => expect(notificationCalls()).toBe(2));
   });
 });
 

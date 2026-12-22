@@ -57,13 +57,16 @@ export function OperationsPanel({
         {activePanel === "cart" ? (
           <CartPanel signedIn={signedIn} cart={cart} checkout={checkout} />
         ) : null}
-        {activePanel === "orders" ? (
-          <OrdersPanel signedIn={signedIn} orders={orders} afterSales={afterSales} />
-        ) : null}
         {activePanel === "notifications" ? (
           <NotificationsPanel signedIn={signedIn} notifications={notifications} />
         ) : null}
       </ErrorBoundary>
+      {/* Stays mounted: a refund request being written survives a look at another tab. */}
+      <div hidden={activePanel !== "orders"}>
+        <ErrorBoundary label="This panel">
+          <OrdersPanel signedIn={signedIn} orders={orders} afterSales={afterSales} />
+        </ErrorBoundary>
+      </div>
     </section>
   );
 }

@@ -49,4 +49,15 @@ describe("switch buttons", () => {
     await user.click(within(panels).getByRole("button", { name: "Orders" }));
     expect(pressed(panels)).toEqual(["Orders"]);
   });
+
+  it("mark the chosen restaurant as pressed in a named group", async () => {
+    installFakeBackend();
+    const user = renderApp();
+
+    const restaurants = await screen.findByRole("group", { name: "Restaurants" });
+    await user.click(within(restaurants).getByRole("button", { name: /Noodle Nook/ }));
+    expect(within(restaurants).getByRole("button", { pressed: true })).toHaveTextContent(
+      "Noodle Nook",
+    );
+  });
 });
