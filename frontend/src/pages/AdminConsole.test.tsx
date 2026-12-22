@@ -808,6 +808,29 @@ describe("admin console: after-sales", () => {
     expect(backend.callsTo("GET", "/admin/after-sales")).toHaveLength(queueReads + 1);
   });
 
+  it("stays on another case when the decision on the one before comes too late", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
+    const arbitration = deferred();
+    backend.on("POST", "/admin/after-sales/900/arbitrate", () => arbitration.promise);
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    await decide(await viewCase(section, user, 900), user, "Reject", "Not supported by the photos");
+    const other = await viewCase(section, user, 901);
+
+    const reads = backend.callsTo("GET", "/admin/after-sales").length;
+    arbitration.resolve(
+      apiError(409, "After-sales case is CLOSED", { code: "AFTER_SALES_STATUS_CONFLICT" }),
+    );
+    // The refusal has arrived once the queue is read again.
+    await waitFor(() =>
+      expect(backend.callsTo("GET", "/admin/after-sales")).toHaveLength(reads + 1),
+    );
+    await flushPromises();
+    expect(other).toBeVisible();
+    expect(within(section).queryByRole("article", { name: "Case #900 details" })).toBeNull();
+  });
+
   it("shows an arbitration's progress and failure on its own case only", async () => {
     const backend = installFakeBackend({ user: demoUser });
     backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
