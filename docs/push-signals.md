@@ -49,7 +49,7 @@ again.
 | `401 UNAUTHORIZED` | no session |
 | `403 FORBIDDEN` | a merchant login without an active merchant account, a rider login without an active rider |
 | `429 PUSH_STREAM_LIMIT` | the login already holds `app.push.max-streams-per-user` streams on this instance |
-| `503 SERVICE_UNAVAILABLE` | this instance holds `app.push.max-streams` streams, or is shutting down |
+| `503 SERVICE_UNAVAILABLE` | this instance holds `app.push.max-streams` streams, or is shutting down; or Redis cannot serve the session |
 
 How a signal travels: the writer calls `PushSignals.publish(recipient, topic)` in its transaction; after the commit
 (nothing for a rollback) the signal is published on the Redis pub/sub channel `onlineorder:push:v1` as

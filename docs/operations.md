@@ -94,15 +94,23 @@ one DEBUG line from `ApiExceptionHandler` ("Client went away while the response 
 request still counts in `http_server_requests`, with the status the response already carried and `exception="none"`
 (the observation filter tags only an exception that escaped the dispatcher or was sent through `sendError`).
 
-An exception that no handler answered (a bug, or a failure in a filter after the tracing ones, such as the session
-store's) is logged once at ERROR by `RequestTraceFilter`, with its stack trace and the request's `traceId`
-("Unhandled exception in GET /orders/{orderId}", with the matched route template, or `?` when no handler was
+An exception that no handler answered (a bug, or a failure in a filter after the tracing ones) is logged once at ERROR
+by `RequestTraceFilter`, with its stack trace and the request's `traceId`
+("Unhandled exception in GET /orders/{orderId}/history", with the matched route template, or `?` when no handler was
 matched), and the response is the container's `500` ([docs/api.md](api.md)). Tomcat then logs the same stack trace
 again ("Servlet.service() for servlet [dispatcherServlet] ... threw exception") without a trace id, because the
 observation filter has closed the request's scope by then; search for the first line. A client that went away is
 not logged there, nor is a request Tomcat rejects itself, a body or parameters it cannot read (`BadRequestException`,
 `InvalidParameterException`): Tomcat answers it `400`, or `413` for a form over its size limit, and logs it at DEBUG
 only.
+
+A request whose session Redis cannot read or save (it is down, slower than `REDIS_TIMEOUT` (500 ms) or answers with an
+error) fails in Spring Session's filter. `RequestTraceFilter` answers it `503 SERVICE_UNAVAILABLE` with
+`Retry-After: 1` and logs one WARN line without a stack trace ("Session store unavailable, answered 503: GET ?:
+io.lettuce.core.RedisCommandTimeoutException: ..."). The route is `?` when no handler had run: the session could not be
+read, or the request was a login or a logout. A route template there means that only the save after the handler failed,
+so what the request wrote stands, although its answer was dropped. When part of the answer had already left, the request
+ends with the ERROR line above instead.
 
 A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
 read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
@@ -419,6 +427,9 @@ Checkout failing (`OnlineOrderCheckoutErrors`):
   `APP_IDS_MAX_CLOCK_BACKWARD` (50ms), until its clock has caught up
   (`onlineorder_ids_clock_backward_total{outcome="refused"}`; check the node's NTP), and without a worker-id lease
   (`onlineorder_ids_worker_id` at -1, its database unreachable for longer than the lease TTL), until it holds one again.
+  The WARN "Session store unavailable, answered 503: POST /payments/checkout: ..." is a checkout that ran, but whose
+  session Redis could not save afterwards (section 1); one whose session Redis could not even read reaches no route and
+  counts for `OnlineOrderHighErrorRate` only.
 - A 500 is a bug: the ERROR line "Unhandled exception in POST /payments/checkout" carries the trace id (section 1).
 
 ## 3. Container image
@@ -1612,8 +1623,8 @@ logs a warning at start-up when it is not. If the session cannot be read (Redis 
 use the primary after that one failed lookup, and a write whose window cannot be stored still succeeds. During such
 an outage a signed-in user's public reads keep working: a catalog read that misses the cache waits for that one
 lookup and reads the primary (`ReadReplicaSessionStoreOutageTests`), and nothing else in a public read looks the
-session up (`WebConfig`). The user's other requests fail in the session filter, with or without replicas; requests
-without a session cookie never touch Redis for routing.
+session up (`WebConfig`). The user's other requests are answered `503` (section 1, "Logs"), with or without replicas;
+requests without a session cookie never touch Redis for routing.
 
 Reads do not go backwards within a request: its first replica-eligible read picks a replica and the request keeps
 it; if that replica drops out, or a read of the request had to use the primary, the rest of the request reads the
@@ -2183,7 +2194,8 @@ appears until the stream ends.
   10 minutes of it, one warning per streak in the log) and the subscription waits for Lettuce to reconnect; the probe
   stops coming back, so `onlineorder_push_subscribed` drops to 0 within two probe intervals (the WARN "Push
   subscription lost on channel ...") and `OnlineOrderPushSubscriptionDown` fires after 5 minutes of it; streams stay
-  open and get only keepalives, and the consoles poll every 60 s. When Redis is back the log says `Subscribed to push
+  open and get only keepalives, and the consoles poll every 60 s (a `503` until Redis is back, since their sessions are
+  there too: section 1). When Redis is back the log says `Subscribed to push
   channel onlineorder:push:v1` and, once a probe came back, `Push subscription restored on channel ...`; signals
   published in between are lost, the next poll or signal shows the change.
 - A deactivated merchant or rider: their stream gets `event: forbidden` within one keepalive interval, and their next

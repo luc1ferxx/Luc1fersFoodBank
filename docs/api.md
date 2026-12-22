@@ -132,3 +132,7 @@ full. The password was not judged and nothing was written, so the same request c
 provisioning created no login, and a login got no session and counted no failed attempt (see
 [Security and Abuse Controls](correctness.md#security-and-abuse-controls)). A busy database answers `503` as well
 ([docs/operations.md](operations.md) section 1, "Logs").
+
+A signed-in request, a login or a logout answers the same `503` with `Retry-After: 1` when Redis cannot read or save its
+session. If only the save failed, the request has already done its work, so repeat a write that takes an
+`Idempotency-Key` with the same key.

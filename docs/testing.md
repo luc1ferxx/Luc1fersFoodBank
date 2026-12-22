@@ -57,6 +57,9 @@ The test suite covers:
   and an event id over the schema's 200 characters, end to end on PostgreSQL and Kafka (`ContainerizedOrderFlowTests`),
   with each replacement in `DeadLetterProcessingServiceTests`
 - two-level catalog cache: L1/L2 hits, single-flight loading, TTL jitter, typed Redis round trips, pub/sub invalidation between instances, eviction only after commit, HTTP `ETag`/`304`, fallback to the database when Redis refuses connections, and latency bounds when Redis hangs (paused container)
+- a session Redis cannot read or save: `503` with `Retry-After` and one WARN line, nothing left of the answer a handler
+  had written, while a bug or an answer already on its way keeps its ERROR line (`RequestTraceFilterTests`), and a
+  signed-in request while Redis is paused, whose session works again afterwards (`CatalogRedisHangIntegrationTests`)
 - the frontend's files and public reads (`WebConfigIntegrationTests`): hashed files kept a year as `immutable`, demo pictures a day without `Last-Modified`, the page and a missing file `no-store`, JS, CSS and SVG gzipped; a signed-in browser's page, files, catalog reads and `404` sending Redis no session command while `/me` still does; and with read replicas and Redis hung, a signed-in catalog read answered from the primary (`ReadReplicaSessionStoreOutageTests`)
 - authentication, login lockout (a locked account's login, with a right or a wrong password, answered `401` without
   extending or resetting the lock), session handling, a signup and both login outcomes waiting longer than
