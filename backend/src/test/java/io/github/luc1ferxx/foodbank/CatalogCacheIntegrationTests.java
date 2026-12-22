@@ -87,11 +87,8 @@ class CatalogCacheIntegrationTests {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
+        registry.add("spring.cache.type", () -> "redis");
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
     }
 
 

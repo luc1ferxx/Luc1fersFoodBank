@@ -20,8 +20,6 @@ import org.springframework.session.MapSessionRepository;
 import org.springframework.session.Session;
 import org.springframework.session.config.annotation.web.http.EnableSpringHttpSession;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
@@ -47,15 +45,6 @@ import java.util.concurrent.ConcurrentHashMap;
 class AnonymousSessionStoreTests {
 
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
 
     @LocalServerPort
     private int port;

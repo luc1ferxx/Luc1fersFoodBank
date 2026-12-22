@@ -18,8 +18,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import java.util.List;
 
 
-@SpringBootTest(properties = {"app.kafka.enabled=false", "app.outbox.publisher-enabled=false",
-        "app.cleanup.enabled=false", "spring.cache.type=none"})
+@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
 class DeliveryPagePostgresTests {
     @Container

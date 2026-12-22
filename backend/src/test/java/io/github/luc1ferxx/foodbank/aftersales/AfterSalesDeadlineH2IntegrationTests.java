@@ -8,8 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 
@@ -34,16 +32,6 @@ import java.util.concurrent.Executors;
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
 class AfterSalesDeadlineH2IntegrationTests extends AbstractAfterSalesDeadlineIntegrationTests {
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
-
 
     /**
      * app.after-sales.poller.enabled follows app.kafka.enabled (D13): off here, as in the plain h2 profile. The

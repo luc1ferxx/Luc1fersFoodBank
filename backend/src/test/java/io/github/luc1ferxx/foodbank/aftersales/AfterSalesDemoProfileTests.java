@@ -34,6 +34,8 @@ import java.util.function.Supplier;
  * or the executor.
  */
 @SpringBootTest(properties = {
+        // Without the test defaults of config/application.yml: what is off here, the h2 profile turned off.
+        "spring.config.location=classpath:/",
         // Sessions and the cache live in memory instead of Redis; everything else is the profiles'.
         "spring.autoconfigure.exclude=" +
                 "org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
@@ -89,12 +91,13 @@ class AfterSalesDemoProfileTests {
 
 
     /**
-     * h2 turns Kafka off, which the poller follows by default; the demo profile turns the poller on anyway, on its own
-     * thread and without a second TaskScheduler.
+     * h2 turns Kafka off, which the outbox publisher and the poller follow by default; the demo profile turns the
+     * poller on anyway, on its own thread and without a second TaskScheduler.
      */
     @Test
     void demoProfile_shouldRunTheAfterSalesPollerWithoutKafka() {
         Assertions.assertEquals("false", environment.getProperty("app.kafka.enabled"));
+        Assertions.assertEquals("false", environment.getProperty("app.outbox.publisher-enabled"));
         Assertions.assertEquals("true", environment.getProperty("app.after-sales.poller.enabled"));
         Assertions.assertTrue(applicationContext.getBean(AfterSalesPoller.class).isRunning());
         Assertions.assertEquals(

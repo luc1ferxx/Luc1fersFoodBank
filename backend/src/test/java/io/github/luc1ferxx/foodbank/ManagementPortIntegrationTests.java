@@ -40,10 +40,8 @@ import java.util.Map;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "management.server.port=0",
-                "app.security.rate-limit.enabled=false",
                 "spring.autoconfigure.exclude=org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
-                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration",
-                "spring.cache.type=none"
+                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration"
         }
 )
 // Spring Boot tests disable metrics export, and with it the Prometheus endpoint, unless asked for.

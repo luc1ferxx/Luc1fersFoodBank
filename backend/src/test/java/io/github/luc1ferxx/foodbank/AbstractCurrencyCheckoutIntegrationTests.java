@@ -33,13 +33,7 @@ import java.util.List;
  * restaurant; the database refuses a cart line in another currency, an unsupported currency and a yen price with
  * cents. Subclasses pick the database.
  */
-@SpringBootTest(properties = {
-        "spring.cache.type=none",
-        "app.kafka.enabled=false",
-        "app.outbox.publisher-enabled=false",
-        "app.cleanup.enabled=false",
-        "app.security.rate-limit.enabled=false"
-})
+@SpringBootTest
 abstract class AbstractCurrencyCheckoutIntegrationTests {
 
     private static final PaymentCheckoutBody CARD = new PaymentCheckoutBody("Euro Tester", "4242424242424242", "12/30", "123");

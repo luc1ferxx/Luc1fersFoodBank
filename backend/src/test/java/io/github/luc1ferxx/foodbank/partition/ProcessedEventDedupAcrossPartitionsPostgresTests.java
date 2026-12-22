@@ -60,12 +60,6 @@ class ProcessedEventDedupAcrossPartitionsPostgresTests {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.partitions.initial-delay-ms", () -> "3600000");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
     }
 
     @Autowired

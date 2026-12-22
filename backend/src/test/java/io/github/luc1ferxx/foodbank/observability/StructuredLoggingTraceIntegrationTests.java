@@ -13,7 +13,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.ActiveProfiles;
 
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.cache.type=redis")
 @ActiveProfiles("h2")
 @ExtendWith(OutputCaptureExtension.class)
 class StructuredLoggingTraceIntegrationTests {

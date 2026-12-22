@@ -48,13 +48,9 @@ class OutboxPublisherH2IntegrationTests {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
         registry.add("app.outbox.publisher-enabled", () -> "true");
         registry.add("app.outbox.publish-interval", () -> "1h");
         registry.add("app.outbox.batch-size", () -> "200");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
     }
 
     @MockitoBean

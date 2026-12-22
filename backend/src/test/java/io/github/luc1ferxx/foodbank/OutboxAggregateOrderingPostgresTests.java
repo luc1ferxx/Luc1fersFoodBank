@@ -90,13 +90,8 @@ class OutboxAggregateOrderingPostgresTests {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
         registry.add("app.outbox.max-attempts", () -> String.valueOf(MAX_ATTEMPTS));
         registry.add("app.outbox.batch-size", () -> "7");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
     }
 
 

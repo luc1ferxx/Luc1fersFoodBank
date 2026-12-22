@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>Absence is checked without waiting: signals reach the streams in publish order on one delivery thread, so once a
  * later signal arrived, an earlier one would have arrived first.
  */
-@SpringBootTest
+@SpringBootTest(properties = "spring.cache.type=redis")
 @ActiveProfiles("h2")
 class PushPublishIntegrationTests {
 

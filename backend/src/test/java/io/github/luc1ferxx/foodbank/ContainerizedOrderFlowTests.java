@@ -91,12 +91,13 @@ class ContainerizedOrderFlowTests {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
+        registry.add("spring.cache.type", () -> "redis");
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
         registry.add("app.kafka.enabled", () -> "true");
         registry.add("app.outbox.publisher-enabled", () -> "true");
         registry.add("app.outbox.publish-interval", () -> "500ms");
-        registry.add("app.cleanup.enabled", () -> "false");
+        registry.add("app.security.rate-limit.enabled", () -> "true");
         registry.add("app.kafka.listener-backoff", () -> "200ms");
         registry.add("app.kafka.listener-retries", () -> "1");
         registry.add("spring.kafka.consumer.group-id", () -> "onlineorder-it");

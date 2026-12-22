@@ -34,7 +34,7 @@ import java.util.List;
                 "spring.autoconfigure.exclude=" +
                         "org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
                         "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration",
-                "app.security.rate-limit.enabled=false"
+                "spring.cache.type=redis"
         }
 )
 // Without it Spring Boot tests switch W3C propagation off and the logs carry no trace id at all.

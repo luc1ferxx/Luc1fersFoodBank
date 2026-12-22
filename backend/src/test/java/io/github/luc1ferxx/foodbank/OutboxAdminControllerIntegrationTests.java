@@ -23,10 +23,8 @@ import java.util.Map;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-                "app.security.rate-limit.enabled=false",
                 "spring.autoconfigure.exclude=org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
-                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration",
-                "spring.cache.type=none"
+                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration"
         }
 )
 @ActiveProfiles("h2")

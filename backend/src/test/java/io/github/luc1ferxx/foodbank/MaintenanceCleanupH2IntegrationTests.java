@@ -23,9 +23,6 @@ class MaintenanceCleanupH2IntegrationTests {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.cleanup.enabled", () -> "true");
         // The scheduled run must not race the test; the test calls the service directly.
         registry.add("app.cleanup.initial-delay-ms", () -> "3600000");

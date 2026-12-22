@@ -62,8 +62,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "spring.autoconfigure.exclude=" +
                         "org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
                         "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration",
-                "spring.cache.type=none",
-                "app.security.rate-limit.enabled=false",
                 "app.push.max-streams-per-user=2",
                 "app.push.max-streams=4",
                 "app.push.keepalive-interval=1h"

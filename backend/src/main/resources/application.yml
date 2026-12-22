@@ -245,7 +245,7 @@ app:
     dlt-listener-backoff-initial: ${KAFKA_DLT_LISTENER_BACKOFF_INITIAL:1s}
     dlt-listener-backoff-max: ${KAFKA_DLT_LISTENER_BACKOFF_MAX:30s}
   outbox:
-    publisher-enabled: ${OUTBOX_PUBLISHER_ENABLED:${KAFKA_ENABLED:true}}
+    publisher-enabled: ${OUTBOX_PUBLISHER_ENABLED:${app.kafka.enabled:true}}
     # 20 events every 3s capped the relay at ~6.7 events/s: after 166k orders 164k events were still
     # PENDING (~7 hours to drain).
     batch-size: ${OUTBOX_BATCH_SIZE:200}
