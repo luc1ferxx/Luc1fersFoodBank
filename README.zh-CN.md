@@ -18,9 +18,9 @@
 | --- | --- | --- |
 | 下单正确 | 幂等键防止重复下单；购物车行锁；菜品库存用条件更新扣减，不会超卖；金额和币种一起存 | 库存抢购压测里 400 个买家在同一瞬间抢 100 份库存，九轮都恰好 100 单成功、其余 300 单收到 `409 OUT_OF_STOCK`：最早在 Java 17 上跑了三轮（没有其他错误，库存归零），2026-12-03 在 Java 21 上把新旧两个构建各跑三轮，结果相同，新构建的 400 个请求都在 0.22–0.34 秒内得到答复（旧构建 0.28–0.41 秒）（[库存](docs/correctness.md#stock)） |
 | 事务性 Outbox → Kafka | 订单变更和它的事件在同一个事务里提交；事件按订单保持顺序，有发布的 JSON Schema，每个消费者都去重 | 发布器只认领每个订单最早一条未发的事件（`FOR UPDATE SKIP LOCKED`）；10 万条未发事件压在 100 万条已发事件后面时，部分索引让认领查询从 115-225 ms 降到 0.1 ms（[ADR 0001](docs/adr/0001-order-sharding.md#what-the-repository-measured)） |
-| 事件驱动的履约 | 商家接单箱、超时、骑手派单、订单完成各是一个模块，通过 Kafka 事件协作；订单状态只通过一个同步接口 `OrderLifecycleCommands` 修改 | 500 并发下，每个监听器 3 个消费线程时，已付款订单进入商家接单箱的 p95 是 2.2 秒，1 个线程时是 44 秒（[docs/operations.md](docs/operations.md#connections-listener-threads-and-the-pool)） |
+| 事件驱动的履约 | 商家接单箱、超时、骑手派单、订单完成各是一个模块，通过 Kafka 事件协作；订单状态只通过一个同步接口 `OrderLifecycleCommands` 修改 | 500 个虚拟用户（2026-10-21，Java 17 的旧构建），每个监听器 3 个消费线程时，已付款订单进入商家接单箱的 p95 是 2.2 秒，1 个线程时是 44 秒（[docs/operations.md](docs/operations.md#connections-listener-threads-and-the-pool)） |
 | 声明式状态机 | 订单、配送、售后、退款四种生命周期各有一份声明；写入时先锁行，再按读到的状态做比较并设置 | 每个状态机都有表格测试，覆盖每个状态下的每个触发器（[订单状态](docs/correctness.md#order-state)） |
-| 两级缓存 | 菜单走 Caffeine + Redis 两级缓存，提交后删除缓存并延迟双删，Redis 卡死时有熔断 | 50 并发下从 16.1k 提到 52.5k req/s，500 万次读取只有 4 次落到 PostgreSQL（[缓存](docs/correctness.md#catalog-caching)） |
+| 两级缓存 | 菜单走 Caffeine + Redis 两级缓存，提交后删除缓存并延迟双删，Redis 卡死时有熔断 | 50 个虚拟用户时从 16.1k 提到 52.5k req/s，500 万次读取只有 4 次落到 PostgreSQL（[缓存](docs/correctness.md#catalog-caching)） |
 | 虚拟线程 | Java 21；只有 8080 端口的请求跑在虚拟线程上，定时任务和 Kafka 消费仍用平台线程，密码哈希（BCrypt）放在专用的平台线程上，不占载体线程；改掉了 3 处在锁里阻塞、会钉住载体线程的代码 | 和 Tomcat 的 200 个线程对比（2026-12-01），各跑 1 次：吞吐不变，平台线程从 369 降到 189；500 个虚拟用户时 p95 从 480 降到 199 ms（全部来自登录变快），但购物车、下单和订单列表的 p99 上升 41%–66%；700 个虚拟用户时菜单 p99 从 260 降到 110 ms，购物车、下单和订单列表的 p99 却从约 360 涨到约 1000 ms，3 个请求等数据库连接超时返回 503（第二次运行没有出现）；JFR 没有记录到持锁挂起，只有 79 次 1–17 ms 的等锁，都在库代码里。之后两项改动前后的对比见[实测](#实测)（[docs/operations.md](docs/operations.md#request-threads-virtual-threads)） |
 | 售后退款 | 商家答复、还价、平台仲裁、截止时间、退款失败重试 | [docs/after-sales.md](docs/after-sales.md) |
 | 可运维 | OpenTelemetry 链路追踪、Prometheus 指标和告警、Grafana、死信重放、Kubernetes 清单、带门禁的 CI/CD；事务做到一半断线的 pod，最后一条语句后一分钟内释放行锁（服务器还在给它发结果时约两分钟），约两分钟内释放连接；主库不回话时 15 秒超时 | CI 每次都跑后端 2,000 多个测试（PostgreSQL、Kafka、Redis 用 Testcontainers 真实启动）、覆盖率门槛（行 95%、分支 86%）、SpotBugs 和 CodeQL；发布流程用 Trivy 扫镜像，有能修的 HIGH 或 CRITICAL 漏洞就失败，每周一在 master 上演练一次（[docs/testing.md](docs/testing.md)） |
@@ -32,7 +32,7 @@
 ## 架构
 
 ```mermaid
-flowchart LR
+flowchart TB
   Browser[React app] -- REST + SSE --> API[Spring Boot API]
   API --> DB[(PostgreSQL)]
   API --> Redis[(Redis: sessions, cache, rate limits, push fan-out)]
@@ -52,17 +52,54 @@ flowchart LR
 
 ---
 
+## 一个订单怎么走完
+
+每一步都把自己的改动和对应的事件放在 PostgreSQL 的同一个事务里提交，再由 Outbox 发布器把事件发到 Kafka，交给同一个应用里的下一个模块处理。图里省略了备餐、取餐、通知和超时，完整的流程见[全部事件](docs/fulfilment.md#event-flow)；结算事务另有[一张细图](docs/correctness.md#checkout)。
+
+```mermaid
+%%{init: {"sequence": {"actorMargin": 30}}}%%
+sequenceDiagram
+  actor C as 顾客
+  participant O as 订单模块
+  participant DB as PostgreSQL
+  participant K as Kafka
+  participant F as 商家、派单模块
+  C->>O: 付款
+  O->>DB: 订单、支付<br/>+ order.paid，<br/>最后扣库存
+  O-->>C: 已付款
+  DB->>K: order.paid
+  K->>F: 进商家接单箱，<br/>重复的丢弃
+  F->>O: 商家接单
+  O->>DB: ACCEPTED<br/>+ order.accepted
+  DB->>K: order.accepted
+  K->>F: 分配骑手
+  F->>DB: 骑手送达：DELIVERED + delivery.delivered
+  DB->>K: delivery.delivered
+  K->>O: 完成订单
+  O->>DB: COMPLETED<br/>+ order.completed
+```
+
+### 从哪里读代码
+
+| 顺序 | 类 | 看什么 |
+| --- | --- | --- |
+| 1 | [`CartService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/CartService.java) | `checkoutWithIdempotency` 和 `checkoutInternal`：锁购物车、识别重放、核对版本，再依次写入 |
+| 2 | [`StockService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java) | `reserve`：为什么最后一份只卖一次 |
+| 3 | [`OrderEventOutboxService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/OrderEventOutboxService.java)、[`OutboxEventPublisher`](backend/src/main/java/io/github/luc1ferxx/foodbank/messaging/OutboxEventPublisher.java) | `enqueueOrderEvent` 把事件和订单一起入库，`publishPendingEvents` 在提交之后发送 |
+| 4 | [`MerchantInboxService`](backend/src/main/java/io/github/luc1ferxx/foodbank/fulfilment/merchant/MerchantInboxService.java) | `handle`：事件重复或迟到都不会出错的消费者 |
+| 5 | [`OrderStateMachine`](backend/src/main/java/io/github/luc1ferxx/foodbank/model/OrderStateMachine.java)、[`OrderService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/OrderService.java) | 状态流转的声明，以及唯一会改订单状态的 `applyTransition` |
+| 6 | 测试 [`StockPostgresIntegrationTests`](backend/src/test/java/io/github/luc1ferxx/foodbank/StockPostgresIntegrationTests.java) | `twoCheckoutsOfTheLastOne_shouldSellItOnce`：用行锁排好先后，两种顺序都跑一遍，不靠线程时序碰运气 |
+
+---
+
 ## 下单与并发
 
-新版点餐页先读餐厅摘要，按需取单店菜单。[改购物车和付款](docs/cart-confirmation.md)都带上购物车 ID 和版本。加菜重试复用同一个幂等键，切换餐厅时清空旧菜和添加新菜在同一笔事务里完成。另一台设备改了菜品，结算会返回 `409 CART_CHANGED` 并刷新购物车，等待用户重新确认。骑手取餐和顾客取消在订单行上判定先后，退款与回库无需等待 Kafka 通知。
-
-[商家队列](docs/fulfilment.md)按接单截止时间分页。付款后迟迟未收单会触发[独立告警](docs/operations.md#17-merchant-receipts-and-admission)。[模拟退款](docs/after-sales.md)在回包丢失后先查账，死信重放只允许当前轮次的失败更新状态。
-
-[本地验证与压测方法](docs/checkout-benchmarks.md)覆盖库存批量预检、菜单响应体和付款到商家收单的延迟。配送列表每页 100 条时，PostgreSQL 实测查询次数从 101 次降到 2 次。在每次都重新登录的 500 虚拟用户本地压测中（每种设置跑三次，取中位数），打开自适应限流后，商家收单 P95 从 19.97 秒降到 0.59 秒。每秒成功结算从 158.1 降到 133.3，登录 P99 从 542 毫秒升到 1,621 毫秒。去掉结算闸门的对照构建结果相同，这个场景里起作用的只是对密码哈希线程的限制。结算闸门在单个实例被结算压满时才起作用：它拒绝约五分之一的结算，把收单 P95 保持在 0.9 秒；同一实例不设闸门，每秒多收约三分之一的付款，商家收单却没有变快（两边都是每秒约 163 单），延迟随过载持续而增长，60 秒的满载阶段结束时已落后 16 到 18 秒。该功能默认关闭。
-
-[多实例压测和故障演练](docs/resilience.md)固定数据库连接总数为 30，分别跑 1、2、3 个应用实例，核对支付、商家收单和通知。另有热点菜品抢购、Redis Sentinel 主从切换、Kafka 主分区故障及消费者接管、退款网关熔断和跨实例限流。[复现脚本](load-tests/resilience/README.md)只操作独立的本地容器。
-
-在三实例、六分区的本机混合压测中，400 人抢 100 份菜，另有 60 人同时购买普通菜品。开启全局准入后，等待上限为 250 毫秒时，289 次结算请求被拒绝。调到 2 秒并换用后来的构建复测，100 笔抢购支付成功，300 笔售罄，60 笔普通订单都成功。普通订单 P99 为 501 毫秒，热点请求含重试的 P99 为 1.89 秒。之后在同一个提交上对照（不设闸门的是另打的包）：等待 2 秒和完全不设闸门都能通过，250 毫秒仍然失败。短突发里闸门只是把排队挪到连接池之外（突发期间最慢的购物车读取约 0.1 秒，不设闸门 0.4 到 0.6 秒）。全局准入默认关闭，启用后的默认等待上限仍为 250 毫秒。
+- **最后一份只卖一次。** 结算事务的最后一步用带条件的 `UPDATE` 扣库存：400 个买家在同一瞬间付款抢最后 100 份，九轮都恰好 100 单成功、300 单收到 `409 OUT_OF_STOCK`（[库存](docs/correctness.md#stock)）。
+- **不会为没看过的购物车付款。** 页面每次改购物车和结算都带上购物车 ID 和版本，另一台设备改过就返回 `409 CART_CHANGED`，等顾客重新确认（[购物车确认](docs/cart-confirmation.md)）。
+- **重试不会重复下单。** 结算结果按幂等键保存，和订单在同一个事务里提交，重试拿回的还是那笔订单（[结算](docs/correctness.md#checkout)）。
+- **付了款，商家就会收到订单。** 事件和订单一起提交，Kafka 故障只会让它晚到。积压 10 万条事件、表的统计信息又过时的时候，发布器认领一批只要 0.4–0.5 ms，优化前要 3.5 秒（[Outbox](docs/correctness.md#outbox-and-kafka)，[测量条件](docs/operations.md#8-event-contracts-and-per-aggregate-order-v9-v9_2-v13-v14)）。
+- **故障都演练过**：Redis 主从切换、Kafka 主分区故障、消费者被杀、退款网关失败。演练结束时，已付款订单和商家收单逐笔对过账，没有漏单（[故障演练](docs/resilience.md)）。
+- **过载时可以限流，默认关闭。** 打开后会拒绝一部分结算、放慢登录，换来商家及时收到其余订单（[什么时候值得开](docs/operations.md#17-merchant-receipts-and-admission)，[测量结果](docs/checkout-benchmarks.md)）。
 
 ---
 
@@ -90,7 +127,17 @@ flowchart LR
 
 ## 快速开始
 
-需要 Java 21、Node（24 系列要 24.15 以上；22 系列的 22.22.2 以上或 26 以上也行，Node 23 和 25 不行）和 Docker。
+### 只用 Docker
+
+```sh
+docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder
+```
+
+把仓库克隆下来后，这一条命令就会从源码构建应用，并连同 PostgreSQL、Redis、Kafka 和演示数据一起启动，第一次运行要下载约 1 GB。页面在 [http://localhost:8080](http://localhost:8080)，接口文档在 [http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html)。8080、8081（应用）和 4317、4318、3200（链路追踪）这五个端口要空着，被占用时依次用环境变量 `APP_HTTP_PORT`、`APP_MANAGEMENT_PORT`、`OTEL_GRPC_PORT`、`OTEL_HTTP_PORT`、`TEMPO_PORT` 换成别的。停止用 `docker compose -f deploy/observability/docker-compose.yml --profile app down`，数据库会留着，`down -v` 才会删掉。
+
+### 从源码启动
+
+需要 Java 21、Node（24 系列要 24.15 以上；22 系列的 22.22.2 以上或 26 以上也行，Node 23 和 25 不行）和 Docker。先停掉上面那套，两边都用 8080 端口。
 
 ```sh
 # 1. 启动 PostgreSQL（5433）、Redis（6379）和 Kafka（9092）
@@ -99,24 +146,26 @@ flowchart LR
 # 2. 安装前端依赖（后端启动时会顺带构建前端，所以要先装）
 (cd frontend && npm ci)
 
-# 3. 启动后端，带演示餐厅和账号
+# 3. 启动后端，带演示餐厅和账号；页面也由它提供，这条命令会一直运行
 (cd backend && FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo ./gradlew bootRun)
 
-# 4. 启动前端开发服务器
+# 4. 可选，另开一个终端：3000 端口的前端开发服务器，多的只是改代码后自动刷新
 (cd frontend && npm start)
 ```
 
 打开：
-- [http://localhost:3000](http://localhost:3000)：应用；
+- [http://localhost:8080](http://localhost:8080)：应用（做了第 4 步的话，也可以用 [http://localhost:3000](http://localhost:3000)）；
 - [http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html)：接口文档。
+
+**不想装 PostgreSQL 和 Kafka：** 装好前端依赖后，`(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` 用 H2 内存数据库启动后端。这个模式不启用 Kafka，订单到不了商家和骑手的工作台；想看这两个角色，请用上面的 Docker 命令。Redis 仍然需要：会话存在 Redis 里，而 H2 数据库每次启动都是新的，所以重启后端后要先退出再重新登录。再加上 `demo` 配置（`h2,demo`），售后的答复截止时间会从几小时缩短到几分钟，方便演示，见 [docs/after-sales.md](docs/after-sales.md#after-sales-demo)。
+
+### 演示账号
 
 | 演示账号 | 密码 | 角色 |
 | --- | --- | --- |
 | `demo@example.com` | `demo123` | 顾客和管理员 |
 
 演示数据（`backend/src/main/resources/db/demo`）还为每家餐厅建了一个商家账号，另有三个在岗的骑手账号；账号列表和管理员怎么再开账号见 [docs/fulfilment.md](docs/fulfilment.md#provisioning-merchants-and-riders)。同一个浏览器的所有标签页共用一个登录，想同时扮演两个角色，就再开一个浏览器或无痕窗口。
-
-**不想装 PostgreSQL 和 Kafka：** 装好前端依赖后，`(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` 用 H2 内存数据库启动后端，但仍然需要 Redis。会话存在 Redis 里，而 H2 数据库每次启动都是新的，所以重启后端后要先退出再重新登录。再加上 `demo` 配置（`h2,demo`），售后的答复截止时间会从几小时缩短到几分钟，方便演示，见 [docs/after-sales.md](docs/after-sales.md#after-sales-demo)。
 
 ### 各角色能看到什么
 
@@ -141,7 +190,7 @@ flowchart LR
 (cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build)
 ```
 
-CI 还会跑覆盖率门槛、SpotBugs、CodeQL 和配置检查，所有命令见 [docs/testing.md](docs/testing.md)。
+CI 还会跑覆盖率门槛、SpotBugs、CodeQL 和配置检查。另有一个工作流用上面那条 Docker 命令构建并启动一遍应用，检查页面和演示餐厅能不能打开；它每周一跑一次，改了镜像构建文件的 PR 也会触发。所有命令见 [docs/testing.md](docs/testing.md)。
 
 ---
 
@@ -159,7 +208,7 @@ docs/           设计说明、运维手册和 ADR
 
 ## 文档
 
-[后端面试复盘](docs/backend-interview.zh-CN.md)从一次限量菜品抢购讲到 Kafka 接管、Redis 故障和退款对账，附源码与实测条件。
+[从一份限量菜到商家收单：六个设计问题](docs/backend-interview.zh-CN.md)依次讲超卖、准入、Kafka 故障、消费者扩容、Redis 故障和退款超时，附源码与实测条件。
 
 下面的文档是英文的，只有 `docs/adr/` 里编号 0002 的设计记录主要是中文。
 
