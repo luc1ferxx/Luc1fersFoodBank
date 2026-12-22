@@ -106,6 +106,17 @@ class RateLimitingFilterRedisIntegrationTests {
 
 
     @Test
+    void aBucketLeftAlone_shouldRefillToItsCapacityAndNoFurther() throws Exception {
+        // signup: a full bucket of 5, last used 24 refill periods ago (its key outlives a whole refill).
+        redis.opsForHash().putAll(KEY_PREFIX + "signup:ip:10.0.0.5",
+                Map.of("tokens", "5", "updated_at_ms", String.valueOf(System.currentTimeMillis() - 24 * 12_000)));
+
+        drain("POST", "/signup", null, "10.0.0.5", 5);
+        assertTheStoreNeverFailed();
+    }
+
+
+    @Test
     void aRefusedRequest_shouldBeAdmittedAgainWithinRetryAfterAndOnlyForTheOneTokenThatCameBack() throws Exception {
         // cart: 60 tokens, one back every second. The bucket starts empty instead of being drained, because 60 requests
         // need not finish within the second that returns a token (the slower buckets above cover the draining).

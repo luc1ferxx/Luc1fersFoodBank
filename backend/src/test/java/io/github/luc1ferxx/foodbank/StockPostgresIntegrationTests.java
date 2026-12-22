@@ -179,6 +179,25 @@ class StockPostgresIntegrationTests extends AbstractStockIntegrationTests {
     }
 
 
+    /**
+     * The order in which checkout locks the items must not depend on the plan. An index scan happens to give the ids in
+     * order; a sequential scan gives the rows in physical order, where the burger's new version comes after the shake.
+     */
+    @Test
+    void theItemsToTakeFrom_shouldComeInAscendingId_whateverThePlan() {
+        long restaurant = restaurant();
+        long burger = menuItem(restaurant, "Burger", 5);
+        long shake = menuItem(restaurant, "Shake", 5);
+        limit(burger, 4);
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            jdbcTemplate.execute("SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off");
+            Assertions.assertEquals(List.of(burger, shake),
+                    menuItemRepository.findStockLimitedIds(List.of(shake, burger)));
+        });
+    }
+
+
     private long stockReads() {
         return jdbcTemplate.queryForObject("""
                 SELECT coalesce(sum(calls), 0) FROM pg_stat_statements

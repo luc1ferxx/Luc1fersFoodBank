@@ -286,6 +286,8 @@ class TwoLevelCacheTests {
     @Test
     void evict_shouldDeleteFromRedisThenL1AndBroadcast() {
         cache.get(5L, () -> "menu-5");
+        // A reader just before the entry leaves Redis: with L1 dropped first it would put the old value back there.
+        remoteStore.beforeEvict = () -> cache.get(5L);
 
         cache.evict(5L);
 
@@ -559,6 +561,7 @@ class TwoLevelCacheTests {
         volatile long hangMillis;
         volatile long putDelayMillis;
         volatile boolean unreadable;
+        volatile Runnable beforeEvict = () -> { };
 
 
         @Override
@@ -584,6 +587,7 @@ class TwoLevelCacheTests {
         @Override
         public void evict(String key) {
             failIfDown();
+            beforeEvict.run();
             values.remove(key);
         }
 

@@ -752,6 +752,10 @@ class StaffAccountsPostgresIntegrationTests {
                 row(HttpMethod.GET, "/admin/deliveries?rider_id=" + demoRiderId, null, 401, 403, 403, 403, 200),
                 row(HttpMethod.POST, "/admin/deliveries/987654/reassign", "{\"rider_id\": " + demoRiderId + "}",
                         401, 403, 403, 403, 404),
+                // Admin tools outside /admin, which only their own rules protect (400: no Idempotency-Key; 404: no DLT
+                // endpoint while Kafka is off).
+                row(HttpMethod.PATCH, "/orders/987654/status", "{\"status\": \"ACCEPTED\"}", 401, 403, 403, 403, 400),
+                row(HttpMethod.POST, "/dead-letters/987654/replay", null, 401, 403, 403, 403, 404),
                 // After-sales (ADR 0002 section 11): every login has its own requests; the merchant's inbox and the
                 // platform's arbitration and refunds are for their roles only.
                 row(HttpMethod.GET, "/after-sales/cases", null, 401, 200, 200, 200, 200),

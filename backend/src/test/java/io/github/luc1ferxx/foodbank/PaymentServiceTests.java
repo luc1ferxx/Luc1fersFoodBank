@@ -20,6 +20,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 
@@ -83,6 +85,22 @@ public class PaymentServiceTests {
         Assertions.assertThrows(BadRequestException.class, () -> paymentService.payAndCheckout(1L, "key-1", body));
         Mockito.verifyNoInteractions(cartService);
         Mockito.verify(metricsService).recordCheckoutFailure("BadRequestException");
+    }
+
+
+    /**
+     * A card is good through the last day of the month it names.
+     */
+    @Test
+    void payAndCheckout_shouldAcceptACardInItsExpiryMonth() {
+        PaymentCheckoutBody body = new PaymentCheckoutBody(
+                "Luc1fer Buyer",
+                "4242424242424242",
+                YearMonth.now().format(DateTimeFormatter.ofPattern("MM/yy")),
+                "123"
+        );
+
+        Assertions.assertDoesNotThrow(() -> paymentService.payAndCheckout(1L, "key-1", body));
     }
 
 

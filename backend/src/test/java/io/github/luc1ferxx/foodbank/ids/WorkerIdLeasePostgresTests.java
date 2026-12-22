@@ -148,6 +148,47 @@ class WorkerIdLeasePostgresTests {
     }
 
 
+    /**
+     * The next holder starts after the bound in the row, so a renewal the database did not store buys no later ids.
+     */
+    @Test
+    void nextId_afterARenewalTheDatabaseRefused_shouldStillStopAtTheStoredBound() {
+        AtomicLong clock = new AtomicLong(T);
+        WorkerIdLeaseManager manager = start("pod-a", clock);
+        clock.set(T + TTL.toMillis() / 2);
+        jdbcTemplate.execute("ALTER TABLE snowflake_worker_leases RENAME TO snowflake_worker_leases_away");
+        try {
+            manager.maintain();
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE snowflake_worker_leases_away RENAME TO snowflake_worker_leases");
+        }
+
+        clock.set(T + TTL.toMillis() + 1);
+
+        Assertions.assertThrows(IdGeneratorUnavailableException.class, manager::nextId);
+    }
+
+
+    @Test
+    void stop_afterATakeover_shouldLeaveTheRowToItsNewHolder() {
+        WorkerIdLeaseManager paused = start("pod-paused", new AtomicLong(T));
+        jdbcTemplate.update("""
+                UPDATE snowflake_worker_leases SET lease_until = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+                WHERE worker_id = 0
+                """);
+        WorkerIdLeaseManager successor = start("pod-new", new AtomicLong(T + TTL.toMillis() + 1));
+        Assertions.assertEquals(0, successor.workerId());
+
+        paused.stop();
+
+        Assertions.assertEquals("pod-new|" + (T + 2 * TTL.toMillis() + 1), jdbcTemplate.queryForObject("""
+                SELECT COALESCE(owner, 'nobody') || '|' || issued_until_ms
+                FROM snowflake_worker_leases
+                WHERE worker_id = 0
+                """, String.class));
+    }
+
+
     @Test
     void takeover_shouldKeepTheTwoHoldersInDisjointTimestampRanges() {
         AtomicLong oldClock = new AtomicLong(T);

@@ -155,6 +155,24 @@ class CartClearIntegrationTests {
 
 
     @Test
+    void anotherCustomersCartLine_shouldBeNotFoundAndStayAsItWas() throws Exception {
+        MockHttpSession owner = signUpAndLogin();
+        MockHttpSession stranger = signUpAndLogin();
+        String cart = addToCart(owner, menuItemOf("Burger King"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String line = mapper.readTree(cart).get("order_items").get(0).get("order_item_id").asString();
+
+        mockMvc.perform(put("/cart/items/" + line).session(stranger)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"quantity\":7}"))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/cart").session(owner))
+                .andExpect(content().json(cart, JsonCompareMode.STRICT));
+    }
+
+
+    @Test
     void malformedOrIncompleteCartExpectations_shouldNeverFallBackToAnUnconditionalWrite() throws Exception {
         MockHttpSession customer = signUpAndLogin();
         long menuId = menuItemOf("Burger King");
