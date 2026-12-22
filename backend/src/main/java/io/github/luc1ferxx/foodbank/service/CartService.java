@@ -35,13 +35,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -138,7 +134,8 @@ public class CartService {
                 ? null : IdempotencyKeys.normalize(idempotencyKey);
         CartEntity cart = getRequiredLockedCart(customerId, expected);
         if (key != null) {
-            String hash = hashPayload(cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
+            String hash = IdempotencyKeys.sha256(
+                    cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
             LocalDateTime now = LocalDateTime.now();
             // Recorded as done before the add: the cart lock queues the customer's adds, and a failed one rolls this back.
             if (idempotencyRequestInitializer.insertIfAbsent(
@@ -704,18 +701,7 @@ public class CartService {
                     .append(formatAmountForHash(itemSnapshot.price()));
         }
 
-        return hashPayload(normalizedPayload.toString());
-    }
-
-
-    private static String hashPayload(String payload) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
+        return IdempotencyKeys.sha256(normalizedPayload.toString());
     }
 
 

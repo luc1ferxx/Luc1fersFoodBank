@@ -174,14 +174,14 @@ public class AfterSalesAdminService {
         Long adminId = Objects.requireNonNull(actor.customerId(), "An arbitration needs the admin's login");
         Arbitration arbitration = Arbitration.of(body);
         String key = IdempotencyKeys.normalize(idempotencyKey);
-        String requestHash = IdempotentRequests.sha256("operation=AFTER_SALES_ARBITRATE\n"
+        String requestHash = IdempotencyKeys.sha256("operation=AFTER_SALES_ARBITRATE\n"
                 + "method=POST\n"
                 + "route=" + ARBITRATE_ROUTE + "\n"
                 + "caseId=" + caseId + "\n"
                 + "actorCustomerId=" + adminId + "\n"
                 + "decision=" + arbitration.decision() + "\n"
                 + "amount=" + arbitration.canonicalAmount() + "\n"
-                + "note=" + IdempotentRequests.sha256(arbitration.note()));
+                + "note=" + IdempotencyKeys.sha256(arbitration.note()));
         Long boundCaseId = idempotentRequests.run(adminId, ARBITRATE_SCOPE_PREFIX + caseId, key, requestHash, () -> {
             AfterSalesCaseEntity locked = caseRepository.lockById(caseId);
             if (locked == null) {

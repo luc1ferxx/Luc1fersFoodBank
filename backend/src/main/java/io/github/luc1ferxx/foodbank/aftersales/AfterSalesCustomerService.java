@@ -189,7 +189,7 @@ public class AfterSalesCustomerService {
     public AfterSalesCaseDto open(Long customerId, Long orderId, OpenAfterSalesBody body, String idempotencyKey) {
         Request request = Request.of(body);
         String key = IdempotencyKeys.normalize(idempotencyKey);
-        String requestHash = IdempotentRequests.sha256("operation=AFTER_SALES_OPEN\n"
+        String requestHash = IdempotencyKeys.sha256("operation=AFTER_SALES_OPEN\n"
                 + "method=POST\n"
                 + "route=" + OPEN_ROUTE + "\n"
                 + "orderId=" + orderId + "\n"
@@ -197,7 +197,7 @@ public class AfterSalesCustomerService {
                 + "scope=" + request.scope() + "\n"
                 + "lines=" + request.canonicalLines() + "\n"
                 + "reasonCode=" + request.reason().name() + "\n"
-                + "description=" + IdempotentRequests.sha256(request.description()));
+                + "description=" + IdempotencyKeys.sha256(request.description()));
         Long caseId = idempotentRequests.run(customerId, OPEN_SCOPE_PREFIX + orderId, key, requestHash, () ->
                 new IdempotentRequests.Binding(orderId, openLocked(customerId, orderId, request, key).id()));
         return detail(caseId);
@@ -398,12 +398,12 @@ public class AfterSalesCustomerService {
             String idempotencyKey
     ) {
         String key = IdempotencyKeys.normalize(idempotencyKey);
-        String requestHash = IdempotentRequests.sha256("operation=" + trigger.name() + "\n"
+        String requestHash = IdempotencyKeys.sha256("operation=" + trigger.name() + "\n"
                 + "method=POST\n"
                 + "route=/after-sales/cases/{caseId}/" + route + "\n"
                 + "caseId=" + caseId + "\n"
                 + "actorCustomerId=" + customerId + "\n"
-                + "note=" + (note == null ? "" : IdempotentRequests.sha256(note)));
+                + "note=" + (note == null ? "" : IdempotencyKeys.sha256(note)));
         String scope = "after-sales-" + route + ":v1:" + caseId;
         Long boundCaseId = idempotentRequests.run(customerId, scope, key, requestHash, () -> {
             AfterSalesCaseEntity locked = caseRepository.lockByIdAndCustomerId(caseId, customerId);

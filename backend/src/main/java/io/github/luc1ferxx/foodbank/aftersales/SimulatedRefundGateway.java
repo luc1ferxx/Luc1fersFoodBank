@@ -1,14 +1,11 @@
 package io.github.luc1ferxx.foodbank.aftersales;
 
 
+import io.github.luc1ferxx.foodbank.service.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.Optional;
 
 
@@ -99,12 +96,6 @@ public final class SimulatedRefundGateway implements RefundGateway {
      * The reference of the refund made for {@code gatewayKey}.
      */
     static String reference(String gatewayKey) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(gatewayKey.getBytes(StandardCharsets.UTF_8));
-            return REFERENCE_PREFIX + HexFormat.of().formatHex(digest).substring(0, REFERENCE_DIGITS);
-        } catch (NoSuchAlgorithmException ex) {
-            // Every Java platform has SHA-256.
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
+        return REFERENCE_PREFIX + IdempotencyKeys.sha256(gatewayKey).substring(0, REFERENCE_DIGITS);
     }
 }

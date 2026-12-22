@@ -8,11 +8,7 @@ import io.github.luc1ferxx.foodbank.observability.ApplicationMetricsService;
 import org.springframework.stereotype.Service;
 
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.YearMonth;
-import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -97,19 +93,11 @@ public class PaymentService {
      */
     private String buildRequestHash(Long customerId, PaymentCheckoutBody body) {
         String cardNumber = normalizeDigits(body.cardNumber());
-        String normalizedPayload = String.join("|",
+        return IdempotencyKeys.sha256(String.join("|",
                 String.valueOf(customerId),
                 body.cardholderName().trim(),
                 cardNumber.substring(cardNumber.length() - 4),
                 body.expiry().trim()
-        );
-
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(normalizedPayload.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
+        ));
     }
 }
