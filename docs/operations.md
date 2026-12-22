@@ -740,7 +740,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 9) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
 | `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
-| `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12; `FULFILMENT_LISTENER_CONCURRENCY`: section 16 | - |
+| `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | [after-sales configuration](after-sales.md#after-sales-configuration-and-metrics); `FULFILMENT_LISTENER_CONCURRENCY`: section 16 | - |
 | `PUSH_FANOUT`, `PUSH_CHANNEL`, `PUSH_STREAM_TIMEOUT`, `PUSH_KEEPALIVE_INTERVAL`, `PUSH_PROBE_INTERVAL`, `PUSH_MAX_STREAMS_PER_USER`, `PUSH_MAX_STREAMS` | `redis`, `onlineorder:push:v1`, 30m, 25s, 30s, 5, 2000 (section 13) | - |
 
 **The session cookie's name.** The ConfigMap names the session cookie `__Host-SESSION`. A browser keeps a cookie with
@@ -1752,9 +1752,10 @@ side.
 
 - A case reaches `REFUNDING` with an approved amount when the merchant approves, a counter-offer is accepted or times
   out, the merchant or the platform does not answer in time, or an admin arbitrates. A paid order cancelled from `PAID`
-  or `ACCEPTED` opens an `ORDER_CANCELLED` case of its whole total, straight in `REFUNDING`, in the cancel's own
-  transaction. The step that enters `REFUNDING` inserts the case's `refunds` row: `PENDING`, due at once, with
-  `gateway_key` `after-sales-case:{caseId}`.
+  or `ACCEPTED` opens an `ORDER_CANCELLED` case straight in `REFUNDING`, in the cancel's own transaction. It approves
+  the whole total, or only 50% of it (`picked-up-cancel-refund-percent`) when the customer cancels after the pickup. The
+  step that enters `REFUNDING` inserts the case's `refunds` row: `PENDING`, due at once, with `gateway_key`
+  `after-sales-case:{caseId}`.
 - The after-sales poller (`AfterSalesPoller`, thread `after-sales-poller`, not the shared scheduler) runs on every
   instance; its claims use `FOR UPDATE SKIP LOCKED`, so two instances never take the same case or refund. Each tick
   fires the due deadlines, then executes the due refunds one at a time:
@@ -1772,41 +1773,11 @@ refund workers before migration and keep them off after the switch. The ledger s
 provider would need a key unique across environment restores and an authoritative lookup contract.
 See [refund execution](after-sales.md#refund-execution) for failure modes and a lost-response exercise.
 
-| Setting (`app.after-sales.*`) | Default | Variable |
-| --- | --- | --- |
-| `poller.enabled` | follows `app.kafka.enabled`: on, off in `h2`, on in `h2,demo` | `AFTER_SALES_POLLER_ENABLED` |
-| `poller.interval` | 1s between ticks | `AFTER_SALES_POLL_INTERVAL` |
-| `poller.batch-size` | at most 100 cases, then 100 refunds per tick | `AFTER_SALES_POLL_BATCH_SIZE` |
-| `poller.tick-budget` | 5s per tick, for the deadlines and then the refunds | `AFTER_SALES_POLL_TICK_BUDGET` |
-| `poller.retry-backoff` | 30s before a deadline that failed to fire is tried again | `AFTER_SALES_DEADLINE_RETRY_BACKOFF` |
-| `refund.max-attempts` | 8 submission attempts. Reclaim looks up the previous result first | `AFTER_SALES_REFUND_MAX_ATTEMPTS` |
-| `refund.retry-backoff` | 10s, doubled after every further failed call; a failed claim waits 10s, never doubled | `AFTER_SALES_REFUND_RETRY_BACKOFF` |
-| `refund.retry-backoff-max` | 10m | `AFTER_SALES_REFUND_RETRY_BACKOFF_MAX` |
-| `refund.claim-timeout` | 60s lease of a claimed refund | `AFTER_SALES_REFUND_CLAIM_TIMEOUT` |
-| `refund.max-claim-failures` | 10 claims failed in a row (`backed_off`) before the last one gives the refund up, no attempt used up; at least 1 | `AFTER_SALES_REFUND_MAX_CLAIM_FAILURES` |
-| `refund-gateway.timeout` | 10s; must be below `refund.claim-timeout` | `AFTER_SALES_REFUND_GATEWAY_TIMEOUT` |
-| `refund-gateway.max-threads` | 4 gateway calls at once, calls that outlived their timeout included | `AFTER_SALES_REFUND_GATEWAY_MAX_THREADS` |
-| `refund.max-reconciliation-attempts` | 8 lookups per reconciliation budget | `AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS` |
-| `refund-gateway.lose-first-response` | false, demo only. Commit the first credit and suppress its reply | `AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE` |
-| `refund-gateway.fail-first-attempts` | 0: `SimulatedRefundGateway` fails the first N attempts of every refund (retryable); demos and tests only, never negative | `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS` |
-| `request-window`, `merchant-response-timeout`, `customer-response-timeout`, `arbitration-timeout` | 24h, 24h, 48h, 72h | `AFTER_SALES_REQUEST_WINDOW`, `AFTER_SALES_MERCHANT_RESPONSE_TIMEOUT`, `AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT`, `AFTER_SALES_ARBITRATION_TIMEOUT` |
-| `picked-up-cancel-refund-percent` | 50: the share of the total a customer's cancel after the pickup refunds (0-100, half-even; 0 refunds nothing); an admin's cancel always refunds in full | `AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT` |
-| `topic`, `merchant-group`, `notification-group` | `after-sales-events`, `onlineorder-merchant-aftersales`, `onlineorder-aftersales-notification` | `KAFKA_AFTER_SALES_TOPIC`, `AFTER_SALES_MERCHANT_GROUP`, `AFTER_SALES_NOTIFICATION_GROUP` |
-
-The application does not start when `refund.max-attempts`, `refund.max-reconciliation-attempts`, `refund.max-claim-failures` or `refund-gateway.max-threads`
-is below 1, `refund-gateway.fail-first-attempts` is negative, a time limit, backoff, timeout or the tick budget is not
-positive, `retry-backoff-max` is below `retry-backoff`, or `refund-gateway.timeout` is not below
-`refund.claim-timeout`. `poller.interval` and `poller.batch-size` are not checked: an interval below 1 ms runs as 1 ms,
-a batch size below 1 as 1. The tick budget bounds what a slow or hung gateway costs the deadlines: each job stops
-claiming once the budget is spent, after one case or refund at least, and a call already started runs to its timeout,
-so the next tick's deadlines wait about the budget plus one gateway timeout (15s with the defaults).
-
-**Demo profile.** `SPRING_PROFILES_ACTIVE=h2,demo` (`application-demo.yml`) sets a 2h request window, 2m for the
-merchant, 3m for the customer and 5m for the platform, and turns the poller on although `h2` has no Kafka; the variables
-above still override it. The steps are in docs/after-sales.md "After-sales demo". With `h2` nothing consumes `after-sales-events`, so
-the merchant inbox stays empty (merchant commands answer 404) and no notifications are written; the merchant timeout
-still fires from the database and approves the request. `demo` on the full local stack shortens the same limits with
-Kafka on. The Kubernetes overlays do not set it.
+The settings with their variables and defaults, what startup refuses and the demo profile are under
+[after-sales configuration](after-sales.md#after-sales-configuration-and-metrics). The tick budget bounds what a slow
+or hung gateway costs the deadlines: each job stops claiming once the budget is spent, after one case or refund at
+least, and a call already started runs to its timeout, so the next tick's deadlines wait about the budget plus one
+gateway timeout (15s with the defaults).
 
 ### Metrics and alerts
 
@@ -1817,16 +1788,17 @@ Kafka on. The Kubernetes overlays do not set it.
 | `onlineorder_aftersales_cancellations_undercaptured_total` | Paid orders cancelled with a refund (the total, or a share after the pickup) above their captured payment |
 | `onlineorder_aftersales_refund_gateway_threads_busy`, `..._threads_max` | Refund gateway threads running or reserved for a call (calls that outlived their timeout included), and `refund-gateway.max-threads` |
 | `onlineorder_aftersales_refund_gateway_saturated_total` | Executor runs that claimed nothing because every gateway thread was held; registered at 0 on startup |
-| `onlineorder_aftersales_deadlines_total{trigger,outcome}` | Deadlines the poller handled: `trigger` `merchant_timeout`, `offer_timeout`, `customer_timeout`, `arbitration_timeout` (`none` for a failure on a case whose status has none); `outcome` `fired`, `skipped` (refused, nothing written) or `failed` (rolled back, backs off) |
+| `onlineorder_aftersales_refund_gateway_circuit_open`, `..._circuit_openings_total`, `..._circuit_blocked_total` | The instance's refund circuit: 1 while it is open, how often it opened (a failed probe counts again), and executor runs that stopped because it was open; registered at 0 on startup, also while the circuit is switched off |
+| `onlineorder_aftersales_deadlines_total{trigger,outcome}` | Deadlines the poller handled: `trigger` `merchant_timeout`, `offer_timeout`, `customer_timeout`, `arbitration_timeout` (`none` for a failure on a case whose status has none); `outcome` `fired`, `skipped` (refused because the clock went back, nothing written) or `failed` (rolled back, backs off) |
 | `onlineorder_aftersales_steps_total{action,from,to}` | Committed steps of cases: `action` `open`, `order_cancelled` or the trigger (`merchant_approve`, `customer_withdraw`, `admin_approve_partial`, `refund_succeeded`, ...), `from` `none` for an opening, statuses in lower case |
 | `onlineorder_aftersales_merchant_decisions_total{decision}` | Merchant answers that changed a case: `approved`, `rejected`, `offered` |
 | `onlineorder_deadlines_oldest_overdue_age_seconds` | How long the oldest due refund, after-sales deadline or order deadline has waited for its poller, 0 when none is past due. `OverdueWorkMonitor` reads it from the primary every 30 s on every instance, whether or not the pollers and Kafka are on, so take the maximum, never the sum. NaN before the first read and after a failed one |
 
-Every series is registered by its first increment, so it starts at 1; `OnlineOrderRefundsGivenUp` and
-`OnlineOrderCancellationsUndercaptured` therefore also fire on a series that appeared within their 15-minute window,
-as `OnlineOrderDeadLettersGrowing` does. `OnlineOrderRefundsBackingOff` and `OnlineOrderAfterSalesDeadlinesFailing`
-need back-offs (failed claims, failed deadlines) in every 5-minute window for 15 minutes, so a database blip does not
-raise them. The alerts mark when something happened; a `FAILED` refund stays
+Except for the gateway's, these counters are registered by their first increment, so they start at 1;
+`OnlineOrderRefundsGivenUp` and `OnlineOrderCancellationsUndercaptured` therefore also fire on a series that appeared
+within their 15-minute window, as `OnlineOrderDeadLettersGrowing` does. `OnlineOrderRefundsBackingOff` and
+`OnlineOrderAfterSalesDeadlinesFailing` need back-offs (failed claims, failed deadlines) in every 5-minute window for
+15 minutes, so a database blip does not raise them. The alerts mark when something happened; a `FAILED` refund stays
 `FAILED` after the alert resolved. `OnlineOrderDeadlinesOverdue` reads how long due work has waited instead, so it also
 fires for a poller that does nothing, and it lasts until the work is done. Tests are in `alerts.test.yml`.
 
