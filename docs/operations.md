@@ -270,6 +270,15 @@ ONLINEORDER_SCRAPE_TARGETS=./prometheus/targets/compose \
   docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build
 ```
 
+Only the app and what it needs (PostgreSQL, Redis, Kafka, the collector and Tempo), the README's first command:
+
+```sh
+docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder
+```
+
+The app's container has the base pod's memory limit of 1 GiB: its heap is a share of the limit (section 3), and without
+one it would be a share of all the memory Docker has.
+
 Stack only, app on the host next to `backend/docker-compose.yml`:
 
 ```sh
@@ -440,8 +449,8 @@ Checkout failing (`OnlineOrderCheckoutErrors`):
 ## 3. Container image
 
 The release publishes the image of `backend/Dockerfile`, built from the jar CI built (section 6); the
-root `Dockerfile` builds the same runtime from source, and no workflow builds it, so build it once locally after
-changing it. The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
+root `Dockerfile` builds the same runtime from source, and of the workflows only `docker-quick-start.yml` builds it
+(section 5). The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
 `npm run build`), the jar in `gradle:9.9.3-jdk21-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
 `eclipse-temurin:21.0.13.1_2-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=55.0
@@ -792,7 +801,8 @@ The Gradle dependency cache (`~/.gradle/caches`) is kept with `actions/cache`, a
 resolve the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard
 would then download them from Maven Central on every run, which answers `429` now and then. So every other Gradle job,
 in `ci.yml` and in `codeql.yml`, restores it with `actions/cache/restore`, and a new job does the same (the dependency
-graph job of `dependency-review.yml` keeps the cache of `gradle/actions`). What only those jobs resolve would be missing
+graph job of `dependency-review.yml` keeps the cache of `gradle/actions`; `docker-quick-start` runs Gradle inside an
+image build, which no cache reaches, so it downloads everything every time). What only those jobs resolve would be missing
 from a cache that a test run filled, so every shard runs `resolveCiDependencies` (`backend/build.gradle`) before its
 tests: the task downloads the packaged jar's classpath (`org.jetbrains:annotations` is 13.0 there and 17.0.0 on the test
 classpath), JaCoCo's report libraries and the SpotBugs engine with its SLF4J provider, and a job that resolves another
@@ -823,7 +833,7 @@ five minutes on `429` or "Could not resolve" from `repo.maven.apache.org` ran no
 
 Every job of the workflows has `timeout-minutes: 20`, and a new job gets the same line. The exceptions are the jobs
 that call a workflow, which cannot carry the key: the release's `ci` job (the six jobs it starts have their own) and
-the rehearsal's `release` job (the release's jobs have theirs). The limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
+the rehearsal's two jobs (the jobs they start have theirs). The limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
 of it. No job has run longer than about 10 minutes and a test shard takes 2 to 5, so the limit only ends a hung job,
 which GitHub would otherwise let run for six hours. A job that hits the limit ends as cancelled, not as failed.
 
@@ -843,6 +853,11 @@ Other workflows:
   activity, its other triggers included (section 6, the rehearsal).
 - `dependency-review.yml`: submits the Gradle dependency graph, then fails pull requests that add dependencies with
   known HIGH or CRITICAL vulnerabilities. Pull requests from forks cannot submit the Gradle graph.
+- `docker-quick-start.yml`: runs the README's Docker command on a clean runner, the only build of the root `Dockerfile`
+  in any workflow, and checks that the page and the demo restaurants answer. It runs for a pull request that changes a
+  file in its `paths` (a new file the image build needs goes there, the sources aside) and every Monday, called by the
+  release rehearsal (section 6), because base images and packages change without a commit here. It has no schedule of
+  its own, for the reason CodeQL has none.
 - Dependabot is off since 2026-11-26: `.github/dependabot.yml` was removed, and its alerts and security updates are
   off in the repository settings. Nothing proposes dependency updates any more; they are made by hand.
   `dependency-review.yml` still fails a pull request that adds a dependency with a known HIGH or CRITICAL
@@ -876,7 +891,7 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
    `overlays/prod`. Configure the `production` environment with required reviewers so the job waits for an approval,
    and give it its own `KUBE_CONFIG`.
 
-Every Monday at 05:41 UTC `.github/workflows/release-rehearsal.yml` runs this workflow on `master` as a rehearsal:
+Every Monday `.github/workflows/release-rehearsal.yml` runs this workflow on `master` as a rehearsal:
 CI, the image build, the Trivy gate and the SBOM, but no login to GHCR, no push, no code-scanning upload and no
 deployment. It fails as the next release would, for example on a HIGH or CRITICAL vulnerability with a fix in one of
 the jar's libraries, before a tag finds it. Trivy knows such a fix only once GitHub has reviewed its advisory, which
@@ -886,7 +901,7 @@ the published ones (section 3); so a green rehearsal says nothing about the imag
 are those of the day it was built. GitHub mails a failed scheduled run to whoever last changed the `cron` line. In a
 public repository it turns a scheduled workflow off after 60 days without activity, with every other trigger of that
 workflow, which is why the schedule is not in `release.yml`: only the rehearsal stops then (Actions > Release
-rehearsal > Enable workflow turns it on again).
+rehearsal > Enable workflow turns it on again). Its other job calls `docker-quick-start.yml` (section 5).
 
 Sessions across a rollout or rollback: pods of the old and the new release run side by side and share Redis.
 Sessions are JDK-serialized under a versioned namespace (`onlineorder:session:v2` since Spring Boot 4; Spring Boot

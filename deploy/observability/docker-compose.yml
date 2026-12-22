@@ -4,6 +4,10 @@
 #   docker compose -f deploy/observability/docker-compose.yml up -d                 # stack only; app runs on the host
 #   docker compose -f deploy/observability/docker-compose.yml --profile app up -d   # stack + app + its dependencies
 #
+# Only the app and what it needs, without Prometheus and Grafana (the README's first command, which
+# .github/workflows/docker-quick-start.yml runs):
+#   docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder
+#
 # Host ports are overridable so the stack can run next to backend/docker-compose.yml (5433, 6379, 9092) and the
 # frontend dev server (3000). They are published on 127.0.0.1 only: Prometheus' lifecycle API and the app's management
 # port need no login.
@@ -124,6 +128,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+    # The base pod's limit. The heap is a share of it (JAVA_OPTS in the image); without one, of all Docker's memory.
+    mem_limit: 1g
     environment:
       APP_ENV: local-observability
       DATABASE_URL: jdbc:postgresql://postgres:5432/onlineorder
