@@ -100,10 +100,11 @@ public interface DeliveryRepository extends ListCrudRepository<DeliveryEntity, L
     List<DeliveryEntity> findByRiderIdAndStatuses(Long riderId, Collection<String> statuses, int limit);
 
 
+    /** Newest first by id, the order of assigned_at but for inserts of the same moment; assigned_at has no index. */
     @Query("""
             SELECT *
             FROM deliveries
-            ORDER BY assigned_at DESC, id DESC
+            ORDER BY id DESC
             LIMIT :limit
             """)
     List<DeliveryEntity> findRecent(int limit);
