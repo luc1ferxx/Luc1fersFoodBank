@@ -500,7 +500,7 @@ public class DispatchService {
                 now
         );
         CompareAndSet.expectOneRow(rows, DELIVERY_ROW, updated.id(), from + " with rider " + riderId);
-        // Every move starts from a status that holds the rider (DeliveryStatusTransitionTableTests), so leaving those
+        // Every move starts from a status that holds the rider (DeliveryStatusTests), so leaving those
         // statuses frees it.
         if (!to.holdsRider()) {
             riderRepository.decrementLoad(riderId, now);

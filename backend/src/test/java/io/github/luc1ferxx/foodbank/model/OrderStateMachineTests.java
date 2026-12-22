@@ -24,9 +24,8 @@ import java.util.Set;
 
 /**
  * The order declaration of ADR 0002 section 4.1: its moves are exactly the transition table {@link OrderStatus} had
- * before the machine (invariant I1, the P1 matrix of OrderStatusTransitionTableTests), checkout creates orders in its
- * initial states, each trigger's actors, what each command decides from every status, and the helpers that name the
- * caller's trigger.
+ * before the machine (invariant I1), checkout creates orders in its initial states, each trigger's actors, what each
+ * command decides from every status, and the helpers that name the caller's trigger.
  */
 class OrderStateMachineTests {
 
@@ -34,7 +33,7 @@ class OrderStateMachineTests {
             OrderStateMachine.DEFINITION;
 
     /**
-     * OrderStatus.TRANSITIONS before the migration, written out (the "X" cells of the P1 matrix).
+     * OrderStatus.TRANSITIONS before the migration, written out.
      */
     private static final Map<OrderStatus, Set<OrderStatus>> OLD_TRANSITIONS = Map.of(
             OrderStatus.PLACED, EnumSet.of(OrderStatus.PAID, OrderStatus.CANCELLED),
@@ -65,7 +64,6 @@ class OrderStateMachineTests {
                 pairs++;
                 boolean expected = OLD_TRANSITIONS.get(from).contains(to);
                 Assertions.assertEquals(expected, MACHINE.canMove(from, to), from + " -> " + to);
-                Assertions.assertEquals(expected, from.canTransitionTo(to), from + " -> " + to);
             }
         }
         Assertions.assertEquals(36, pairs);

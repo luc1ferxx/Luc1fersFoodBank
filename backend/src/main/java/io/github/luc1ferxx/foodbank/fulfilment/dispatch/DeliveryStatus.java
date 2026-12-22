@@ -16,14 +16,6 @@ public enum DeliveryStatus {
 
 
     /**
-     * True when some delivery command moves this status to {@code target}; staying in the same status is not a move.
-     */
-    public boolean canTransitionTo(DeliveryStatus target) {
-        return DeliveryStateMachine.DEFINITION.canMove(this, target);
-    }
-
-
-    /**
      * True while the delivery is open (ASSIGNED or PICKED_UP): it counts towards its rider's load.
      */
     public boolean holdsRider() {
