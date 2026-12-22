@@ -1891,7 +1891,7 @@ the list may be up to `max-lag` behind (section 11).
 | Gateway rejection | Permanent failure or the last confirmed rejection | Resolve the cause and retry the same key |
 | Unknown outcome after repeated lookups | An earlier call may have credited the customer | Compare the ledger and payment before any manual action. Retry starts with a lookup. |
 | Receipt mismatch | The returned reference, order, payment, amount or currency disagrees | Stop automatic submission and reconcile the records manually |
-| "Case ... is ..., not REFUNDING", "The refund of ... is not the approved amount ...", "Order ... has no captured payment", "The refund names the payment ... but order ... was paid by ...", "The refund of ... exceeds the ... captured by payment ..." | the refund does not match its case or the order's payment; checked before every call, so nothing was paid | a retry fails the same way: correct the data, or refund the customer by hand |
+| "Case ... is ..., not REFUNDING", "The refund of ... is not the approved amount ...", "Order ... has no captured payment", "The refund names the payment ... but order ... was paid by ...", "The refund of ... exceeds the ... captured by payment ..." | the refund does not match its case or the order's payment; checked before every call, so nothing was paid | a retry fails the same way: correct the data, or refund the customer by hand, but do neither for a payment marked `(refunded before the restore)` (section 19) |
 | "10 claims failed in a row; the last one: The claim of attempt N failed: ..." | its claim transaction failed `max-claim-failures` times in a row before any call, so nothing was paid (see "Refunds that keep backing off" below) | fix that cause, then retry |
 
 Then retry it:
@@ -1984,11 +1984,13 @@ refunds whose calls were cut off are reclaimed once their leases end, with the s
 
 **An undercaptured cancellation** (`OnlineOrderCancellationsUndercaptured`). A paid order was cancelled with a total
 above what its `order_payments` row captured. Checkout records the order's total as captured, so this points at a row
-changed outside the application. The `ORDER_CANCELLED` case is opened anyway, and the WARN "Order <id> was cancelled
-with a refund of ... but its payment ... captured only ...; the refund of case <case> will be given up ..." names the
-order, the payment and the case. The refund becomes `FAILED` at its first claim with "The refund of ... exceeds the ...
-captured by payment ..." (`OnlineOrderRefundsGivenUp` fires too), and a retry fails the same check. Refund the customer
-by hand, outside the application; the case stays `REFUNDING` and its refund `FAILED`, since no endpoint closes either.
+changed outside the application. If the payment is marked `(refunded before the restore)`, step 6 of section 19 changed
+it, and its customer has the money: nothing is left to do. The `ORDER_CANCELLED` case is opened anyway, and the WARN
+"Order <id> was cancelled with a refund of ... but its payment ... captured only ...; the refund of case <case> will be
+given up ..." names the order, the payment and the case. The refund becomes `FAILED` at its first claim with "The refund
+of ... exceeds the ... captured by payment ..." (`OnlineOrderRefundsGivenUp` fires too), and a retry fails the same
+check. Refund the customer by hand, outside the application; the case stays `REFUNDING` and its refund `FAILED`, since
+no endpoint closes either.
 
 **Paid orders without a payment record.** Checkout writes `order_payments` (`CAPTURED`, provider reference `SIMPAY-...`)
 in the transaction that creates a `PAID` order. Orders paid before V12 have no row, nor do orders checked out as
@@ -2881,15 +2883,35 @@ the recovery target, or the moment `pg_dump` started.
    UPDATE merchant_after_sales_cases SET deadline_at = deadline_at + interval :'shift' WHERE deadline_at IS NOT NULL;
    COMMIT;
    ```
-6. Delete the sessions, which remember customer ids (section 6), and the catalog cache, which can hold later prices:
+6. Mark the payments that the refund provider has paid back since the restore point, because the database has forgotten
+   it. An order that was cancelled and refunded in the lost minutes is paid again here. Cancelling it once more, by hand
+   or by its deadline, opens a new case and so a new refund key, and the provider would pay a second time. Put the
+   provider's refunds since the restore point whose key begins with `after-sales-case:` (a longer list does no harm)
+   into this statement:
+
+   ```sql
+   UPDATE order_payments SET amount = 0, provider_reference = provider_reference || ' (refunded before the restore)'
+   FROM (VALUES
+     ('<payment reference>', '<refund key, after-sales-case:...>')
+   ) AS refunded (payment, refund_key)
+   WHERE provider_reference = payment AND NOT EXISTS (SELECT 1 FROM refunds WHERE gateway_key = refund_key)
+   RETURNING order_id;
+   ```
+
+   With nothing left of the payment, the application gives a further refund of it up before it asks the provider
+   (section 12), also when an admin retries it, and refuses the customer another request. A refund that came back with
+   the database keeps its key and is not paid twice, so the statement leaves its payment alone. Refunds made by hand
+   have no such key: check those orders one by one. If the list is not there yet, hold all refunds back: set
+   `AFTER_SALES_POLLER_ENABLED=false` in step 8 as well, and remove it once this statement has run
+   (`OnlineOrderDeadlinesOverdue` may fire meanwhile). The simulated provider has no such list: its ledger went back
+   with the database.
+7. Delete the sessions, which remember customer ids (section 6), and the catalog cache, which can hold later prices:
    `redis-cli --scan --pattern 'onlineorder:session:v2:*' | xargs -r redis-cli UNLINK`, then the same with
    `onlineorder:cache:*`.
-7. Override two settings:
-   `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS= AFTER_SALES_POLLER_ENABLED=false`. Without the
-   first, reads go to replicas of the lost primary, which are ahead of this one, so the routing takes them for fresh
-   (section 11); `DATABASE_REPLICA_URLS-` in its place removes the override once they are rebuilt. The second holds all
-   refunds back until step 9 (`OnlineOrderDeadlinesOverdue` may fire meanwhile). Set `DATABASE_URL` the same way if the
-   database has a new address or name. Start with
+8. Switch the read replicas off until they are rebuilt from this primary: one of the lost primary is ahead of it, so the
+   routing takes it for fresh (section 11). `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS=`
+   overrides the ConfigMap, and `DATABASE_REPLICA_URLS-` in its place removes the override later. Set `DATABASE_URL` the
+   same way if the database has a new address or name. Start with
    `kubectl -n <ns> scale deployment/onlineorder --replicas=1`; the autoscaler takes over from there. Soon after,
    `psql -d onlineorder -f backend/src/main/resources/db/ops/missing_merchant_receipts.sql` must list nothing. If an
    order stays, a group was further behind: run the outbox statement of step 5 again with a longer time. The same goes
@@ -2903,40 +2925,29 @@ the recovery target, or the moment `pg_dump` started.
    UPDATE merchant_after_sales_cases m SET deadline_at = c.deadline_at
    FROM after_sales_cases c WHERE c.id = m.case_id AND m.deadline_at < c.deadline_at;
    ```
-8. Settle what was lost:
+9. Settle what was lost:
    `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .aggregate_id] | @tsv' lost-events.jsonl | sort`
-   lists it, the order id last. Of the lines from after the restore point, an order with a line of sequence 1, its
-   first event, is gone; if that is `order.paid`, its customer has paid. Any other order exists and has to go through
-   the steps of its lines again. Begin with the `order.accepted` lines: these orders wait for their restaurant again and
-   are cancelled when the moved deadline passes. One that was marked as paid in these minutes but that the start
-   cancelled (step 5) has to be placed again first. The backup can have the orders of earlier lines: look them up. An
-   order whose event had not left the outbox is only in the application log (`Checkout completed`, with the order id).
-   Sign-ups, refund requests, the answers to them and admin changes are gone too: a login deactivated since is active
-   again, and a request that was rejected waits for its answer again.
-9. Release the refunds once every cancellation of step 8 is repeated. The database does not know what the refund
-   provider paid in the lost minutes, and an order that is cancelled again, by hand or by its deadline, gets a new case
-   and so a new key: it would be paid twice. Compare the refunds that wait with the provider's list of payments refunded
-   since the restore point:
+   lists it, the order id last. The backup can have the orders of lines from before the restore point: look them up. For
+   the lines from after it:
+   - An order with a line of sequence 1, its first event, is gone. If that is `order.paid`, its customer has paid. If it
+     was cancelled as well, the money may be back already: the log line `Refund ... of case ... (order ...) succeeded`
+     names the case, and so the refund key to look for in the provider's list.
+   - An order that step 6 printed was cancelled, unless it is `COMPLETED` or has an `order.completed` line: cancel it
+     again, whatever its other lines say.
+   - Any other order has to go through the steps of its lines again. Begin with the `order.accepted` lines: these orders
+     wait for their restaurant again and are cancelled when the moved deadline passes. One that was marked as paid in
+     these minutes but that the start cancelled (step 5) has to be placed again first.
 
-   ```sql
-   SELECT order_id, payment_reference, gateway_key, amount, currency FROM refunds WHERE status = 'PENDING';
-   ```
-
-   Take out each one whose payment the provider has refunded under another key, here that of order 123:
-
-   ```sql
-   UPDATE refunds SET status = 'FAILED', last_error = 'Paid before the restore, do not retry' WHERE order_id = 123;
-   ```
-
-   A payment on the list without a row here was refunded for a request that is gone: its restaurant has to reject a
-   second one. Then `kubectl -n <ns> set env deployment/onlineorder AFTER_SALES_POLLER_ENABLED-` lets the others go.
+   An order whose event had not left the outbox is only in the application log (`Checkout completed`, with the order
+   id). Sign-ups, refund requests, the answers to them and admin changes are gone too: a login deactivated since is
+   active again, and a request that was rejected waits for its answer again.
 
 Rehearsed as written on 2026-12-22, twice from one backup, with PostgreSQL 16.16, Redis 7.4 and Kafka 3.9.2 in
 containers, while most consumer groups had not read the lost minutes: every waiting order reached its restaurant,
 nothing was notified twice and no dead letter appeared. With the offsets left alone instead, two lost orders stood at
-their restaurants, three orders had another status there than their own, and five dead letters appeared. With the refunds
-not held back, an order refunded in the lost minutes was refunded again when its deadline passed (the simulated
-provider's rule of one refund per payment was off for this). Not rehearsed: `kubectl`, the Kafka scripts themselves (a
-stand-in made their client calls), a point-in-time recovery from WAL, and read replicas. `pg_dump`, `pg_restore` and
-`ANALYZE` of 2,000,000 orders (a dump of 866 MB) took 14.5 s, 34.7 s and 7.4 s on a laptop with `fsync` off; these are
-not recovery times.
+their restaurants, three orders had another status there than their own, and five dead letters appeared. Without step 6,
+an order refunded in the lost minutes was refunded again when its deadline passed (for this the simulated provider kept
+its ledger over the restore, and its rule of one refund per payment was off). Not rehearsed: `kubectl`, the Kafka
+scripts themselves (a stand-in made their client calls), a point-in-time recovery from WAL, and read replicas.
+`pg_dump`, `pg_restore` and `ANALYZE` of 2,000,000 orders (a dump of 866 MB) took 14.5 s, 34.7 s and 7.4 s on a laptop
+with `fsync` off; these are not recovery times.
