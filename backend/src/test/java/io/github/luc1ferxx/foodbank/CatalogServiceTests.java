@@ -4,7 +4,6 @@ package io.github.luc1ferxx.foodbank;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.model.CatalogMenuItemDto;
 import io.github.luc1ferxx.foodbank.model.CatalogRestaurantDto;
-import io.github.luc1ferxx.foodbank.model.MenuItemDto;
 import io.github.luc1ferxx.foodbank.model.RestaurantDto;
 import io.github.luc1ferxx.foodbank.service.CatalogService;
 import io.github.luc1ferxx.foodbank.service.MenuItemService;
@@ -106,7 +105,8 @@ class CatalogServiceTests {
 
         Assertions.assertEquals(List.of(
                 new RestaurantDto(1L, "Burger King", "773 N Mathilda Ave", "(408) 736-0101", "bk.png", "USD", List.of(
-                        new MenuItemDto(10L, "Whopper", "Flame grilled", new BigDecimal("6.39"), "USD", "w.png")
+                        new CatalogMenuItemDto(10L, 1L, "Whopper", "Flame grilled", new BigDecimal("6.39"), "USD",
+                                "w.png")
                 )),
                 // No menu items: menu_items stays absent from the JSON, as before.
                 new RestaurantDto(2L, "Empty Kitchen", null, null, null, "USD", null)

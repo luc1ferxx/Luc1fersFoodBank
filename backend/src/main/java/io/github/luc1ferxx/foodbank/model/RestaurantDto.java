@@ -1,6 +1,9 @@
 package io.github.luc1ferxx.foodbank.model;
 
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
+
 import java.util.List;
 
 
@@ -11,11 +14,12 @@ public record RestaurantDto(
         String phone,
         String imageUrl,
         String currency,
-        List<MenuItemDto> menuItems
+        @JsonIgnoreProperties("restaurant_id")
+        List<CatalogMenuItemDto> menuItems
 ) {
 
 
-    public RestaurantDto(CatalogRestaurantDto restaurant, List<MenuItemDto> menuItems) {
+    public RestaurantDto(CatalogRestaurantDto restaurant, List<CatalogMenuItemDto> menuItems) {
         this(
                 restaurant.id(),
                 restaurant.name(),
