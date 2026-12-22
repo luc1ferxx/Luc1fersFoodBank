@@ -203,6 +203,7 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, the Kafk
 | `onlineorder_ids_worker_id`, `onlineorder_ids_clock_backward_total{outcome}`, `onlineorder_ids_lease_lost_total` | Snowflake order numbers (section 9): the worker id in use (-1 without a lease), clock steps back waited out or refused, leases taken over |
 | `onlineorder_db_routing_reads_total{target,reason}`, `onlineorder_db_replica_lag_seconds{replica}`, `onlineorder_db_replica_routable{replica}` | Read replicas (only with `DATABASE_REPLICA_URLS`; section 11) |
 | `onlineorder_aftersales_refunds_total{outcome}`, `onlineorder_aftersales_cancellations_undercaptured_total`, `onlineorder_aftersales_deadlines_total{trigger,outcome}`, `onlineorder_aftersales_steps_total{action,from,to}`, `onlineorder_aftersales_merchant_decisions_total{decision}` | After-sales refunds, deadlines, case steps and merchant answers (section 12) |
+| `onlineorder_deadlines_oldest_overdue_age_seconds` | How long the oldest due refund, after-sales deadline or order deadline has waited for its poller, 0 when none is past due (section 12) |
 | `onlineorder_security_rate_limit_rejected_total{route}`, `onlineorder_security_rate_limit_store_failure_total{route}` | Requests refused with `429 RATE_LIMITED` per bucket, and requests let through unchecked because the bucket check failed in Redis (fail open; `OnlineOrderRateLimiterFailingOpen`) |
 | `onlineorder_push_streams`, `onlineorder_push_signals_total{topic}`, `onlineorder_push_deliveries_total{topic}`, `onlineorder_push_publish_failures_total`, `onlineorder_push_subscribed` | Push signals (section 13): open streams on the instance, signals published after a commit, signals written to a stream, signals that could not be handed on, 1 while the instance receives the channel's messages (its own probe comes back) |
 
@@ -344,6 +345,7 @@ paid orders reach the merchant inbox within 2 s (section 17).
 | `OnlineOrderRefundGatewaySaturated` | every refund gateway thread was held by a hung call in every 5m window for 10m; no refund is claimed meanwhile (section 12, "A hung gateway") | warning |
 | `OnlineOrderAfterSalesDeadlinesFailing` | after-sales deadlines failed and backed off (`outcome="failed"`) in every 5m window for 15m; their cases stay past their deadline (section 12, "Deadlines") | warning |
 | `OnlineOrderOrderDeadlinesFailing` | order deadlines (accept and payment timeouts) failed to cancel their orders (`onlineorder_fulfilment_timeouts_total{result="failed"}`) in every 5m window for 15m; those orders stay `PAID` or `PLACED` past their timeout (section 12, "Order deadlines") | warning |
+| `OnlineOrderDeadlinesOverdue` | the oldest due refund, after-sales deadline or order deadline has waited over 15 minutes, for 5m: its poller is switched off or stuck, which the alerts on failures do not see, or it cannot get the work done (section 12, "Overdue refunds or deadlines") | warning |
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
 | `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-delay`, `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
 | `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
@@ -1818,13 +1820,15 @@ Kafka on. The Kubernetes overlays do not set it.
 | `onlineorder_aftersales_deadlines_total{trigger,outcome}` | Deadlines the poller handled: `trigger` `merchant_timeout`, `offer_timeout`, `customer_timeout`, `arbitration_timeout` (`none` for a failure on a case whose status has none); `outcome` `fired`, `skipped` (refused, nothing written) or `failed` (rolled back, backs off) |
 | `onlineorder_aftersales_steps_total{action,from,to}` | Committed steps of cases: `action` `open`, `order_cancelled` or the trigger (`merchant_approve`, `customer_withdraw`, `admin_approve_partial`, `refund_succeeded`, ...), `from` `none` for an opening, statuses in lower case |
 | `onlineorder_aftersales_merchant_decisions_total{decision}` | Merchant answers that changed a case: `approved`, `rejected`, `offered` |
+| `onlineorder_deadlines_oldest_overdue_age_seconds` | How long the oldest due refund, after-sales deadline or order deadline has waited for its poller, 0 when none is past due. `OverdueWorkMonitor` reads it from the primary every 30 s on every instance, whether or not the pollers and Kafka are on, so take the maximum, never the sum. NaN before the first read and after a failed one |
 
 Every series is registered by its first increment, so it starts at 1; `OnlineOrderRefundsGivenUp` and
 `OnlineOrderCancellationsUndercaptured` therefore also fire on a series that appeared within their 15-minute window,
 as `OnlineOrderDeadLettersGrowing` does. `OnlineOrderRefundsBackingOff` and `OnlineOrderAfterSalesDeadlinesFailing`
 need back-offs (failed claims, failed deadlines) in every 5-minute window for 15 minutes, so a database blip does not
 raise them. The alerts mark when something happened; a `FAILED` refund stays
-`FAILED` after the alert resolved. Tests are in `alerts.test.yml`.
+`FAILED` after the alert resolved. `OnlineOrderDeadlinesOverdue` reads how long due work has waited instead, so it also
+fires for a poller that does nothing, and it lasts until the work is done. Tests are in `alerts.test.yml`.
 
 ### Runbook
 
@@ -1967,8 +1971,9 @@ WHERE o.status = 'CANCELLED' AND o.total_price > 0
 "After-sales deadline <trigger> of case <id> (order <order>) failed (attempt N); retrying at ...") is tried again after
 `poller.retry-backoff` (30s), with no limit on the tries. Its `deadline_at` does not move, so the customer's and the
 merchant's answers stay refused meanwhile. `OnlineOrderAfterSalesDeadlinesFailing` fires once deadlines have kept
-failing for 15 minutes; a poller that is off or stopped counts nothing, so it raises no alert. A case whose deadline
-passed minutes ago means the poller is off, stopped or keeps failing (the application writes UTC, section 3):
+failing for 15 minutes; a poller that is off or stopped counts nothing there, and `OnlineOrderDeadlinesOverdue` (below)
+fires instead. A case whose deadline passed minutes ago means the poller is off, stopped or keeps failing (the
+application writes UTC, section 3):
 
 ```sql
 SELECT id, order_id, status, deadline_at, deadline_retry_at, deadline_attempts
@@ -1997,7 +2002,39 @@ ORDER BY attempts DESC;
 ```
 
 Fix the cause; the next try fires the deadline, or drops it if the order has moved on meanwhile. A poller that is off
-or stopped counts nothing, so it raises no alert.
+or stopped counts nothing here, and `OnlineOrderDeadlinesOverdue` (next) fires instead.
+
+**Overdue refunds or deadlines** (`OnlineOrderDeadlinesOverdue`). The oldest due refund, after-sales deadline or order
+deadline has waited over 15 minutes. The pollers look every second and any instance's poller can take the work, so a
+healthy age is 0 or a few seconds. Meanwhile refunds are not paid, after-sales cases stay in their status past the
+deadline, or orders nobody accepted or paid are not cancelled. First see which of the four is overdue (UTC, oldest
+first):
+
+```sql
+SELECT 'refund' AS waiting, MIN(next_attempt_at) AS due FROM refunds WHERE status = 'PENDING'
+UNION ALL SELECT 'refund lease', MIN(claimed_until) FROM refunds WHERE status = 'PROCESSING'
+UNION ALL SELECT 'after-sales deadline', MIN(deadline_at) FROM after_sales_cases
+UNION ALL SELECT 'order deadline', MIN(due_at) FROM order_deadlines
+ORDER BY due;
+```
+
+The first three wait for the after-sales poller (thread `after-sales-poller`), the last one for the fulfilment deadline
+poller (thread `fulfilment-deadline-poller`). For that poller, check in this order:
+
+- The switch: `AFTER_SALES_POLLER_ENABLED` or `FULFILMENT_DEADLINE_POLLER_ENABLED`. Unset, it follows `KAFKA_ENABLED`;
+  set, only `true` turns the poller on (`on`, `yes` and `1` leave it off). A poller logs nothing when it starts, so read
+  the setting of the running instances, not their log.
+- The thread's last log line. A failing poll logs "After-sales deadline poll failed; ...", "After-sales refund poll
+  failed; ..." or "Order deadline poll failed; ..." with the exception once, then "... failed N times in a row: ..."
+  every tick, and "... resumed after N failed poll(s)" when it works again. When there is no such line, take a thread
+  dump (section 3): the thread is missing when the poller is off, and its stack shows where it hangs when it is stuck.
+- A single row. An after-sales deadline that keeps failing keeps its `deadline_at`, so one such case is enough
+  ("Deadlines" above; `OnlineOrderAfterSalesDeadlinesFailing` fires too). A refund whose claim fails and an order
+  deadline that fails get a new time with every try and have alerts of their own.
+- The payment gateway. Refunds stay due while hung calls hold every gateway thread ("A hung gateway") or the circuit is
+  open ("Repeated gateway failures").
+
+Once the poller works again it takes the backlog by itself, the oldest first.
 
 **Arbitration queue.** `GET /admin/after-sales` lists `IN_ARBITRATION` cases by default (another status with
 `?status=`, any letter case; 400 for an unknown status), the nearest deadline first. A case nobody arbitrates within

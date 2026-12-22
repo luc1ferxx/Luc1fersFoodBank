@@ -335,7 +335,9 @@ Metrics: `onlineorder.fulfilment.merchant.decisions{decision=accepted|rejected|t
 counts attempts, not orders: with no active rider each listener retry and each DLT replay counts once more. `failed`
 counts tries too: a deadline whose cancel rolled back counts once per try, every `retry-backoff`, until it fires or a
 later event of its order deletes it (`OnlineOrderOrderDeadlinesFailing`, docs/operations.md section 12, "Order
-deadlines").
+deadlines"). A deadline poller that is switched off or stuck counts nothing; the gauge
+`onlineorder.deadlines.oldest_overdue_age`, which covers the after-sales poller too, shows how long the oldest due
+deadline has waited (`OnlineOrderDeadlinesOverdue`, "Overdue refunds or deadlines" in the same section).
 
 Capacity: with Kafka on, the app runs 10 listener containers (the 6 fulfilment listeners, the 2 after-sales listeners on
 `after-sales-events`, notifications, the DLT). At the default concurrency of 3 that is 30 consumer threads, against 6

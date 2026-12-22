@@ -375,6 +375,21 @@ groups:
           summary: Order deadlines keep failing to fire
           description: 'Order deadlines failed to fire {{ $value | humanize }} time(s) in the last 5 minutes and have kept failing for 15 minutes; each is retried every 30s. An ACCEPT deadline''s order stays PAID past its accept timeout, neither cancelled nor refunded, though the merchant can still accept it; a PAYMENT deadline''s order stays PLACED and keeps its stock. The WARN log "Order deadline ... failed (attempt N)" names the orders and has the exception; the query for the failing deadlines is in docs/operations.md section 12, "Order deadlines".'
 
+      # The alerts above count what the pollers do. A poller that is switched off (AFTER_SALES_POLLER_ENABLED,
+      # FULFILMENT_DEADLINE_POLLER_ENABLED) or stuck does nothing and raises none of them, so this one reads how long the
+      # oldest due refund, after-sales deadline or order deadline has waited. The pollers look every second: a healthy
+      # age is 0 or a few seconds, and the 5 minutes let them catch up after the application was down. Refunds that a
+      # hung gateway holds back and an after-sales deadline that keeps failing stay due as well, so it also fires beside
+      # their alerts.
+      - alert: OnlineOrderDeadlinesOverdue
+        expr: max(onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder"}) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Refunds or deadlines are not worked off
+          description: 'The oldest due refund, after-sales deadline or order deadline has waited {{ $value | humanizeDuration }}. Meanwhile refunds are not paid, cases stay in their status past the deadline, or orders past their accept or payment timeout are not cancelled. Check that the after-sales poller and the fulfilment deadline poller are switched on and running; docs/operations.md section 12, "Overdue refunds or deadlines", has the query for what is overdue.'
+
       # A paid order was cancelled with a refund above its captured payment. Its ORDER_CANCELLED case is open, and the
       # refund executor gives its refund up before calling the gateway (OnlineOrderRefundsGivenUp follows). The counter
       # is registered by the first such cancellation, hence the second branch.

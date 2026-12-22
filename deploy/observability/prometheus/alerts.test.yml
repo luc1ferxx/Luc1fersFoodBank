@@ -732,6 +732,42 @@ tests:
         alertname: OnlineOrderOrderDeadlinesFailing
         exp_alerts: []
 
+  # The after-sales poller is switched off and a refund falls due at minute 5. Every instance reads the age from the
+  # same primary, so the alert takes the max; the sum would be over the limit at minute 13.
+  - name: a refund or deadline overdue for 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder", instance="app:8081"}'
+        values: '0x5 60+60x30'
+      - series: 'onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder", instance="app:8082"}'
+        values: '0x5 60+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Refunds or deadlines are not worked off
+              description: 'The oldest due refund, after-sales deadline or order deadline has waited 21m 0s. Meanwhile refunds are not paid, cases stay in their status past the deadline, or orders past their accept or payment timeout are not cancelled. Check that the after-sales poller and the fulfilment deadline poller are switched on and running; docs/operations.md section 12, "Overdue refunds or deadlines", has the query for what is overdue.'
+
+  # The payment gateway hangs for 18 minutes, then the refunds that waited are paid.
+  - name: refunds worked off after 18 minutes raise nothing
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder", instance="app:8081"}'
+        values: '0x5 60+60x17 0x10'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts: []
+
   # onlineorder.aftersales.cancellations.undercaptured has no tags and is registered by the first such cancellation.
   - name: first undercaptured cancellation after a start
     interval: 1m

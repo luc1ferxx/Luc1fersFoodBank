@@ -41,8 +41,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * timeout: it is answered like a login that waited out a lock (StockPostgresIntegrationTests), 503 with Retry-After
  * and no session, and counts no failed attempt, a right and a wrong password alike, whether the account lookup or the
  * login's own update found the pool empty. Nothing else here holds a connection: Kafka and the background jobs are
- * off, the outbox gauges' refresh borrows it for a few short reads every 15 s, and sessions live in the MockMvc session
- * instead of Redis.
+ * off, the outbox and overdue-work gauges borrow it for a few short reads every 15 and 30 s, and sessions live in the
+ * MockMvc session instead of Redis.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +

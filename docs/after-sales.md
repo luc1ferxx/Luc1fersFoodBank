@@ -351,8 +351,9 @@ Metrics (tag values are lower case):
 - `onlineorder.aftersales.cancellations.undercaptured`: automatic refunds whose order total exceeds the capture.
 
 The alerts `OnlineOrderRefundsGivenUp`, `OnlineOrderRefundsBackingOff`, `OnlineOrderRefundGatewaySaturated` and
-`OnlineOrderCancellationsUndercaptured` watch these refunds, and `OnlineOrderAfterSalesDeadlinesFailing` deadlines that
-keep rolling back; [docs/operations.md](operations.md) section 12 has
+`OnlineOrderCancellationsUndercaptured` watch these refunds, `OnlineOrderAfterSalesDeadlinesFailing` deadlines that
+keep rolling back, and `OnlineOrderDeadlinesOverdue` refunds and deadlines that no poller works off, for example because
+it is switched off; [docs/operations.md](operations.md) section 12 has
 their runbook and the V12-V12_4 rollout, and section 16 the connection pool sizing for the after-sales listeners.
 
 

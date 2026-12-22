@@ -45,7 +45,8 @@ The test suite covers:
   clearing the old lines and adding the new one ([cart confirmation](cart-confirmation.md))
 - the measured SELECT count per delivery page on PostgreSQL (`DeliveryPagePostgresTests`), the merchant queue
   plans on 30,000 inbox rows (`MerchantQueueQueryPlanTests`), cursor scope and full waiting count
-- a receipt scan that distinguishes missing rows from a failed probe (`MerchantReceiptMonitorTests`), checkout
+- a receipt scan that distinguishes missing rows from a failed probe (`MerchantReceiptMonitorTests`), the age of the
+  oldest overdue refund or deadline, unknown rather than 0 after a failed read (`OverdueWorkMonitorTests`), checkout
   saturation, slot release and gradual hash worker recovery (`AdaptiveAdmissionTests`)
 - order status transition rules and rollback behavior
 - outbox publish success, retryable failure, max-attempt failure, and admin retry
