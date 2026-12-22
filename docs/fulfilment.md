@@ -310,7 +310,10 @@ duty: a rider does it with `PUT /rider/me/availability`, or an admin who knows t
 `PATCH /admin/riders/{id}` `{"on_duty": true}` (add `"active": true` for a deactivated rider; a newly provisioned rider
 starts off duty, and reactivating alone leaves a rider off duty). Check `GET /admin/riders` for `"active": true,
 "on_duty": true`, then replay the dead letter with `POST /dead-letters/{id}/replay`. A replay before that fails again
-and goes back to the dead-letter topic; a replay after the customer cancelled assigns no rider.
+and goes back to the dead-letter topic; a replay after the customer cancelled assigns no rider. Replay it only while the
+order is still `ACCEPTED` or `PREPARING` (the `message_key` of its `dead_letter_events` row is the order id, and an
+admin can read `GET /orders/{id}/history`). Dispatch does not know when an admin completed an order by hand: it would
+still assign a rider, and only picking up and delivering closes that delivery.
 
 ## Configuration
 

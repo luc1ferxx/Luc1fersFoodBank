@@ -372,7 +372,8 @@ Fulfilment staffing (docs/fulfilment.md "Provisioning merchants and riders"):
   rising means no rider was active and on duty. Get one on duty first: the rider uses `PUT /rider/me/availability`, or
   an admin sets `PATCH /admin/riders/{id}` `{"on_duty": true}` (with `"active": true` for a deactivated rider; new and
   reactivated riders are off duty). Confirm with `GET /admin/riders`, then replay the dead letter; a replay before that
-  fails again.
+  fails again. Replay it only while the order (the dead letter's `message_key`) is still `ACCEPTED` or `PREPARING`:
+  dispatch would still assign a rider to an order an admin completed by hand (docs/fulfilment.md "No rider on duty").
 - Deactivating a rider leaves their open deliveries with them (`active_deliveries` in the response). List them with
   `GET /admin/deliveries?rider_id={id}` and move each with `POST /admin/deliveries/{id}/reassign` `{"rider_id": n}` to
   an active, on-duty rider, or reactivate the rider (an order still `ACCEPTED` can also be cancelled). The moves share
@@ -1325,7 +1326,7 @@ growth without sharding it; the sharding plan, and why it waits, is
 
 ### Monthly partitions (V10)
 
-On PostgreSQL the append-only tables that grow with traffic are range-partitioned by month:
+On PostgreSQL these append-only tables are range-partitioned by month:
 
 | Table | Partition column | Retention | Default |
 | --- | --- | --- | --- |
@@ -1338,7 +1339,9 @@ the time the application writes (`LocalDateTime.now()`, UTC: section 3); `<table
 outside every partition. V10 copies each table into its partitioned replacement with its ids, keys, checks, the
 history's foreign key to `orders` and the indexes, and creates the months that have rows, the current month and the
 next three. H2 keeps plain tables (the `h2` profile deletes rows instead). `outbox_events` is not partitioned yet; it
-is the next candidate (partition by `created_at`, drop published months).
+is the next candidate (partition by `created_at`, drop published months). `order_notifications` is append-only too and
+is neither partitioned nor cleaned up: a completed order leaves about 7 rows, more with a refund request, of about 300
+bytes each with indexes.
 
 What partitioning changes, because a primary key or unique constraint of a partitioned table must contain the
 partition column:
@@ -2063,8 +2066,9 @@ the column change until V12_2 commits. Checkouts and every idempotent command wr
 `chk_refund_claim_failures`, validated by one scan of `refunds` under the `ACCESS EXCLUSIVE` lock of the column change;
 only the refund executor and the admin refund endpoints wait, and `refunds` holds one row per refunded case. **V12_4**
 adds `orders.picked_up_at TIMESTAMP` (nullable, no default: catalog only, a brief `ACCESS EXCLUSIVE` lock on `orders`
-and no rewrite). The order-delivery consumer fills it from `delivery.picked_up` from then on; deliveries picked up
-before the release have none, so a customer who cancels one of those still gets the whole order back. An older pod
+and no rewrite). A pickup fills it in the delivery transaction (docs/fulfilment.md "Pickup and cancellation"); the
+order-delivery consumer fills it from `delivery.picked_up` only for a pickup an older pod recorded. Deliveries picked
+up before the release have none, so a customer who cancels one of those still gets the whole order back. An older pod
 neither writes nor reads the column.
 
 How to run it: time V12 against a restored copy of production first (`SELECT COUNT(*),
@@ -2100,8 +2104,8 @@ response open per signed-in browser tab. After a commit that changes a merchant'
 rider's deliveries or a customer's notifications, the writer publishes a signal without data (with read replicas,
 `DATABASE_REPLICA_MAX_LAG` after the commit, so the read it triggers sees the change on a replica too; section 11),
 and the open streams of that restaurant, rider or customer tell their page to re-read its REST list. The consoles keep polling every 60
-seconds while their stream is open (15 s, or 10 s for refund cases, without it), so everything here degrades to
-polling, never to wrong data.
+seconds while their stream is open (15 s without it). A customer's page reads its refund cases every 10 s with or
+without the stream while one is open or refunding. So everything here degrades to polling, never to wrong data.
 
 ### What runs where
 
