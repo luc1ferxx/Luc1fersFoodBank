@@ -842,7 +842,7 @@ sealed interface RefundGatewayResult {
   after-sales:
     topic: ${KAFKA_AFTER_SALES_TOPIC:after-sales-events}
     merchant-group: ${AFTER_SALES_MERCHANT_GROUP:onlineorder-merchant-aftersales}
-    notification-group: ${AFTER_SALES_NOTIFICATION_GROUP:onlineorder-notification-aftersales}
+    notification-group: ${AFTER_SALES_NOTIFICATION_GROUP:onlineorder-aftersales-notification}
     request-window: ${AFTER_SALES_REQUEST_WINDOW:24h}
     merchant-response-timeout: ${AFTER_SALES_MERCHANT_RESPONSE_TIMEOUT:24h}
     customer-response-timeout: ${AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT:48h}

@@ -997,7 +997,7 @@ class RefundExecutorTests {
         try {
             Assertions.assertEquals(1, oneThread.runDueRefunds());
             Assertions.assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the timed-out call was not interrupted");
-        Assertions.assertEquals(0, rows.get(REFUND_ID).reconciliationAttempts());
+            Assertions.assertEquals(0, rows.get(REFUND_ID).reconciliationAttempts());
             // The first run ends there too: the next refund finds no free thread.
             Mockito.verify(metricsService).recordAfterSalesRefundGatewaySaturated();
             Assertions.assertEquals(0, oneThread.runDueRefunds(), "the only thread is still held");

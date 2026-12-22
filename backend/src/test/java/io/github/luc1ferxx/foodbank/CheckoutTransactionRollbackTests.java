@@ -28,7 +28,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.List;
 
 @SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)

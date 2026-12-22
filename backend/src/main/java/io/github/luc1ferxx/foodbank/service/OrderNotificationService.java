@@ -60,15 +60,15 @@ public class OrderNotificationService {
 
     private static final String CUSTOMER_DECLINE_OFFER_ACTION = "CUSTOMER_DECLINE_OFFER";
 
-    /**
-     * The after-sales event types with a notification of a customer request.
-     */
     private static final Set<String> DELIVERY_NOTICE_TYPES = Set.of(
             FulfilmentEvents.DELIVERY_ASSIGNED,
             FulfilmentEvents.DELIVERY_PICKED_UP,
             FulfilmentEvents.DELIVERY_DELIVERED
     );
 
+    /**
+     * The after-sales event types with a notification of a customer request.
+     */
     private static final Set<String> AFTER_SALES_NOTICE_TYPES = Set.of(
             FulfilmentEvents.AFTER_SALES_CASE_OPENED,
             FulfilmentEvents.AFTER_SALES_OFFER_MADE,

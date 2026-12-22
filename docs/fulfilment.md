@@ -322,10 +322,10 @@ still assign a rider, and only picking up and delivering closes that delivery.
 | `app.fulfilment.accept-timeout-enabled` (`FULFILMENT_ACCEPT_TIMEOUT_ENABLED`) | `true` | Run the accept timeout for staffed restaurants (see the note at the top of this section); switching it off also drops pending accept deadlines without cancelling |
 | `app.fulfilment.accept-timeout` (`FULFILMENT_ACCEPT_TIMEOUT`) | `10m` | Cancel a `PAID` order not accepted in time (`MERCHANT_TIMEOUT`) |
 | `app.fulfilment.payment-timeout` (`FULFILMENT_PAYMENT_TIMEOUT`) | `15m` | Cancel a `PLACED` order not paid in time (`PAYMENT_TIMEOUT`) |
-| `app.fulfilment.deadline-poller.enabled` | follows `app.kafka.enabled` | Run the deadline poller |
-| `app.fulfilment.deadline-poller.interval` | `1s` | Poll interval (timeout precision) |
-| `app.fulfilment.deadline-poller.batch-size` | `100` | Deadlines fired per run, one transaction each |
-| `app.fulfilment.deadline-poller.retry-backoff` | `30s` | Delay before retrying a deadline whose firing failed |
+| `app.fulfilment.deadline-poller.enabled` (`FULFILMENT_DEADLINE_POLLER_ENABLED`) | follows `app.kafka.enabled` | Run the deadline poller |
+| `app.fulfilment.deadline-poller.interval` (`FULFILMENT_DEADLINE_POLL_INTERVAL`) | `1s` | Poll interval (timeout precision) |
+| `app.fulfilment.deadline-poller.batch-size` (`FULFILMENT_DEADLINE_BATCH_SIZE`) | `100` | Deadlines fired per run, one transaction each |
+| `app.fulfilment.deadline-poller.retry-backoff` (`FULFILMENT_DEADLINE_RETRY_BACKOFF`) | `30s` | Delay before retrying a deadline whose firing failed |
 | `app.fulfilment.delivery-topic` (`KAFKA_DELIVERY_TOPIC`) | `delivery-events` | Delivery event topic |
 | `app.fulfilment.merchant-topic` (`KAFKA_MERCHANT_TOPIC`) | `merchant-events` | Merchant event topic (`merchant.order_received`) |
 | `app.fulfilment.*-group` | see the table above | Consumer group per module |

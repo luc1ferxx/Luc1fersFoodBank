@@ -9,7 +9,6 @@ import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventItem;
-import io.github.luc1ferxx.foodbank.model.OrderHistoryItemDto;
 import io.github.luc1ferxx.foodbank.model.OrderNotificationDto;
 import io.github.luc1ferxx.foodbank.push.PushRecipient;
 import io.github.luc1ferxx.foodbank.push.PushSignals;
