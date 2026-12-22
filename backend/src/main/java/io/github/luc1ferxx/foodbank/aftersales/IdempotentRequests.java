@@ -5,7 +5,6 @@ import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.repository.IdempotencyRequestRepository;
 import io.github.luc1ferxx.foodbank.service.IdempotencyKeys;
-import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,15 +32,10 @@ public class IdempotentRequests {
     private static final String SUCCEEDED = "SUCCEEDED";
 
     private final IdempotencyRequestRepository idempotencyRequestRepository;
-    private final IdempotencyRequestInitializer idempotencyRequestInitializer;
 
 
-    public IdempotentRequests(
-            IdempotencyRequestRepository idempotencyRequestRepository,
-            IdempotencyRequestInitializer idempotencyRequestInitializer
-    ) {
+    public IdempotentRequests(IdempotencyRequestRepository idempotencyRequestRepository) {
         this.idempotencyRequestRepository = idempotencyRequestRepository;
-        this.idempotencyRequestInitializer = idempotencyRequestInitializer;
     }
 
 
@@ -65,7 +59,7 @@ public class IdempotentRequests {
             Supplier<Binding> request
     ) {
         LocalDateTime now = LocalDateTime.now();
-        int inserted = idempotencyRequestInitializer.insertIfAbsent(
+        int inserted = idempotencyRequestRepository.insertIfAbsent(
                 customerId,
                 scope,
                 idempotencyKey,

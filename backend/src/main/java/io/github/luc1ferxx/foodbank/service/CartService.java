@@ -62,7 +62,6 @@ public class CartService {
 
     private final CartRepository cartRepository;
     private final IdempotencyRequestRepository idempotencyRequestRepository;
-    private final IdempotencyRequestInitializer idempotencyRequestInitializer;
     private final MenuItemRepository menuItemRepository;
     private final OrderItemRepository orderItemRepository;
     private final CartItemQuantityUpdater cartItemQuantityUpdater;
@@ -78,7 +77,6 @@ public class CartService {
     public CartService(
             CartRepository cartRepository,
             IdempotencyRequestRepository idempotencyRequestRepository,
-            IdempotencyRequestInitializer idempotencyRequestInitializer,
             MenuItemRepository menuItemRepository,
             OrderItemRepository orderItemRepository,
             CartItemQuantityUpdater cartItemQuantityUpdater,
@@ -92,7 +90,6 @@ public class CartService {
     ) {
         this.cartRepository = cartRepository;
         this.idempotencyRequestRepository = idempotencyRequestRepository;
-        this.idempotencyRequestInitializer = idempotencyRequestInitializer;
         this.menuItemRepository = menuItemRepository;
         this.orderItemRepository = orderItemRepository;
         this.cartItemQuantityUpdater = cartItemQuantityUpdater;
@@ -138,7 +135,7 @@ public class CartService {
                     cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
             LocalDateTime now = LocalDateTime.now();
             // Recorded as done before the add: the cart lock queues the customer's adds, and a failed one rolls this back.
-            if (idempotencyRequestInitializer.insertIfAbsent(
+            if (idempotencyRequestRepository.insertIfAbsent(
                     customerId, CART_ADD_SCOPE, key, hash, IDEMPOTENCY_STATUS_SUCCEEDED, now, now) == 0) {
                 IdempotencyRequestEntity request = idempotencyRequestRepository
                         .lockByCustomerIdAndScopeAndIdempotencyKey(customerId, CART_ADD_SCOPE, key);
@@ -352,7 +349,7 @@ public class CartService {
 
     private IdempotencyRequestEntity claimRequest(long customerId, String scope, String key, String hash) {
         LocalDateTime now = LocalDateTime.now();
-        idempotencyRequestInitializer.insertIfAbsent(
+        idempotencyRequestRepository.insertIfAbsent(
                 customerId, scope, key, hash, IDEMPOTENCY_STATUS_PROCESSING, now, now);
         IdempotencyRequestEntity request = idempotencyRequestRepository.lockByCustomerIdAndScopeAndIdempotencyKey(
                 customerId, scope, key);

@@ -30,7 +30,7 @@ import java.util.TreeSet;
  * The operator procedures of docs/operations.md section 7, run against PostgreSQL:
  * <ul>
  *     <li>the online widen-and-swap of a large table's keys ahead of V7, for orders (a key that other tables reference)
- *     and idempotency_requests (a unique constraint that checkout uses as its ON CONFLICT target), checked with the
+ *     and idempotency_requests (a unique constraint that checkout's ON CONFLICT relies on), checked with the
  *     db/ops/key_dependents.sql inventory: every constraint and index is back under its name and definition, and V7
  *     then skips the swapped columns;</li>
  *     <li>db/ops/repair_order_history.sql, which records what pods of an older version changed while V7_1 rolled out.</li>
@@ -184,7 +184,7 @@ class SchemaRolloutPostgresTests {
                     SELECT data_type FROM information_schema.columns
                     WHERE table_name = 'orders' AND column_name IN ('id', 'customer_id', 'restaurant_id')
                     """));
-            // The checkout ON CONFLICT target is back: a repeat of a key is absorbed, not a second row or an error.
+            // The keys' unique constraint is back: a repeat of a key is absorbed, not a second row or an error.
             Assertions.assertEquals(1, insertIdempotencyRequest(statement, "checkout:after"));
             Assertions.assertEquals(0, insertIdempotencyRequest(statement, "checkout:after"));
             Assertions.assertEquals(0, insertIdempotencyRequest(statement, "checkout:during"));
@@ -416,7 +416,8 @@ class SchemaRolloutPostgresTests {
 
 
     /**
-     * IdempotencyRequestRepository.insertIfAbsent's statement.
+     * IdempotencyRequestRepository.insertIfAbsent's statement with its target named, so that it fails when the swap has
+     * lost uq_idempotency_request instead of inserting a second row.
      */
     private static int insertIdempotencyRequest(Statement statement, String key) throws SQLException {
         return statement.executeUpdate("""

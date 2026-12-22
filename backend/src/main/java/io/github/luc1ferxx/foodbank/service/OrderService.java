@@ -89,7 +89,6 @@ public class OrderService implements OrderLifecycleCommands {
 
     private final ApplicationMetricsService metricsService;
     private final IdempotencyRequestRepository idempotencyRequestRepository;
-    private final IdempotencyRequestInitializer idempotencyRequestInitializer;
     private final OrderEventOutboxService orderEventOutboxService;
     private final OrderRepository orderRepository;
     private final OrderHistoryItemRepository orderHistoryItemRepository;
@@ -106,7 +105,6 @@ public class OrderService implements OrderLifecycleCommands {
             OrderEventOutboxService orderEventOutboxService,
             ApplicationMetricsService metricsService,
             IdempotencyRequestRepository idempotencyRequestRepository,
-            IdempotencyRequestInitializer idempotencyRequestInitializer,
             OrderStatusHistoryService orderStatusHistoryService,
             AuditLogService auditLogService,
             CancellationRefunds cancellationRefunds,
@@ -118,7 +116,6 @@ public class OrderService implements OrderLifecycleCommands {
         this.orderEventOutboxService = orderEventOutboxService;
         this.metricsService = metricsService;
         this.idempotencyRequestRepository = idempotencyRequestRepository;
-        this.idempotencyRequestInitializer = idempotencyRequestInitializer;
         this.orderStatusHistoryService = orderStatusHistoryService;
         this.auditLogService = auditLogService;
         this.cancellationRefunds = cancellationRefunds;
@@ -259,7 +256,7 @@ public class OrderService implements OrderLifecycleCommands {
             Supplier<OrderDto> operation
     ) {
         LocalDateTime now = LocalDateTime.now();
-        int inserted = idempotencyRequestInitializer.insertIfAbsent(
+        int inserted = idempotencyRequestRepository.insertIfAbsent(
                 actorCustomerId,
                 scope,
                 idempotencyKey,

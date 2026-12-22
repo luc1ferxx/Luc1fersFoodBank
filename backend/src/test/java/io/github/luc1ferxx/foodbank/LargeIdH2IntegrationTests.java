@@ -29,12 +29,6 @@ class LargeIdH2IntegrationTests extends AbstractLargeIdIntegrationTests {
 
 
     @Override
-    boolean runsNotificationConsumer() {
-        return false;
-    }
-
-
-    @Override
     List<String> narrowKeyGenerators() {
         return jdbcTemplate.queryForList("""
                 SELECT LOWER(table_name)

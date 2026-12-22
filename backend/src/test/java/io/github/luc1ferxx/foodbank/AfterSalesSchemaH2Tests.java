@@ -23,10 +23,4 @@ class AfterSalesSchemaH2Tests extends AbstractAfterSalesSchemaTests {
         registry.add("app.cleanup.enabled", () -> "false");
         registry.add("app.security.rate-limit.enabled", () -> "false");
     }
-
-
-    @Override
-    boolean parsesOnConflictTarget() {
-        return false;
-    }
 }

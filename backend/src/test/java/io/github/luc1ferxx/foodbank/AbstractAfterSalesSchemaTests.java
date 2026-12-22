@@ -79,15 +79,6 @@ abstract class AbstractAfterSalesSchemaTests {
     private OrderNotificationRepository orderNotificationRepository;
 
 
-    /**
-     * Whether this database parses {@code INSERT ... ON CONFLICT (columns) DO NOTHING}, the notification insert. H2
-     * only parses the target-less form; the notification consumers do not run in the h2 profile.
-     */
-    boolean parsesOnConflictTarget() {
-        return true;
-    }
-
-
     @Test
     void orderPayments_shouldKeepOneCapturedNonNegativePaymentPerOrderThatOutlivesNoOrder() {
         Order order = order("COMPLETED", "20.00");
@@ -304,15 +295,11 @@ abstract class AbstractAfterSalesSchemaTests {
         Order order = order("PAID", "20.00");
         LocalDateTime now = LocalDateTime.now();
 
-        if (parsesOnConflictTarget()) {
-            // The order and delivery notification insert: the empty scope, one per order and event type.
-            Assertions.assertEquals(1, orderNotificationRepository.insertIfAbsent(order.id(), order.customerId(),
-                    "order.paid", "Payment confirmed", "Paid.", now));
-            Assertions.assertEquals(0, orderNotificationRepository.insertIfAbsent(order.id(), order.customerId(),
-                    "order.paid", "Payment confirmed", "Paid again.", now));
-        } else {
-            insert("order_notifications", notification(order, "order.paid"));
-        }
+        // The order and delivery notification insert: the empty scope, one per order and event type.
+        Assertions.assertEquals(1, orderNotificationRepository.insertIfAbsent(order.id(), order.customerId(),
+                "order.paid", "", "Payment confirmed", "Paid.", now));
+        Assertions.assertEquals(0, orderNotificationRepository.insertIfAbsent(order.id(), order.customerId(),
+                "order.paid", "", "Payment confirmed", "Paid again.", now));
         Assertions.assertEquals(List.of(""), jdbcTemplate.queryForList(
                 "SELECT dedup_scope FROM order_notifications WHERE order_id = ?", String.class, order.id()));
         assertRejected("a second notification of an event in the empty scope",

@@ -359,7 +359,7 @@ class AfterSalesNotificationServiceTests {
 
         Mockito.verify(processedEventService, Mockito.times(2)).markIfUnseen(
                 AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, opened);
-        Mockito.verify(orderNotificationRepository, Mockito.times(1)).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository, Mockito.times(1)).insertIfAbsent(
                 Mockito.anyLong(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.anyString(), Mockito.any(LocalDateTime.class));
     }
@@ -387,7 +387,7 @@ class AfterSalesNotificationServiceTests {
         ArgumentCaptor<String> eventTypes = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> scopes = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
-        Mockito.verify(orderNotificationRepository, Mockito.times(3)).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository, Mockito.times(3)).insertIfAbsent(
                 Mockito.eq(ORDER_ID), Mockito.eq(CUSTOMER_ID), eventTypes.capture(), scopes.capture(),
                 Mockito.anyString(), messages.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertEquals(List.of(
@@ -411,7 +411,7 @@ class AfterSalesNotificationServiceTests {
 
         Mockito.verify(orderRepository).findOrderNoById(ORDER_ID);
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        Mockito.verify(orderNotificationRepository).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
                 Mockito.eq(ORDER_ID), Mockito.eq(CUSTOMER_ID), Mockito.anyString(), Mockito.eq("case:501"),
                 Mockito.anyString(), message.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertTrue(message.getValue().contains("for order #1001 "), message.getValue());
@@ -435,7 +435,7 @@ class AfterSalesNotificationServiceTests {
 
 
     private void assertNotified(String eventType, String scope, String title, String message) {
-        Mockito.verify(orderNotificationRepository).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
                 Mockito.eq(ORDER_ID),
                 Mockito.eq(CUSTOMER_ID),
                 Mockito.eq(eventType),

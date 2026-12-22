@@ -25,7 +25,6 @@ import io.github.luc1ferxx.foodbank.repository.OrderHistoryItemRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import io.github.luc1ferxx.foodbank.service.AfterSalesMerchantCommands;
 import io.github.luc1ferxx.foodbank.service.CancellationRefunds;
-import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import io.github.luc1ferxx.foodbank.service.OrderEventOutboxService;
 import io.github.luc1ferxx.foodbank.service.OrderService;
 import io.github.luc1ferxx.foodbank.service.OrderStatusHistoryService;
@@ -75,9 +74,6 @@ class OrderLifecycleCommandsTests {
     private IdempotencyRequestRepository idempotencyRequestRepository;
 
     @Mock
-    private IdempotencyRequestInitializer idempotencyRequestInitializer;
-
-    @Mock
     private ApplicationMetricsService metricsService;
 
     @Mock
@@ -106,7 +102,6 @@ class OrderLifecycleCommandsTests {
                 orderEventOutboxService,
                 metricsService,
                 idempotencyRequestRepository,
-                idempotencyRequestInitializer,
                 orderStatusHistoryService,
                 auditLogService,
                 cancellationRefunds,
@@ -960,7 +955,7 @@ class OrderLifecycleCommandsTests {
      */
     private void stubFirstIdempotentAttempt(Long actorCustomerId, String key) {
         AtomicReference<String> insertedHash = new AtomicReference<>();
-        Mockito.when(idempotencyRequestInitializer.insertIfAbsent(
+        Mockito.when(idempotencyRequestRepository.insertIfAbsent(
                 Mockito.eq(actorCustomerId), Mockito.anyString(), Mockito.eq(key), Mockito.anyString(),
                 Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any()
         )).thenAnswer(invocation -> {

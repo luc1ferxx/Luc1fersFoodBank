@@ -1033,12 +1033,20 @@ changes, and when, is lost. `SchemaRolloutPostgresTests` runs it against Postgre
 Widen a large table online, one table at a time, before the release; V7 then skips its columns (it only widens
 columns that are still `integer`, and the sequence). The procedure drops and recreates every constraint and index on
 the swapped columns: PostgreSQL drops each index and constraint that involves a column when the column is dropped,
-and the code depends on them. Without them checkout and add-to-cart fail ("there is no unique or exclusion constraint
-matching the ON CONFLICT specification" for `uq_idempotency_request` and `uk_order_item_cart_menu`), and the
-fulfilment consumers' target-less `ON CONFLICT DO NOTHING` silently inserts duplicates (`uq_delivery_order`: a
-redelivered `order.accepted` would assign a second rider; also `uq_merchant_order_order`,
-`uq_order_deadline_order_type`, `dispatch_orders_pkey`, `uq_notification_order_event`). `SchemaRolloutPostgresTests`
-runs the procedure for `orders` (a key other tables reference) and `idempotency_requests` (an `ON CONFLICT` target).
+and the code depends on them. A missing `uk_order_item_cart_menu` shows at once: add-to-cart fails ("there is no unique
+or exclusion constraint matching the ON CONFLICT specification"). The ones below do not: their inserts use a
+target-less `ON CONFLICT DO NOTHING`, which silently inserts a duplicate when the constraint is gone.
+
+- `uq_idempotency_request`: the first request with an `Idempotency-Key` works; only its repeat goes wrong. A repeated
+  checkout, order command or after-sales command finds two rows for its key, answers `500` and is rolled back, so a
+  replayed paid checkout creates no second order. A repeated add to the cart is refused with `409 CART_CHANGED`, or
+  adds the dish again when the client sent no cart version.
+- `uq_delivery_order` (a redelivered `order.accepted` would assign a second rider), `uq_merchant_order_order`,
+  `uq_order_deadline_order_type`, `dispatch_orders_pkey` and `uq_notification_order_event`: the consumers' inserts.
+
+So a checkout that works after the swap proves nothing. Compare the constraints with the inventory query
+`backend/src/main/resources/db/ops/key_dependents.sql` (steps 0 and 4). `SchemaRolloutPostgresTests` runs the procedure
+for `orders` (a key other tables reference) and `idempotency_requests` (a unique constraint an insert relies on).
 
 0. Inventory: `psql -X -A -t -v ON_ERROR_STOP=1 -f backend/src/main/resources/db/ops/key_dependents.sql > before.txt`
    lists every constraint and index on a key column with its definition. The ones that matter for a table are its own
@@ -1083,8 +1091,10 @@ runs the procedure for `orders` (a key other tables reference) and `idempotency_
    for one (`SELECT pid, query FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'`; the query names the
    table) and end it with `SELECT pg_cancel_backend(<pid>)`.
 4. `ALTER TABLE ... VALIDATE CONSTRAINT` each of those foreign keys (no write lock). Run the inventory again into
-   `after.txt`: `diff before.txt after.txt` must print nothing, which also proves that the `ON CONFLICT` targets are
-   back. Then drop the old columns.
+   `after.txt`: `diff before.txt after.txt` must print nothing. Do not skip this: it is what proves that the unique
+   constraints above are back, such as
+   `idempotency_requests|constraint|uq_idempotency_request|UNIQUE (customer_id, scope, idempotency_key)`. Then drop the
+   old columns.
 
 ## 8. Event contracts and per-aggregate order (V9-V9_2, V13, V14)
 

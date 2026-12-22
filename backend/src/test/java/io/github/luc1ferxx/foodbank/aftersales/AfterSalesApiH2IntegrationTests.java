@@ -9,8 +9,8 @@ import org.springframework.test.context.DynamicPropertySource;
 
 
 /**
- * The customer's after-sales API on H2 (the {@code h2} profile): the same migrations, the H2 idempotency initializer
- * and outbox sequence allocator, and the same answers as on PostgreSQL.
+ * The customer's after-sales API on H2 (the {@code h2} profile): the same migrations, the H2 outbox sequence allocator
+ * and the same answers as on PostgreSQL.
  */
 @SpringBootTest(properties = {
         // Sessions live in the MockMvc session instead of Redis.

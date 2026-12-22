@@ -192,7 +192,6 @@ class PushPublishIntegrationTests {
         long customerId = customerService.getCustomerByEmail("demo@example.com").id();
         RecordingChannel customer = openStream(PushRecipient.customer(customerId));
         long orderId = insertOrder(customerId, "PAID");
-        // The after-sales notices insert with a target-less ON CONFLICT, which H2 runs too.
         AfterSalesEventEnvelope opened = afterSalesEvent(NEXT_ORDER_ID.incrementAndGet(), orderId);
 
         transactionTemplate.executeWithoutResult(status -> orderNotificationService.recordAfterSalesEvent(opened));

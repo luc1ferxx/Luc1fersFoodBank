@@ -4,7 +4,6 @@ package io.github.luc1ferxx.foodbank.aftersales;
 import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.repository.IdempotencyRequestRepository;
-import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,9 +40,6 @@ class IdempotentRequestsTests {
     @Mock
     private IdempotencyRequestRepository repository;
 
-    @Mock
-    private IdempotencyRequestInitializer initializer;
-
     private IdempotentRequests requests;
 
     private final AtomicInteger runs = new AtomicInteger();
@@ -51,7 +47,7 @@ class IdempotentRequestsTests {
 
     @BeforeEach
     void setup() {
-        requests = new IdempotentRequests(repository, initializer);
+        requests = new IdempotentRequests(repository);
     }
 
 
@@ -63,8 +59,8 @@ class IdempotentRequestsTests {
 
         Assertions.assertEquals(501L, caseId);
         Assertions.assertEquals(1, runs.get());
-        InOrder order = Mockito.inOrder(initializer, repository);
-        order.verify(initializer).insertIfAbsent(Mockito.eq(CUSTOMER_ID), Mockito.eq(SCOPE), Mockito.eq(KEY),
+        InOrder order = Mockito.inOrder(repository);
+        order.verify(repository).insertIfAbsent(Mockito.eq(CUSTOMER_ID), Mockito.eq(SCOPE), Mockito.eq(KEY),
                 Mockito.eq(HASH), Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any());
         order.verify(repository).lockByCustomerIdAndScopeAndIdempotencyKey(CUSTOMER_ID, SCOPE, KEY);
         order.verify(repository).markSucceededWithCase(Mockito.eq(9L), Mockito.eq("SUCCEEDED"), Mockito.eq(1001L),
@@ -127,7 +123,7 @@ class IdempotentRequestsTests {
 
 
     private void stubStored(int inserted, IdempotencyRequestEntity stored) {
-        Mockito.when(initializer.insertIfAbsent(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+        Mockito.when(repository.insertIfAbsent(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(inserted);
         Mockito.when(repository.lockByCustomerIdAndScopeAndIdempotencyKey(CUSTOMER_ID, SCOPE, KEY)).thenReturn(stored);
     }

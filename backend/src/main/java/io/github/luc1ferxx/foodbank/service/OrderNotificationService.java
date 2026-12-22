@@ -139,6 +139,7 @@ public class OrderNotificationService {
                 event.aggregateId(),
                 data.customerId(),
                 event.eventType(),
+                "",
                 buildTitle(event),
                 buildMessage(event, orderNumber(event.aggregateId()), event.aggregateId()),
                 LocalDateTime.now()
@@ -182,6 +183,7 @@ public class OrderNotificationService {
                 data.orderId(),
                 data.customerId(),
                 event.eventType(),
+                "",
                 title,
                 message,
                 LocalDateTime.now()
@@ -234,7 +236,7 @@ public class OrderNotificationService {
         if (notice.isEmpty()) {
             return;
         }
-        int inserted = orderNotificationRepository.insertIfAbsentInScope(
+        int inserted = orderNotificationRepository.insertIfAbsent(
                 data.orderId(),
                 data.customerId(),
                 eventType,
