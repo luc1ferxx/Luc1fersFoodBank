@@ -252,6 +252,66 @@ describe("cart and checkout", () => {
     expect(await screen.findByRole("button", { name: "Pay $12.78" })).toBeInTheDocument();
   });
 
+  describe("a double click", () => {
+    /** The browser sends the second click to whatever the first one has put under the pointer. */
+    async function doubleClick(first: HTMLElement, underThePointer: () => Promise<HTMLElement>) {
+      fireEvent.click(first, { detail: 1 });
+      fireEvent.click(await underThePointer(), { detail: 2 });
+      await flushPromises();
+    }
+    const cardButton = (name: string) => within(menuCard("Whopper")).findByRole("button", { name });
+
+    it.each(["Decrease Whopper", "Increase Whopper"])(
+      "on Add to cart adds one portion when the second click lands on %s",
+      async (name) => {
+        const backend = installFakeBackend({ user: demoUser });
+        renderApp();
+        await screen.findByText("Whopper");
+        const add = await cardButton("Add to cart");
+        await waitFor(() => expect(add).toBeEnabled());
+
+        await doubleClick(add, () => cardButton(name));
+        expect(within(menuCard("Whopper")).getByText("1")).toBeInTheDocument();
+        expect(backend.calls.filter((call) => call.method !== "GET")).toHaveLength(1);
+      },
+    );
+
+    it("on - takes two portions away, and does not add the last one again", async () => {
+      installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+      renderApp();
+      const cartOf = (count: number) => screen.findByRole("button", { name: `Cart (${count})` });
+
+      await cartOf(2);
+      await doubleClick(await cardButton("Decrease Whopper"), async () => {
+        await cartOf(1);
+        return cardButton("Decrease Whopper");
+      });
+      await cartOf(0);
+
+      fireEvent.click(await cardButton("Add to cart"), { detail: 1 });
+      await doubleClick(await cardButton("Decrease Whopper"), () => cardButton("Add to cart"));
+      expect(await cartOf(0)).toBeInTheDocument();
+    });
+
+    it("on Remove takes one line out when the second click lands on the next line", async () => {
+      const friesLine = {
+        ...whopperLine,
+        order_item_id: 502,
+        menu_item_id: 11,
+        menu_item_name: "Fries",
+      };
+      const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine, friesLine] });
+      renderApp();
+
+      await doubleClick(await screen.findByRole("button", { name: "Remove Whopper" }), async () => {
+        await screen.findByRole("button", { name: "Cart (2)" });
+        return screen.getByRole("button", { name: "Remove Fries" });
+      });
+      expect(screen.getByRole("button", { name: "Remove Fries" })).toBeInTheDocument();
+      expect(backend.calls.filter((call) => call.method !== "GET")).toHaveLength(1);
+    });
+  });
+
   it.each([
     { where: "a menu card", method: "POST", path: "/cart" },
     { where: "a cart line", method: "PUT", path: "/cart/items/501" },
