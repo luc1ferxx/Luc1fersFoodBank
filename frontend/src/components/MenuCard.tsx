@@ -1,5 +1,6 @@
 import type { MenuItem } from "../api/dto";
 import { formatMoney } from "../lib/format";
+import { ignoreHeldEnter } from "../lib/heldKey";
 import { Alert } from "./Alert";
 import { MediaImage } from "./MediaImage";
 
@@ -47,6 +48,7 @@ export function MenuCard({
             className={stepping ? "stepper" : undefined}
             role={stepping ? "group" : undefined}
             aria-label={stepping ? `${item.name} quantity` : undefined}
+            onKeyDown={ignoreHeldEnter}
           >
             {stepping ? (
               <>

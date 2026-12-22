@@ -103,6 +103,14 @@ describe("rider console", () => {
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(screen.getByRole("switch", { name: "On duty" })).toBeChecked());
     expect(screen.queryByRole("alert")).toBeNull();
+
+    // An admin takes the rider off duty later: the old error does not come back.
+    if (backend.state.riderProfile) {
+      backend.state.riderProfile.on_duty = false;
+    }
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "On duty" })).not.toBeChecked());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("picks up and delivers an assigned delivery", async () => {

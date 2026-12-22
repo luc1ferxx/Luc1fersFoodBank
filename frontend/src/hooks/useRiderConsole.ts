@@ -8,7 +8,7 @@ import {
   markDeliveryPickedUp,
   updateRiderAvailability,
 } from "../api/endpoints";
-import { type CommandFailure, commandFailure, failureCopy } from "../lib/commandFailure";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -58,6 +58,13 @@ export function useRiderConsole() {
   const deliveries = useLiveResource(filter, fetchDeliveries, "Unable to load your deliveries.");
   const { reload: reloadProfile, applyAndReload: applyProfile } = profile;
   const { reload: reloadDeliveries, applyAndReload: applyDeliveries } = deliveries;
+  // The change went through after all. Forgotten, not just hidden: the switch may come back.
+  if (
+    availabilityFailure?.sentFrom &&
+    availabilityFailure.sentFrom !== String(profile.data?.on_duty)
+  ) {
+    setAvailabilityFailure(undefined);
+  }
   const forbidden = profile.errorStatus === FORBIDDEN || deliveries.errorStatus === FORBIDDEN;
 
   const reloadAll = useCallback(() => {
@@ -153,7 +160,7 @@ export function useRiderConsole() {
     forbidden,
     profileError: profile.errorStatus === FORBIDDEN ? "" : profile.error,
     availabilityPending,
-    availabilityError: failureCopy(availabilityFailure, String(profile.data?.on_duty)),
+    availabilityError: availabilityFailure?.message ?? "",
     setOnDuty,
     filter,
     setFilter,

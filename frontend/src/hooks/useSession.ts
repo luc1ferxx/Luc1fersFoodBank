@@ -122,9 +122,10 @@ export function useSession() {
     let current = true;
     const recheck = () => {
       if (document.visibilityState === "visible") {
-        getCurrentUser().then(
+        const signal = nextSessionSignal();
+        getCurrentUser({ signal }).then(
           (user) => {
-            if (current && user.email !== email) {
+            if (current && !signal.aborted && user.email !== email) {
               dispatch({ type: "restored", user });
             }
           },
@@ -138,7 +139,7 @@ export function useSession() {
       current = false;
       document.removeEventListener("visibilitychange", recheck);
     };
-  }, [email, pending]);
+  }, [email, pending, nextSessionSignal]);
 
   // Any protected request that comes back 401 means the server-side session is gone.
   useEffect(() => onUnauthorized(() => dispatch({ type: "expired" })), []);

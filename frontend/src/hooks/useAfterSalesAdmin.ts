@@ -15,7 +15,7 @@ import {
   getAdminRefunds,
   retryRefund as retryRefundRequest,
 } from "../api/endpoints";
-import { type CommandFailure, commandFailure, failureCopy } from "../lib/commandFailure";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy, formatMoney } from "../lib/format";
 import { amountInputRule, isPartialAmount, parseAmountInput } from "../lib/forms";
 import { AFTER_SALES_STATUS_LABELS } from "../lib/labels";
@@ -69,11 +69,14 @@ export function useAfterSalesAdmin() {
     refundId: number;
     failure: CommandFailure;
   }>();
-  // A refund that a read no longer lists as FAILED was retried after all: only a refusal (409) still shows.
-  const refundCopy = failureCopy(
-    refundFailure?.failure,
-    refunds.data?.some((refund) => refund.id === refundFailure?.refundId) ? "FAILED" : "",
-  );
+  // A refund that a read no longer lists as FAILED was retried after all: only a refusal (409) stays.
+  // Forgotten, not just hidden: the refund may fail again.
+  if (
+    refundFailure?.failure.sentFrom &&
+    !refunds.data?.some((refund) => refund.id === refundFailure.refundId)
+  ) {
+    setRefundFailure(undefined);
+  }
   // The status of the list on screen, for the reads that keep it (`loadQueue()`).
   const statusRef = useRef<AfterSalesStatus>("IN_ARBITRATION");
   // The case whose details are on screen or loading, for the answers that may replace them.
@@ -321,7 +324,9 @@ export function useAfterSalesAdmin() {
     arbitrateErrors,
     notice,
     retrying,
-    refundError: refundCopy && `Refund #${refundFailure?.refundId}: ${refundCopy}`,
+    refundError: refundFailure
+      ? `Refund #${refundFailure.refundId}: ${refundFailure.failure.message}`
+      : "",
     loadQueue,
     select,
     loadRefunds,

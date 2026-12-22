@@ -116,6 +116,25 @@ describe("the browser's other tabs, which share the session", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("drops the late answer of an older check", async () => {
+    const backend = installFakeBackend({ user: customerUser });
+    renderApp();
+    await isSignedIn("Casey");
+    const slow = deferred();
+
+    // The other tab is the merchant's for a moment, and this check is slow; the next one is quick.
+    backend.on("GET", "/me", () => slow.promise);
+    visitAnotherTab();
+    visitAnotherTab();
+    await waitFor(() => expect(backend.callsTo("GET", "/me")).toHaveLength(3));
+    await act(async () => {
+      slow.resolve(json(merchantUser));
+      await slow.promise;
+    });
+    await flushPromises();
+    expect(await isSignedIn("Casey")).toBeInTheDocument();
+  });
+
   it("drops a check that answers during a sign-out", async () => {
     const backend = installFakeBackend({ user: customerUser });
     const user = renderApp();

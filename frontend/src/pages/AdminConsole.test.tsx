@@ -212,6 +212,18 @@ describe("admin console: merchant accounts", () => {
       }),
     ).toBeVisible();
     expect(within(section).queryByRole("alert")).toBeNull();
+
+    // Somebody activates the account again: the old error does not come back.
+    backend.state.merchantAccounts.forEach((account) => {
+      account.active = true;
+    });
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(section).findByRole("button", {
+        name: "Deactivate merchant.burgerbarn@example.com",
+      }),
+    ).toBeVisible();
+    expect(within(section).queryByRole("alert")).toBeNull();
   });
 });
 
@@ -731,6 +743,15 @@ describe("admin console: after-sales", () => {
 
     await user.click(within(section).getByRole("button", { name: "Refresh" }));
     expect(await within(failed).findByText("No failed refunds.")).toBeVisible();
+    expect(within(failed).queryByRole("alert")).toBeNull();
+
+    // The gateway refuses that try as well: the old error does not come back.
+    const refund = backend.state.afterSalesCases[0]?.refund;
+    if (refund) {
+      refund.status = "FAILED";
+    }
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(await within(failed).findByRole("button", { name: "Retry refund #906" })).toBeVisible();
     expect(within(failed).queryByRole("alert")).toBeNull();
   });
 

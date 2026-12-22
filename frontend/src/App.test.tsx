@@ -291,6 +291,9 @@ describe("cart and checkout", () => {
       expect(more).toHaveFocus();
       await user.keyboard("{Enter}");
       expect(await screen.findByRole("button", { name: "Pay $25.56" })).toBeInTheDocument();
+
+      // Holding the key down is one press, not another portion after every answer.
+      expect(fireEvent.keyDown(more, { key: "Enter", repeat: true })).toBe(false);
     },
   );
 
@@ -1835,10 +1838,15 @@ describe("admin console order tools", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
+    // That one succeeded, so the same status again is a new command, not its retry.
+    await user.click(screen.getByRole("button", { name: "Update status" }));
+    await waitFor(() => expect(backend.callsTo("PATCH", "/orders/7/status")).toHaveLength(4));
+
     const calls = backend.callsTo("PATCH", "/orders/7/status");
     expect(calls.map(requestJson)).toEqual([
       { status: "ACCEPTED" },
       { status: "ACCEPTED" },
+      { status: "PREPARING" },
       { status: "PREPARING" },
     ]);
     const keys = idempotencyKeys(calls);
@@ -1846,6 +1854,8 @@ describe("admin console order tools", () => {
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).toEqual(expect.any(String));
     expect(keys[2]).not.toBe(keys[0]);
+    expect(keys[3]).toEqual(expect.any(String));
+    expect(keys[3]).not.toBe(keys[2]);
   });
 });
 
