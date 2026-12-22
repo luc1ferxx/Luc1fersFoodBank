@@ -2825,7 +2825,9 @@ A restored database goes back to an earlier moment, the restore point, while Kaf
 the events, sessions and prices of the minutes that are lost. The restore point in the commands is 2026-12-22 10:00 UTC:
 the recovery target, or the moment `pg_dump` started.
 
-1. Stop all pods, because a running one keeps writing and consuming:
+1. Save the pods' logs if nothing else keeps them, because step 9 reads them and they go with the pods:
+   `kubectl -n <ns> logs -l app.kubernetes.io/name=onlineorder --tail=-1 > lost-pods.log`.
+   Then stop all pods, because a running one keeps writing and consuming:
    `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
    `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`.
 2. Save the order events since the restore point, because no table names the lost orders and the topic deletes its
@@ -2927,20 +2929,23 @@ the recovery target, or the moment `pg_dump` started.
    ```
 9. Settle what was lost:
    `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .aggregate_id] | @tsv' lost-events.jsonl | sort`
-   lists it, the order id last. The backup can have the orders of lines from before the restore point: look them up. For
-   the lines from after it:
-   - An order with a line of sequence 1, its first event, is gone. If that is `order.paid`, its customer has paid. If it
-     was cancelled as well, the money may be back already: the log line `Refund ... of case ... (order ...) succeeded`
-     names the case, and so the refund key to look for in the provider's list.
-   - An order that step 6 printed was cancelled, unless it is `COMPLETED` or has an `order.completed` line: cancel it
-     again, whatever its other lines say.
-   - Any other order has to go through the steps of its lines again. Begin with the `order.accepted` lines: these orders
-     wait for their restaurant again and are cancelled when the moved deadline passes. One that was marked as paid in
-     these minutes but that the start cancelled (step 5) has to be placed again first.
+   lists it, the order id last. The backup can have the orders of lines from before the restore point: look them up. Of
+   the lines from after it, one of sequence 1 is the first event of its order, so this order is gone. The others exist.
+   In this order:
+   - Cancel again, right after the start, each order that step 6 printed, whatever its lines say and also without any,
+     unless it is `COMPLETED` or has an `order.completed` line. Then cancel the other existing ones with an
+     `order.cancelled` line. Their restaurants see them open again, and nobody can cancel a `PREPARING` order.
+   - Take every other order that exists through the steps of its lines again, those with an `order.accepted` line first:
+     they wait for their restaurant again and are cancelled when the moved deadline passes. One that was marked as paid
+     in these minutes but that the start cancelled (step 5) has to be placed again first.
+   - Settle the gone orders with their customers. One whose first line is `order.paid` was paid, but if it was cancelled
+     as well, the money may be back already: the log line `Refund ... of case ... (order ...) succeeded` names the case,
+     and so the refund key to look for in the provider's list.
 
    An order whose event had not left the outbox is only in the application log (`Checkout completed`, with the order
-   id). Sign-ups, refund requests, the answers to them and admin changes are gone too: a login deactivated since is
-   active again, and a request that was rejected waits for its answer again.
+   id). A cancellation that left neither an event nor a refund is gone too, and so are sign-ups, refund requests, the
+   answers to them and admin changes: a login deactivated since is active again, and a request that was rejected waits
+   for its answer again.
 
 Rehearsed as written on 2026-12-22, twice from one backup, with PostgreSQL 16.16, Redis 7.4 and Kafka 3.9.2 in
 containers, while most consumer groups had not read the lost minutes: every waiting order reached its restaurant,
