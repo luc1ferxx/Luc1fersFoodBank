@@ -2484,7 +2484,9 @@ kafka-clients waits the same way for topic metadata it does not have yet (up to 
 when an admin replays a dead letter. JDK 21 lends the pod an extra carrier for each such wait, up to 256 carriers
 (`jdk.virtualThreadScheduler.maxPoolSize`); beyond that, requests wait for one of those waits to end. ingress-nginx
 buffers request bodies by default, so slow uploads mostly come from clients that reach a pod without the ingress
-(docs/limitations.md). One more pin gets no extra carrier: a login that arrives with a valid session cookie makes
+(docs/limitations.md). It does not buffer responses by default, so the main Ingress (`deploy/k8s/base/ingress.yaml`)
+sets `proxy-buffering: "on"`, and nginx instead of the pod waits for a client that reads slowly.
+One more pin gets no extra carrier: a login that arrives with a valid session cookie makes
 two Redis calls while Spring Security holds that session's mutex (`migrateSession()`, `AppConfig`): the `DEL` of the
 old session, then a lookup of its id when the new session is created. Each can take up to the 500 ms command
 timeout; a hung Redis ends it at the first. `changeSessionId()` would keep Redis out of the mutex, but
