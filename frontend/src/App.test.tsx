@@ -669,6 +669,40 @@ describe("cart and checkout", () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
+  it("gives Pay back when a payment gets no answer, and a retry pays only once", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(limit.signal);
+    const answer = deferred();
+    backend.on("POST", "/payments/checkout", async (request) => {
+      // The backend takes the payment, but the connection dies before its answer arrives.
+      await backend.fetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      });
+      request.signal?.addEventListener("abort", () =>
+        answer.reject(new DOMException("signal timed out", "TimeoutError")),
+      );
+      return answer.promise;
+    });
+    await user.click(pay);
+    await waitFor(() => expect(backend.state.orders).toHaveLength(1));
+    expect(pay).toBeDisabled();
+
+    act(() => limit.abort());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to reach the server. Check the connection and try again.",
+    );
+    await user.click(pay);
+    expect(await screen.findByText("Order confirmation")).toBeInTheDocument();
+    expect(backend.state.orders).toHaveLength(1);
+    expect(new Set(idempotencyKeys(backend.callsTo("POST", "/payments/checkout"))).size).toBe(1);
+  });
+
   it("shows the backend's message when an item is out of stock and keeps the cart", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     backend.on("POST", "/payments/checkout", () =>
@@ -798,6 +832,7 @@ describe("rate-limited requests", () => {
 
 describe("menu card errors", () => {
   const cartTab = () => screen.getByRole("region", { name: "Cart and payment checkout" });
+  const menu = () => screen.getByRole("region", { name: "Restaurant and menu browsing" });
 
   it.each([
     {
@@ -855,6 +890,48 @@ describe("menu card errors", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     },
   );
+
+  it("shows a failed cart read above the menu while another tab hides the Cart tab", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.on("GET", "/cart", () => apiError(503, "Cart unavailable"));
+    const user = renderApp();
+
+    // The Cart tab shows it itself, next to the button that helps.
+    await screen.findByRole("button", { name: "Reload cart" });
+    expect(within(cartTab()).getByRole("alert")).toHaveTextContent("503: Cart unavailable");
+    expect(within(menu()).queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    expect(within(menu()).getByRole("alert")).toHaveTextContent("503: Cart unavailable");
+    expect(await screen.findByRole("button", { name: "Add to cart" })).toBeDisabled();
+  });
+
+  it.each([
+    {
+      change: "the cart changed on another device",
+      cartId: "9007199254740993",
+      message: "409: Your cart changed. Review it before trying again.",
+    },
+    {
+      change: "another tab signed in to another account",
+      cartId: "9007199254740992",
+      message: "Your shopping session changed. Reload the page to continue.",
+    },
+  ])("says above the menu that $change, with the Cart tab closed", async ({ cartId, message }) => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+
+    await screen.findByRole("button", { name: "Pay $12.78" });
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    backend.state.cart.cart_id = cartId;
+    await user.click(within(menuCard("Whopper")).getByRole("button", { name: "Increase Whopper" }));
+    expect(await within(menu()).findByRole("alert")).toHaveTextContent(message);
+
+    await user.click(screen.getByRole("button", { name: /^Cart/ }));
+    expect(within(cartTab()).getByRole("alert")).toHaveTextContent(message);
+    expect(within(menu()).queryByRole("alert")).toBeNull();
+  });
 
   it("drops a refused add once another card's add changed the cart", async () => {
     const backend = installFakeBackend({ user: demoUser });
@@ -1352,6 +1429,29 @@ describe("after-sales", () => {
       await flushPromises();
     }
     expect([orderReads(), overviewReads()]).toEqual([3, 2]);
+  });
+
+  it("offers a refund when the order completed before any notification read answered", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [{ ...completedOrder, status: "PREPARING" }];
+    backend.on("GET", "/notifications", () => apiError(503, "Database busy"));
+    render(<App />);
+
+    await signedInLabel();
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
+    await flushPromises();
+
+    backend.state.orders = [completedOrder];
+    backend.state.notifications = [
+      notice(42, "order.completed", "Order completed", "is completed and ready."),
+    ];
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+    expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
   });
 
   it("offers a refund when the completion's notice commits after a later one was read", async () => {

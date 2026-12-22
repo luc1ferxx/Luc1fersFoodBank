@@ -29,10 +29,11 @@ export const NOTIFICATION_LIMIT = 50;
  * one can have a lower id than one read before, since two consumers can commit in the
  * other order than they took their ids. It gets those new notifications, and whether
  * the read may have missed some: a full page of only new ones can hide older new ones
- * beyond it. The first read only sets that baseline, and a superseded or failed read
- * changes nothing. That is how the order list and the after-sales overview follow the
- * `notifications` signal: every change they show also writes a notification (ADR 0003),
- * so they need no topic.
+ * beyond it. The first read only sets that baseline; when it fails, everything the first
+ * one that answers brings is new. A superseded or a later failed read changes nothing.
+ * That is how the order list and the after-sales overview follow the `notifications`
+ * signal: every change they show also writes a notification (ADR 0003), so they need no
+ * topic.
  */
 export function useNotifications(
   user: CurrentUser | null,
@@ -51,7 +52,7 @@ export function useNotifications(
   const [error, setError] = useState("");
   const [polling, setPolling] = useState(true);
   const nextNotificationsSignal = useLatestRequest();
-  // The ids the latest read brought; null until the first read answers.
+  // The ids the latest read brought; null until the first read answers or fails.
   const seenIdsRef = useRef<ReadonlySet<number> | null>(null);
   // The read in flight, null once it settled; `owed` is set by a poll or a signal meanwhile.
   const readingRef = useRef<{ owed: boolean; startedAt: number } | null>(null);
@@ -84,6 +85,8 @@ export function useNotifications(
         .catch((requestError: unknown) => {
           if (!signal.aborted && !isAbortError(requestError)) {
             setError(errorCopy(requestError, "Unable to load notifications."));
+            // No baseline yet: the orders may have changed before the first read that answers.
+            seenIdsRef.current ??= new Set();
           }
         })
         .finally(() => {

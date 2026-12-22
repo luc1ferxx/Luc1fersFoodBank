@@ -97,6 +97,7 @@ export function useCart(user: CurrentUser | null, requireSession: (message: stri
       setCart(EMPTY_CART);
       setConflict(null);
       setRecovery("account");
+      setError("Your shopping session changed. Reload the page to continue.");
       return;
     }
     if (!sameSnapshot(previous, data)) {

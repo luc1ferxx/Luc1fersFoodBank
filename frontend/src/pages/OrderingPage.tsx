@@ -118,6 +118,7 @@ export function OrderingPage({
           onSearchChange={onSearchChange}
           signedIn={signedIn}
           cart={cart}
+          cartShown={activePanel === "cart"}
         />
         <CartConflictDialog
           cart={cart}

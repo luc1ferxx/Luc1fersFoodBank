@@ -175,7 +175,7 @@ export function CartPanel({
   if (cart.recovery === "account") {
     return (
       <section className="panel-body" aria-label="Cart and payment checkout">
-        <Alert tone="danger">Your shopping session changed. Reload the page to continue.</Alert>
+        <Alert tone="danger">{cart.error}</Alert>
         <button className="ghost-button" type="button" onClick={() => window.location.reload()}>
           Reload page
         </button>

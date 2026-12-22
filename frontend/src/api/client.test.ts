@@ -765,8 +765,58 @@ describe("request", () => {
 
     const abortError = new DOMException("The operation was aborted.", "AbortError");
     stubFetch(() => Promise.reject(abortError));
-    await expect(api.getRestaurants()).rejects.toBe(abortError);
+    await expect(api.getRestaurants({ signal: AbortSignal.abort() })).rejects.toBe(abortError);
   });
+
+  // Some browsers reject with an AbortError when the time limit ends the request.
+  it.each(["TimeoutError", "AbortError"])(
+    "gives up on a write without an answer after 60 seconds (%s)",
+    async (errorName) => {
+      const limit = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+      const fetchMock = stubFetch(
+        () =>
+          new Promise((_resolve, reject) => {
+            limit.signal.addEventListener("abort", () =>
+              reject(new DOMException("signal timed out", errorName)),
+            );
+          }),
+      );
+
+      const answer = expect(api.checkoutWithPayment(payment, "pay-key-1")).rejects.toMatchObject({
+        name: "ApiError",
+        status: undefined,
+        message: "Unable to reach the server. Check the connection and try again.",
+      });
+      expect(timeout).toHaveBeenCalledWith(60_000);
+      expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(limit.signal);
+      limit.abort();
+      await answer;
+    },
+  );
+
+  it.each([200, 503])(
+    "reports a %i whose body breaks off as an unreachable server",
+    async (status) => {
+      const cutBody = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"message":'));
+          controller.error(new TypeError("network error"));
+        },
+      });
+      stubFetch(() =>
+        Promise.resolve(
+          new Response(cutBody, { status, headers: { "Content-Type": "application/json" } }),
+        ),
+      );
+
+      await expect(api.getOrders()).rejects.toMatchObject({
+        name: "ApiError",
+        status: undefined,
+        message: "Unable to reach the server. Check the connection and try again.",
+      });
+    },
+  );
 });
 
 describe("parseRetryAfter", () => {

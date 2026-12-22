@@ -15,6 +15,8 @@ interface RestaurantBrowserProps {
   onSearchChange: (value: string) => void;
   signedIn: boolean;
   cart: CartState;
+  /** The Cart tab, which shows the cart's error itself, is open. */
+  cartShown: boolean;
 }
 
 export function RestaurantBrowser({
@@ -23,6 +25,7 @@ export function RestaurantBrowser({
   onSearchChange,
   signedIn,
   cart,
+  cartShown,
 }: RestaurantBrowserProps) {
   const {
     restaurants,
@@ -116,6 +119,7 @@ export function RestaurantBrowser({
         </article>
       ) : null}
 
+      <Alert tone="danger">{cartShown ? "" : cart.error}</Alert>
       {offScreenErrors.map((notice) => (
         <Alert key={notice.menuItemId} tone="danger">
           {notice.message.includes(notice.name)
