@@ -273,6 +273,36 @@ class OrderNotificationServiceTests {
     }
 
 
+    /**
+     * Two burgers and one portion of fries are three items, as the payment form counts them, not two dishes.
+     */
+    @Test
+    void recordOrderEvent_whenPaid_shouldCountThePortions() {
+        OrderNotificationService service = newService(50);
+
+        service.recordOrderEvent(buildEvent("evt-p", "order.paid", 9L, 4L, "PAID"));
+
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.paid"), Mockito.eq("Payment confirmed"),
+                Mockito.eq("Order #9 was paid successfully with 3 item(s)."), Mockito.any(LocalDateTime.class));
+    }
+
+
+    /**
+     * It arrives right after "was delivered", so it does not call the order ready.
+     */
+    @Test
+    void recordOrderEvent_whenCompleted_shouldOnlySaySo() {
+        OrderNotificationService service = newService(50);
+
+        service.recordOrderEvent(buildEvent("evt-d", "order.completed", 9L, 4L, "COMPLETED"));
+
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.completed"), Mockito.eq("Order completed"),
+                Mockito.eq("Order #9 is completed."), Mockito.any(LocalDateTime.class));
+    }
+
+
     @Test
     void recordDeliveryEvent_shouldTellTheCustomerAboutTheRiderAndTheDelivery() {
         OrderNotificationService service = newService(50);
@@ -402,7 +432,9 @@ class OrderNotificationServiceTests {
                         status,
                         amount("22.0"),
                         occurredAt,
-                        List.of(new OrderEventItem(1L, orderId, 2L, amount("10.0"), null, 1, "Burger", "Classic", "image"))
+                        List.of(
+                                new OrderEventItem(1L, orderId, 2L, amount("10.0"), null, 2, "Burger", "Classic", "image"),
+                                new OrderEventItem(2L, 8L, 2L, amount("2.0"), null, 1, "Fries", "Salted", "image"))
                 )
         );
     }
