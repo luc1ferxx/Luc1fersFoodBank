@@ -611,6 +611,8 @@ button[aria-disabled="true"] {
   border: 1px solid #dfe5d9;
   border-radius: 8px;
   background: #fbfcfa;
+  /* A pasted link is one long word, which would make the page wider than the screen. */
+  overflow-wrap: anywhere;
 }
 
 .confirmation-card {
@@ -630,6 +632,8 @@ button[aria-disabled="true"] {
   display: flex;
   justify-content: space-between;
   gap: 10px;
+  /* It holds no free text, and with `anywhere` the status badge would break inside a word. */
+  overflow-wrap: normal;
 }
 
 .status-badge--PLACED {
