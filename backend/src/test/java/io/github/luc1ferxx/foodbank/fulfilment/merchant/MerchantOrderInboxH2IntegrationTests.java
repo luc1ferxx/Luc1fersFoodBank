@@ -10,8 +10,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,16 +49,6 @@ class MerchantOrderInboxH2IntegrationTests {
 
     /** The page the console asks for, and the controller's default. */
     private static final int PAGE = 50;
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
-
 
     @Autowired
     private MockMvc mockMvc;

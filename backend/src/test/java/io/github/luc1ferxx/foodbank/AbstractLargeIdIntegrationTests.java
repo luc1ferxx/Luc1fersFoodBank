@@ -115,15 +115,6 @@ abstract class AbstractLargeIdIntegrationTests {
     abstract List<String> narrowKeyGenerators();
 
 
-    /**
-     * Whether the order notification consumer runs on this database. Its insert uses ON CONFLICT, which H2 does not
-     * parse; it only runs with Kafka, which the h2 profile switches off.
-     */
-    boolean runsNotificationConsumer() {
-        return true;
-    }
-
-
     @Test
     void schema_shouldHaveNoThirtyTwoBitIdColumnsOrKeyGenerators() {
         List<String> narrowIdColumns = jdbcTemplate.queryForList("""
@@ -203,11 +194,9 @@ abstract class AbstractLargeIdIntegrationTests {
 
         // The consumers of order.paid: notifications, merchant inbox, deadlines.
         OrderEventEnvelope paid = latestOrderEvent(orderId, "order.paid");
-        if (runsNotificationConsumer()) {
-            orderEventHandlerService.handle(paid);
-            assertBeyondInt(idOf(
-                    "SELECT id FROM order_notifications WHERE order_id = ? AND customer_id = ?", orderId, customerId));
-        }
+        orderEventHandlerService.handle(paid);
+        assertBeyondInt(idOf(
+                "SELECT id FROM order_notifications WHERE order_id = ? AND customer_id = ?", orderId, customerId));
         merchantInboxService.handle(paid);
         orderDeadlineService.handle(paid);
         assertBeyondInt(

@@ -111,6 +111,19 @@ export function OrderingPage({
 
   return (
     <main className="mvp-grid">
+      {signedIn ? (
+        <a
+          className="ghost-button jump-link"
+          href="#operations-panel"
+          onClick={() => onPanelChange("cart")}
+        >
+          {cart.recovery ? "Cart" : `Cart (${cart.itemCount})`}
+        </a>
+      ) : (
+        <a className="ghost-button jump-link" href="#auth-panel">
+          Login or signup
+        </a>
+      )}
       <ErrorBoundary label="The menu">
         <RestaurantBrowser
           menu={menu}
@@ -118,12 +131,15 @@ export function OrderingPage({
           onSearchChange={onSearchChange}
           signedIn={signedIn}
           cart={cart}
+          cartShown={activePanel === "cart"}
         />
-        <CartConflictDialog
-          cart={cart}
-          restaurants={menu.restaurants}
-          checkoutPending={checkout.pending}
-        />
+        {active ? (
+          <CartConflictDialog
+            cart={cart}
+            restaurants={menu.restaurants}
+            checkoutPending={checkout.pending}
+          />
+        ) : null}
       </ErrorBoundary>
 
       <aside className="side-workbench" aria-label="Account and order tools">

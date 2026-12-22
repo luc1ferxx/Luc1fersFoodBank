@@ -3,6 +3,7 @@ import type { CartItem, Order } from "../api/dto";
 import type { CartState } from "../hooks/useCart";
 import type { CheckoutState } from "../hooks/useCheckout";
 import { formatDateTime, formatMoney, lineTotal } from "../lib/format";
+import { ignoreHeldEnter } from "../lib/heldKey";
 import { orderLabel } from "../lib/labels";
 import { Alert } from "./Alert";
 import { MediaImage } from "./MediaImage";
@@ -26,10 +27,10 @@ function CartLine({
         <span>{formatMoney(item.price, item.currency)} each</span>
         <span>Subtotal {formatMoney(lineTotal(item.price, item.quantity), item.currency)}</span>
       </div>
-      <div className="stepper cart-line__stepper">
+      <div className="stepper cart-line__stepper" onKeyDown={ignoreHeldEnter}>
         <button
           type="button"
-          disabled={pending}
+          aria-disabled={pending}
           onClick={() => onSetQuantity(item, item.quantity - 1)}
           aria-label={`Decrease ${item.menu_item_name}`}
         >
@@ -38,7 +39,7 @@ function CartLine({
         <strong>{item.quantity}</strong>
         <button
           type="button"
-          disabled={pending}
+          aria-disabled={pending}
           onClick={() => onSetQuantity(item, item.quantity + 1)}
           aria-label={`Increase ${item.menu_item_name}`}
         >
@@ -47,7 +48,7 @@ function CartLine({
         <button
           className="danger-icon-button"
           type="button"
-          disabled={pending}
+          aria-disabled={pending}
           onClick={() => onSetQuantity(item, 0)}
           aria-label={`Remove ${item.menu_item_name}`}
         >
@@ -62,9 +63,7 @@ function OrderConfirmation({ order }: { order: Order }) {
   return (
     <article className="confirmation-card">
       <p className="section-kicker">Order confirmation</p>
-      <h3>
-        {orderLabel(order)} · {order.status}
-      </h3>
+      <h3>{orderLabel(order)}</h3>
       <p>
         {formatMoney(order.total_price, order.currency)} · {formatDateTime(order.created_at)}
       </p>
@@ -171,11 +170,18 @@ export function CartPanel({
 }) {
   const lines = cart.cart.order_items;
   const total = formatMoney(cart.cart.total_price, cart.cart.currency);
+  // A screen reader announces only what changes in a region it already knows, and a payment
+  // switches between the two views below: the key keeps this one element through both.
+  const confirmation = (
+    <div key="confirmation" role="status">
+      {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
+    </div>
+  );
 
   if (cart.recovery === "account") {
     return (
       <section className="panel-body" aria-label="Cart and payment checkout">
-        <Alert tone="danger">Your shopping session changed. Reload the page to continue.</Alert>
+        <Alert tone="danger">{cart.error}</Alert>
         <button className="ghost-button" type="button" onClick={() => window.location.reload()}>
           Reload page
         </button>
@@ -186,7 +192,7 @@ export function CartPanel({
   if (cart.recovery) {
     return (
       <section className="panel-body" aria-label="Cart and payment checkout">
-        {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
+        {confirmation}
         <Alert tone="danger">{checkout.error}</Alert>
         {cart.recovery === "loading" ? (
           <div className="loading-row" role="status">
@@ -232,7 +238,8 @@ export function CartPanel({
                 <button
                   className="ghost-button"
                   type="button"
-                  disabled={cart.busy || checkout.pending}
+                  disabled={checkout.pending}
+                  aria-disabled={cart.busy}
                   onClick={cart.removeAll}
                 >
                   {cart.clearing ? "Clearing..." : "Clear cart"}
@@ -242,18 +249,18 @@ export function CartPanel({
           ) : (
             <div className="empty-state">Your cart is empty. Checkout is disabled.</div>
           )}
-
-          {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
-
-          <CheckoutForm
-            checkout={checkout}
-            itemCount={cart.itemCount}
-            total={total}
-            disabled={!lines.length}
-            cartBusy={cart.busy}
-          />
         </>
       )}
+      {confirmation}
+      {signedIn ? (
+        <CheckoutForm
+          checkout={checkout}
+          itemCount={cart.itemCount}
+          total={total}
+          disabled={!lines.length}
+          cartBusy={cart.busy}
+        />
+      ) : null}
     </section>
   );
 }

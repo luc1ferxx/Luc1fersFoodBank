@@ -15,6 +15,7 @@ import {
   setMerchantAccountActive,
   setRiderAccountActive,
 } from "../api/endpoints";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy } from "../lib/format";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -53,16 +54,28 @@ export const riderAccountsApi: AccountsApi<RiderAccount, CreateRiderRequest> = {
  * login, perhaps from a create whose response was lost) re-reads the list so the
  * admin can see it.
  */
-export function useAccounts<TAccount, TCreate extends { email: string }>(
-  api: AccountsApi<TAccount, TCreate>,
-) {
+export function useAccounts<
+  TAccount extends { active: boolean },
+  TCreate extends { email: string },
+>(api: AccountsApi<TAccount, TCreate>) {
   const accounts = useLiveResource("all", api.list, `Unable to load the ${api.noun}s.`);
   const { reload, applyAndReload } = accounts;
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState<ReadonlyMap<number, boolean>>(new Map());
-  const [rowErrors, setRowErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [rowErrors, setRowErrors] = useState<ReadonlyMap<number, CommandFailure>>(new Map());
+
+  // Changes that went through after all. Forgotten, not just hidden: they may be undone later.
+  const settled = (accounts.data ?? []).filter((account) => {
+    const sentFrom = rowErrors.get(api.idOf(account))?.sentFrom;
+    return sentFrom && sentFrom !== String(account.active);
+  });
+  if (settled.length) {
+    setRowErrors((current) =>
+      settled.reduce((errors, account) => withoutEntry(errors, api.idOf(account)), current),
+    );
+  }
 
   const create = useCallback(
     async (body: TCreate): Promise<boolean> => {
@@ -105,7 +118,11 @@ export function useAccounts<TAccount, TCreate extends { email: string }>(
           withEntry(
             current,
             id,
-            errorCopy(requestError, `Unable to update ${api.noun} ${api.describe(account)}.`),
+            commandFailure(
+              requestError,
+              `Unable to update ${api.noun} ${api.describe(account)}.`,
+              String(!active),
+            ),
           ),
         );
       } finally {
@@ -126,11 +143,8 @@ export function useAccounts<TAccount, TCreate extends { email: string }>(
     notice,
     create,
     pending,
+    /** The last failed (de)activation by account id. */
     rowErrors,
     setActive,
   };
 }
-
-export type AccountsState<TAccount, TCreate extends { email: string }> = ReturnType<
-  typeof useAccounts<TAccount, TCreate>
->;

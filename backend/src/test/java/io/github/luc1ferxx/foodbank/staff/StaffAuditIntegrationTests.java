@@ -16,8 +16,6 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -53,15 +51,6 @@ class StaffAuditIntegrationTests {
 
     private static final String ADMIN_EMAIL = "demo@example.com";
     private static final String STAFF_PASSWORD = "Staff-secret-91";
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
 
     @Autowired
     private MockMvc mockMvc;

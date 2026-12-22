@@ -9,9 +9,9 @@ import java.math.BigDecimal;
 
 
 /**
- * @param currency the ISO 4217 currency of {@code price}, the order's currency. Null (and omitted from the JSON) in
- *                 order events, whose lines are priced in the payload's currency ({@link #withoutCurrency()}), and in
- *                 lines read back from events.
+ * @param currency the ISO 4217 currency of {@code price}, the order's currency. Null only in lines read back from the
+ *                 merchant inbox, which keeps them as order events carry them (messaging.OrderEventItem): without a
+ *                 currency of their own.
  */
 public record OrderHistoryItemDto(
         Long id,
@@ -37,24 +37,6 @@ public record OrderHistoryItemDto(
                 entity.menuItemName(),
                 entity.menuItemDescription(),
                 entity.menuItemImageUrl()
-        );
-    }
-
-
-    /**
-     * This line as order events carry it: without a currency of its own.
-     */
-    public OrderHistoryItemDto withoutCurrency() {
-        return new OrderHistoryItemDto(
-                id,
-                menuItemId,
-                restaurantId,
-                price,
-                null,
-                quantity,
-                menuItemName,
-                menuItemDescription,
-                menuItemImageUrl
         );
     }
 }

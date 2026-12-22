@@ -38,9 +38,6 @@ class OrderNumberH2IntegrationTests {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.ids.worker-id", () -> "11");
     }
 

@@ -50,6 +50,7 @@ class SessionCookiePrefixTests {
     static void configure(DynamicPropertyRegistry registry) {
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
+        registry.add("spring.cache.type", () -> "redis");
     }
 
     @LocalServerPort

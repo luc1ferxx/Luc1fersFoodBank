@@ -9,7 +9,6 @@ import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventItem;
-import io.github.luc1ferxx.foodbank.model.OrderHistoryItemDto;
 import io.github.luc1ferxx.foodbank.model.OrderNotificationDto;
 import io.github.luc1ferxx.foodbank.push.PushRecipient;
 import io.github.luc1ferxx.foodbank.push.PushSignals;
@@ -60,6 +59,7 @@ class OrderNotificationServiceTests {
                 Mockito.eq(9L),
                 Mockito.eq(4L),
                 Mockito.eq("order.created"),
+                Mockito.eq(""),
                 Mockito.eq("Order placed"),
                 Mockito.contains("Order #9 was placed"),
                 Mockito.any(LocalDateTime.class)
@@ -71,6 +71,7 @@ class OrderNotificationServiceTests {
                 Mockito.eq(9L),
                 Mockito.eq(4L),
                 Mockito.eq("order.created"),
+                Mockito.eq(""),
                 Mockito.eq("Order placed"),
                 Mockito.contains("Order #9 was placed"),
                 Mockito.any(LocalDateTime.class)
@@ -89,6 +90,7 @@ class OrderNotificationServiceTests {
                 Mockito.anyLong(),
                 Mockito.anyLong(),
                 Mockito.anyString(),
+                Mockito.eq(""),
                 Mockito.anyString(),
                 Mockito.anyString(),
                 Mockito.any(LocalDateTime.class)
@@ -108,6 +110,7 @@ class OrderNotificationServiceTests {
                 Mockito.anyLong(),
                 Mockito.anyLong(),
                 Mockito.anyString(),
+                Mockito.eq(""),
                 Mockito.anyString(),
                 Mockito.anyString(),
                 Mockito.any(LocalDateTime.class)
@@ -127,6 +130,7 @@ class OrderNotificationServiceTests {
                 Mockito.eq(9L),
                 Mockito.eq(4L),
                 Mockito.eq("order.cancelled"),
+                Mockito.eq(""),
                 Mockito.eq("Order cancelled: the restaurant did not respond"),
                 Mockito.contains("did not accept it in time"),
                 Mockito.any(LocalDateTime.class)
@@ -145,6 +149,7 @@ class OrderNotificationServiceTests {
                 Mockito.eq(9L),
                 Mockito.eq(4L),
                 Mockito.eq("order.cancelled"),
+                Mockito.eq(""),
                 Mockito.eq("Order rejected by the restaurant"),
                 Mockito.eq("The restaurant could not take order #9: Out of buns. Your payment will be refunded automatically."),
                 Mockito.any(LocalDateTime.class)
@@ -172,8 +177,8 @@ class OrderNotificationServiceTests {
 
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         Mockito.verify(orderNotificationRepository, Mockito.times(3)).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.anyString(), messages.capture(),
-                Mockito.any(LocalDateTime.class));
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq(""),
+                Mockito.anyString(), messages.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertEquals(List.of(
                 "Order #9 was cancelled because the restaurant did not accept it in time. "
                         + "Your payment will be refunded automatically.",
@@ -206,8 +211,8 @@ class OrderNotificationServiceTests {
 
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         Mockito.verify(orderNotificationRepository, Mockito.times(4)).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq("Order cancelled"),
-                messages.capture(), Mockito.any(LocalDateTime.class));
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq(""),
+                Mockito.eq("Order cancelled"), messages.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertEquals(List.of(
                 "Order #9 was cancelled. Your payment will be refunded automatically.",
                 "Order #9 was cancelled. Your payment will be refunded automatically.",
@@ -236,8 +241,8 @@ class OrderNotificationServiceTests {
 
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         Mockito.verify(orderNotificationRepository, Mockito.times(3)).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq("Order cancelled"),
-                messages.capture(), Mockito.any(LocalDateTime.class));
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq(""),
+                Mockito.eq("Order cancelled"), messages.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertEquals(List.of(
                 "Order #9 was cancelled after the rider picked it up. 8.04 USD of your 16.09 USD payment will be "
                         + "refunded automatically.",
@@ -254,7 +259,7 @@ class OrderNotificationServiceTests {
         service.recordOrderEvent(cancelledEvent("PAYMENT_TIMEOUT"));
 
         Mockito.verify(orderNotificationRepository).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"),
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq(""),
                 Mockito.eq("Order cancelled: payment not received"),
                 Mockito.eq("Order #9 was cancelled because it was not paid in time."), Mockito.any(LocalDateTime.class));
         Mockito.verifyNoInteractions(orderPaymentRepository);
@@ -268,8 +273,38 @@ class OrderNotificationServiceTests {
         service.recordOrderEvent(buildEvent("evt-c", "order.cancelled", 9L, 4L, "CANCELLED"));
 
         Mockito.verify(orderNotificationRepository).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq("Order cancelled"),
-                Mockito.eq("Order #9 was cancelled."), Mockito.any(LocalDateTime.class));
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.cancelled"), Mockito.eq(""),
+                Mockito.eq("Order cancelled"), Mockito.eq("Order #9 was cancelled."), Mockito.any(LocalDateTime.class));
+    }
+
+
+    /**
+     * Two burgers and one portion of fries are three items, as the payment form counts them, not two dishes.
+     */
+    @Test
+    void recordOrderEvent_whenPaid_shouldCountThePortions() {
+        OrderNotificationService service = newService(50);
+
+        service.recordOrderEvent(buildEvent("evt-p", "order.paid", 9L, 4L, "PAID"));
+
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.paid"), Mockito.eq(""), Mockito.eq("Payment confirmed"),
+                Mockito.eq("Order #9 was paid successfully with 3 item(s)."), Mockito.any(LocalDateTime.class));
+    }
+
+
+    /**
+     * It arrives right after "was delivered", so it does not call the order ready.
+     */
+    @Test
+    void recordOrderEvent_whenCompleted_shouldOnlySaySo() {
+        OrderNotificationService service = newService(50);
+
+        service.recordOrderEvent(buildEvent("evt-d", "order.completed", 9L, 4L, "COMPLETED"));
+
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.completed"), Mockito.eq(""), Mockito.eq("Order completed"),
+                Mockito.eq("Order #9 is completed."), Mockito.any(LocalDateTime.class));
     }
 
 
@@ -282,11 +317,12 @@ class OrderNotificationServiceTests {
         service.recordDeliveryEvent(deliveryEvent("delivery.cancelled"));
 
         Mockito.verify(orderNotificationRepository).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("delivery.assigned"), Mockito.eq("Rider assigned"),
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("delivery.assigned"), Mockito.eq(""),
+                Mockito.eq("Rider assigned"),
                 Mockito.eq("Demo Rider Alice will deliver order #9."), Mockito.any(LocalDateTime.class));
         Mockito.verify(orderNotificationRepository).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("delivery.delivered"), Mockito.eq("Order delivered"),
-                Mockito.contains("was delivered"), Mockito.any(LocalDateTime.class));
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("delivery.delivered"), Mockito.eq(""),
+                Mockito.eq("Order delivered"), Mockito.contains("was delivered"), Mockito.any(LocalDateTime.class));
         Mockito.verifyNoMoreInteractions(orderNotificationRepository);
     }
 
@@ -314,11 +350,13 @@ class OrderNotificationServiceTests {
         service.recordDeliveryEvent(deliveryEvent("delivery.picked_up"));
 
         Mockito.verify(orderNotificationRepository).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.created"), Mockito.eq("Order placed"),
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("order.created"), Mockito.eq(""),
+                Mockito.eq("Order placed"),
                 Mockito.eq("Order #7391022331904512345 was placed and sent for processing."),
                 Mockito.any(LocalDateTime.class));
         Mockito.verify(orderNotificationRepository).insertIfAbsent(
-                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("delivery.picked_up"), Mockito.eq("Order on the way"),
+                Mockito.eq(9L), Mockito.eq(4L), Mockito.eq("delivery.picked_up"), Mockito.eq(""),
+                Mockito.eq("Order on the way"),
                 Mockito.eq("Demo Rider Alice picked up order #7391022331904512345 and is on the way."),
                 Mockito.any(LocalDateTime.class));
     }
@@ -402,7 +440,9 @@ class OrderNotificationServiceTests {
                         status,
                         amount("22.0"),
                         occurredAt,
-                        List.of(new OrderEventItem(1L, orderId, 2L, amount("10.0"), null, 1, "Burger", "Classic", "image"))
+                        List.of(
+                                new OrderEventItem(1L, orderId, 2L, amount("10.0"), null, 2, "Burger", "Classic", "image"),
+                                new OrderEventItem(2L, 8L, 2L, amount("2.0"), null, 1, "Fries", "Salted", "image"))
                 )
         );
     }

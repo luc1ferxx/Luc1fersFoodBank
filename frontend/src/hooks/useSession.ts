@@ -65,7 +65,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         user: action.user,
         status: "signed-in",
         pending: false,
-        message: "Signed in. Cart, orders, and notifications are now active.",
+        message: "Signed in.",
         error: "",
       };
     case "signedUp":
@@ -110,6 +110,36 @@ export function useSession() {
         }
       });
   }, [nextSessionSignal]);
+
+  // The tabs of a browser share one session: another tab may have signed in as someone else. A
+  // sign-out that starts here drops a check still running.
+  const email = state.user?.email;
+  const { pending } = state;
+  useEffect(() => {
+    if (!email || pending) {
+      return undefined;
+    }
+    let current = true;
+    const recheck = () => {
+      if (document.visibilityState === "visible") {
+        const signal = nextSessionSignal();
+        getCurrentUser({ signal }).then(
+          (user) => {
+            if (current && !signal.aborted && user.email !== email) {
+              dispatch({ type: "restored", user });
+            }
+          },
+          // The page's own requests report a session that is gone or a server that fails.
+          () => {},
+        );
+      }
+    };
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      current = false;
+      document.removeEventListener("visibilitychange", recheck);
+    };
+  }, [email, pending, nextSessionSignal]);
 
   // Any protected request that comes back 401 means the server-side session is gone.
   useEffect(() => onUnauthorized(() => dispatch({ type: "expired" })), []);

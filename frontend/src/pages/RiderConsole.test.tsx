@@ -86,6 +86,33 @@ describe("rider console", () => {
     expect(screen.getByRole("switch", { name: "On duty" })).toBeEnabled();
   });
 
+  it("drops the switch's error once a read shows that the change went through", async () => {
+    const backend = riderBackend();
+    // The change is stored, but its answer is lost on the way back.
+    backend.on("PUT", "/rider/me/availability", () => {
+      if (backend.state.riderProfile) {
+        backend.state.riderProfile.on_duty = true;
+      }
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    await user.click(await screen.findByRole("switch", { name: "On duty" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "On duty" })).toBeChecked());
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // An admin takes the rider off duty later: the old error does not come back.
+    if (backend.state.riderProfile) {
+      backend.state.riderProfile.on_duty = false;
+    }
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "On duty" })).not.toBeChecked());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("picks up and delivers an assigned delivery", async () => {
     const backend = riderBackend();
     const user = renderApp();
@@ -145,6 +172,27 @@ describe("rider console", () => {
     expect(backend.callsTo("GET", "/rider/deliveries").at(-1)?.url).toBe(
       "/rider/deliveries?status=DELIVERED",
     );
+  });
+
+  it("drops a delivery's error once the list shows that its command went through", async () => {
+    const backend = riderBackend();
+    const [lost] = backend.state.deliveries;
+    if (!lost) {
+      throw new Error("missing fixture");
+    }
+    backend.on("POST", "/rider/deliveries/5/picked-up", () => {
+      lost.status = "PICKED_UP";
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    const delivery = await deliveryCard(5);
+    await user.click(within(delivery).getByRole("button", { name: "Picked up" }));
+    expect(await within(delivery).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await within(delivery).findByRole("button", { name: "Delivered" })).toBeInTheDocument();
+    expect(within(delivery).queryByRole("alert")).toBeNull();
   });
 
   it("explains a wrong-state command and re-reads the deliveries", async () => {
@@ -220,6 +268,21 @@ describe("rider console", () => {
     });
     await flushPromises();
     expect(reads()).toBe(2);
+  });
+
+  it("reads the deliveries at once when auto-refresh is turned on again", async () => {
+    const backend = riderBackend();
+    const user = renderApp();
+
+    await deliveryCard(5);
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    backend.assignDelivery(deliveryFixture({ delivery_id: 6, order_id: 102 }));
+    await flushPromises();
+    expect(backend.callsTo("GET", "/rider/deliveries")).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    expect(await deliveryCard(6)).toBeInTheDocument();
+    expect(backend.callsTo("GET", "/rider/deliveries")).toHaveLength(2);
   });
 
   it("explains a rider deactivated before sign-in instead of polling 403s", async () => {

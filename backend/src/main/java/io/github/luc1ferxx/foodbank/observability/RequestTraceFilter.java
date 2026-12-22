@@ -1,6 +1,7 @@
 package io.github.luc1ferxx.foodbank.observability;
 
 
+import io.github.luc1ferxx.foodbank.error.ApiErrorResponseWriter;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import jakarta.servlet.FilterChain;
@@ -16,6 +17,9 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerMapping;
@@ -23,6 +27,9 @@ import org.springframework.web.util.DisconnectedClientHelper;
 
 
 import java.io.IOException;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 
@@ -39,12 +46,16 @@ import java.util.UUID;
  * <p>When no span is in scope (tracing switched off) the previous behaviour applies: a well-formed incoming
  * {@value #TRACE_ID_HEADER} is echoed, otherwise a random id is generated, and the filter puts it in the MDC itself.
  *
- * <p>An exception that no handler answered (a bug, or a failure in a later filter, such as the session store's) is
- * logged here at ERROR with its stack trace and rethrown unchanged, so the container still answers it (a 500).
- * Tomcat logs it again, but only after the observation filter has closed the request's scope, so its line carries no
- * trace id, and the id a user reports from the response would not find the stack trace. A client that went away and a
- * request Tomcat rejects itself (a body or parameters it cannot read, answered 400 or 413) get no line here: neither is
- * a server fault, and Tomcat logs the latter at DEBUG only.
+ * <p>An exception that no handler answered (a bug, or a failure in a later filter) is logged here at ERROR with its
+ * stack trace and rethrown unchanged, so the container still answers it (a 500). Tomcat logs it again, but only after
+ * the observation filter has closed the request's scope, so its line carries no trace id, and the id a user reports
+ * from the response would not find the stack trace. A client that went away and a request Tomcat rejects itself (a body
+ * or parameters it cannot read, answered 400 or 413) get no line here: neither is a server fault, and Tomcat logs the
+ * latter at DEBUG only.
+ *
+ * <p>When Redis cannot serve the session (it is down, hangs or answers with an error), Spring Session's filter fails
+ * every signed-in request, which is an outage, not a bug. This filter then answers itself: the 503, Retry-After and one
+ * WARN line without a stack trace that ApiExceptionHandler gives a busy database.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 2)
@@ -57,10 +68,12 @@ public class RequestTraceFilter extends OncePerRequestFilter {
     private static final String MDC_TRACE_ID = "traceId";
 
     private final ObjectProvider<Tracer> tracer;
+    private final ApiErrorResponseWriter errorResponseWriter;
 
 
-    public RequestTraceFilter(ObjectProvider<Tracer> tracer) {
+    public RequestTraceFilter(ObjectProvider<Tracer> tracer, ApiErrorResponseWriter errorResponseWriter) {
         this.tracer = tracer;
+        this.errorResponseWriter = errorResponseWriter;
     }
 
 
@@ -90,7 +103,7 @@ public class RequestTraceFilter extends OncePerRequestFilter {
     }
 
 
-    private static void doFilterLoggingFailures(
+    private void doFilterLoggingFailures(
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain
@@ -98,13 +111,60 @@ public class RequestTraceFilter extends OncePerRequestFilter {
         try {
             filterChain.doFilter(request, response);
         } catch (ServletException | IOException | RuntimeException ex) {
+            // The route template, never the raw URI (log injection); "?" when no handler was matched.
+            Object route = Objects.requireNonNullElse(
+                    request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE), "?");
+            if (sessionStoreFailed(ex) && !response.isCommitted()) {
+                LOGGER.warn(
+                        "Session store unavailable, answered 503: {} {}: {}",
+                        request.getMethod(),
+                        route,
+                        NestedExceptionUtils.getMostSpecificCause(ex).toString()
+                );
+                answerUnavailable(request, response);
+                return;
+            }
             // A client that went away is not a server fault (ApiExceptionHandler.handleNotWritable says why).
             if (!DisconnectedClientHelper.isClientDisconnectedException(ex) && !rejectedByTomcat(ex)) {
-                // The route template, never the raw URI (log injection); "?" when no handler was matched.
-                Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-                LOGGER.error("Unhandled exception in {} {}", request.getMethod(), route != null ? route : "?", ex);
+                LOGGER.error("Unhandled exception in {} {}", request.getMethod(), route, ex);
             }
             throw ex;
+        }
+    }
+
+
+    /**
+     * Redis failed the session filter. A handler's exception never matches, since the DispatcherServlet wraps it in a
+     * ServletException, and neither does a failed statement of the login's own (over its SQLException), which stays a
+     * 500 unless AppConfig answered it.
+     */
+    private static boolean sessionStoreFailed(Exception ex) {
+        return ex instanceof DataAccessException && !(ex.getCause() instanceof SQLException);
+    }
+
+
+    /**
+     * The session is saved after the handler, so the buffer may hold an answer already. That answer goes, with the
+     * headers that describe it, and so does a sign-out's Set-Cookie: the session it failed to delete still lives, and
+     * a retry needs the cookie.
+     */
+    private void answerUnavailable(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        response.resetBuffer();
+        for (String header : List.of(HttpHeaders.ETAG, HttpHeaders.CONTENT_LENGTH, HttpHeaders.SET_COOKIE)) {
+            response.setHeader(header, null);
+        }
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader(HttpHeaders.RETRY_AFTER, "1");
+        errorResponseWriter.write(
+                request,
+                response,
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "Service temporarily unavailable, please retry"
+        );
+        if (request.isAsyncStarted()) {
+            // The push stream: the container ends an async request for an exception, but this one is not rethrown.
+            request.getAsyncContext().complete();
         }
     }
 

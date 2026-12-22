@@ -40,10 +40,8 @@ import java.util.Map;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "management.server.port=0",
-                "app.security.rate-limit.enabled=false",
                 "spring.autoconfigure.exclude=org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
-                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration",
-                "spring.cache.type=none"
+                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration"
         }
 )
 // Spring Boot tests disable metrics export, and with it the Prometheus endpoint, unless asked for.
@@ -93,6 +91,11 @@ class ManagementPortIntegrationTests {
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> restTestClient.get()
                 .uri(management("/actuator/prometheus")).exchange().returnResult(String.class).getResponseBody()
                 .contains("onlineorder_outbox_backlog{application=\"OnlineOrder\"} 0.0"));
+        // The gauge OnlineOrderDeadlinesOverdue reads, also with Kafka off, as here; its first read is 10 s after the
+        // start.
+        Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> restTestClient.get()
+                .uri(management("/actuator/prometheus")).exchange().returnResult(String.class).getResponseBody()
+                .contains("onlineorder_deadlines_oldest_overdue_age_seconds{application=\"OnlineOrder\"} 0.0"));
 
         assertUp(management("/actuator/health/liveness"));
         assertUp(management("/actuator/health/readiness"));

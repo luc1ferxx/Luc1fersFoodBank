@@ -90,13 +90,8 @@ class OutboxAggregateOrderingPostgresTests {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
         registry.add("app.outbox.max-attempts", () -> String.valueOf(MAX_ATTEMPTS));
         registry.add("app.outbox.batch-size", () -> "7");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
     }
 
 
@@ -315,6 +310,47 @@ class OutboxAggregateOrderingPostgresTests {
         Assertions.assertTrue(outboxService.claimNextBatch().isEmpty(), "no third publisher can claim it meanwhile");
         outboxService.markPublished(claimedByB.claimToken(), List.of(claimedByB.id()));
         Assertions.assertEquals("PUBLISHED", outboxEventRepository.findById(claimedByA.id()).orElseThrow().status());
+    }
+
+
+    /**
+     * B's claim used the last attempt and is still sending when A's record error arrives: a FAILED written by A would
+     * hold back the aggregate and lose B's result.
+     */
+    @Test
+    void aRecordErrorOfAnExpiredClaim_shouldNotFailTheEventTheClaimTakingItOverStillSends() {
+        long order = uniqueAggregateId();
+        enqueueInOwnTransaction("order-events", order, orderEvent(order, 0));
+        OutboxEventEntity claimedByA = single(outboxService.claimNextBatch());
+        expireClaims();
+        OutboxEventEntity claimedByB = single(outboxService.claimNextBatch());
+        jdbcTemplate.update("UPDATE outbox_events SET attempts = ? WHERE id = ?", MAX_ATTEMPTS, claimedByA.id());
+
+        Assertions.assertEquals(
+                OrderEventOutboxService.RetryableFailure.CLAIM_LOST,
+                outboxService.markRetryableFailure(claimedByA.claimToken(), claimedByA.id(), "Record rejected")
+        );
+
+        outboxService.markPublished(claimedByB.claimToken(), List.of(claimedByB.id()));
+        Assertions.assertEquals("PUBLISHED", outboxEventRepository.findById(claimedByA.id()).orElseThrow().status());
+    }
+
+
+    /**
+     * SKIP LOCKED: a publisher that stalls inside its claim holds up its own events only.
+     */
+    @Test
+    void anEventAnotherPublisherIsClaiming_shouldNotHoldUpTheClaimOfTheOthers() throws Exception {
+        long order = uniqueAggregateId();
+        enqueueInOwnTransaction("order-events", order, orderEvent(order, 0));
+        enqueueInOwnTransaction("order-events", order + 1, orderEvent(order + 1, 0));
+        Long first = jdbcTemplate.queryForObject("SELECT MIN(id) FROM outbox_events", Long.class);
+
+        try (ExecutorService stalled = Executors.newSingleThreadExecutor();
+             PostgresRowLocks.RowLockHolder claiming = PostgresRowLocks.holdRowLock(
+                     stalled, transactionManager, jdbcTemplate, "outbox_events", first)) {
+            Assertions.assertEquals(order + 1, single(outboxService.claimNextBatch()).aggregateId());
+        }
     }
 
 

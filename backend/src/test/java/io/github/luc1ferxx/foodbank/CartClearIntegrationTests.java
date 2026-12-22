@@ -11,8 +11,6 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
@@ -38,13 +36,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
 class CartClearIntegrationTests {
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -151,6 +142,24 @@ class CartClearIntegrationTests {
         mockMvc.perform(delete("/cart").session(customer)
                         .param("expected_cart_id", id).param("expected_cart_version", "4"))
                 .andExpect(status().isNoContent());
+    }
+
+
+    @Test
+    void anotherCustomersCartLine_shouldBeNotFoundAndStayAsItWas() throws Exception {
+        MockHttpSession owner = signUpAndLogin();
+        MockHttpSession stranger = signUpAndLogin();
+        String cart = addToCart(owner, menuItemOf("Burger King"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String line = mapper.readTree(cart).get("order_items").get(0).get("order_item_id").asString();
+
+        mockMvc.perform(put("/cart/items/" + line).session(stranger)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"quantity\":7}"))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/cart").session(owner))
+                .andExpect(content().json(cart, JsonCompareMode.STRICT));
     }
 
 

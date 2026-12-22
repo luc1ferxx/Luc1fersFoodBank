@@ -1,8 +1,12 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Alert } from "./components/Alert";
-import { installFakeBackend } from "./test/fakeBackend";
+import { customerUser, installFakeBackend } from "./test/fakeBackend";
 import { renderApp } from "./test/helpers";
+
+/** The part of the page an in-page link leads to. */
+const targetOf = (link: HTMLElement) =>
+  document.getElementById(link.getAttribute("href")?.slice(1) ?? "");
 
 /** The labels of the pressed buttons in `group`. */
 const pressed = (group: HTMLElement) =>
@@ -48,5 +52,41 @@ describe("switch buttons", () => {
     expect(pressed(panels)).toEqual(["Cart (0)"]);
     await user.click(within(panels).getByRole("button", { name: "Orders" }));
     expect(pressed(panels)).toEqual(["Orders"]);
+  });
+
+  it("mark the chosen restaurant as pressed in a named group", async () => {
+    installFakeBackend();
+    const user = renderApp();
+
+    const restaurants = await screen.findByRole("group", { name: "Restaurants" });
+    await user.click(within(restaurants).getByRole("button", { name: /Noodle Nook/ }));
+    expect(within(restaurants).getByRole("button", { pressed: true })).toHaveTextContent(
+      "Noodle Nook",
+    );
+  });
+});
+
+describe("the link before the menu", () => {
+  it("leads a guest to the login form", async () => {
+    installFakeBackend();
+    renderApp();
+
+    const email = await screen.findByLabelText("Email");
+    const link = screen.getByRole("link", { name: "Login or signup" });
+    expect(screen.getByRole("main").firstElementChild).toBe(link);
+    expect(targetOf(link)).toContainElement(email);
+  });
+
+  it("leads a signed-in customer to the cart, whichever tab was open", async () => {
+    installFakeBackend({ user: customerUser });
+    const user = renderApp();
+
+    const link = await screen.findByRole("link", { name: "Cart (0)" });
+    expect(screen.getByRole("main").firstElementChild).toBe(link);
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await user.click(link);
+    expect(targetOf(link)).toContainElement(
+      screen.getByRole("region", { name: "Cart and payment checkout" }),
+    );
   });
 });

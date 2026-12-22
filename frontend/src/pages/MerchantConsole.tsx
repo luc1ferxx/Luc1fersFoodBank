@@ -19,12 +19,22 @@ import {
   type MerchantStatusFilter,
   useMerchantOrders,
 } from "../hooks/useMerchantOrders";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, lineTotal } from "../lib/format";
-import { AFTER_SALES_STATUS_LABELS, ORDER_STATUS_LABELS, orderLabel } from "../lib/labels";
+import {
+  AFTER_SALES_STATUS_LABELS,
+  ORDER_STATUS_LABELS,
+  orderLabel,
+  orderReasonCopy,
+} from "../lib/labels";
 
 const REJECT_REASON_MAX = 200;
 
-const FILTERS: readonly MerchantStatusFilter[] = ["ALL", ...ORDER_STATUSES];
+// The inbox receives an order once it is paid, so "Placed" would never match one.
+const FILTERS: readonly MerchantStatusFilter[] = [
+  "ALL",
+  ...ORDER_STATUSES.filter((status) => status !== "PLACED"),
+];
 
 const parseFilter = (value: string): MerchantStatusFilter =>
   FILTERS.find((filter) => filter === value) ?? "ALL";
@@ -108,7 +118,9 @@ function MerchantOrderCard({
           <p className="section-kicker">{label}</p>
           <h3>{formatMoney(order.total_price, order.currency)}</h3>
         </div>
-        <span className={`status-badge status-badge--${order.status}`}>{order.status}</span>
+        <span className={`status-badge status-badge--${order.status}`}>
+          {ORDER_STATUS_LABELS[order.status]}
+        </span>
       </div>
       <p>Paid {formatDateTime(order.paid_at)}</p>
       {order.status === "PAID" ? (
@@ -128,7 +140,7 @@ function MerchantOrderCard({
           </li>
         ))}
       </ul>
-      {order.cancel_reason ? <p>Cancelled: {order.cancel_reason}</p> : null}
+      {order.cancel_reason ? <p>{orderReasonCopy(order.cancel_reason)}</p> : null}
       <Alert tone="danger">{error}</Alert>
 
       {order.status === "PAID" && !rejecting ? (
@@ -256,7 +268,13 @@ function MerchantOrdersSection({
             type="checkbox"
             checked={merchant.polling && !merchant.forbidden}
             disabled={merchant.forbidden}
-            onChange={(event) => merchant.setPolling(event.target.checked)}
+            onChange={(event) => {
+              merchant.setPolling(event.target.checked);
+              // The next poll may be a minute away.
+              if (event.target.checked) {
+                merchant.reload();
+              }
+            }}
           />
           Auto-refresh
         </label>
@@ -312,7 +330,7 @@ function MerchantOrdersSection({
               order={order}
               pending={merchant.pending.get(order.order_id)}
               locked={locked}
-              error={merchant.commandErrors.get(order.order_id) ?? ""}
+              error={failureCopy(merchant.commandErrors.get(order.order_id), order.status)}
               onAccept={merchant.accept}
               onReject={merchant.reject}
               onPreparing={merchant.markPreparing}
@@ -378,7 +396,13 @@ function MerchantAfterSalesSection({
             type="checkbox"
             checked={afterSales.polling && !afterSales.forbidden}
             disabled={afterSales.forbidden}
-            onChange={(event) => afterSales.setPolling(event.target.checked)}
+            onChange={(event) => {
+              afterSales.setPolling(event.target.checked);
+              // The next poll may be a minute away.
+              if (event.target.checked) {
+                afterSales.reload();
+              }
+            }}
           />
           Auto-refresh
         </label>

@@ -35,13 +35,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,7 +62,6 @@ public class CartService {
 
     private final CartRepository cartRepository;
     private final IdempotencyRequestRepository idempotencyRequestRepository;
-    private final IdempotencyRequestInitializer idempotencyRequestInitializer;
     private final MenuItemRepository menuItemRepository;
     private final OrderItemRepository orderItemRepository;
     private final CartItemQuantityUpdater cartItemQuantityUpdater;
@@ -82,7 +77,6 @@ public class CartService {
     public CartService(
             CartRepository cartRepository,
             IdempotencyRequestRepository idempotencyRequestRepository,
-            IdempotencyRequestInitializer idempotencyRequestInitializer,
             MenuItemRepository menuItemRepository,
             OrderItemRepository orderItemRepository,
             CartItemQuantityUpdater cartItemQuantityUpdater,
@@ -96,7 +90,6 @@ public class CartService {
     ) {
         this.cartRepository = cartRepository;
         this.idempotencyRequestRepository = idempotencyRequestRepository;
-        this.idempotencyRequestInitializer = idempotencyRequestInitializer;
         this.menuItemRepository = menuItemRepository;
         this.orderItemRepository = orderItemRepository;
         this.cartItemQuantityUpdater = cartItemQuantityUpdater;
@@ -138,10 +131,11 @@ public class CartService {
                 ? null : IdempotencyKeys.normalize(idempotencyKey);
         CartEntity cart = getRequiredLockedCart(customerId, expected);
         if (key != null) {
-            String hash = hashPayload(cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
+            String hash = IdempotencyKeys.sha256(
+                    cart.id() + "|" + expected.version() + "|" + menuItemId + "|" + replaceCart);
             LocalDateTime now = LocalDateTime.now();
             // Recorded as done before the add: the cart lock queues the customer's adds, and a failed one rolls this back.
-            if (idempotencyRequestInitializer.insertIfAbsent(
+            if (idempotencyRequestRepository.insertIfAbsent(
                     customerId, CART_ADD_SCOPE, key, hash, IDEMPOTENCY_STATUS_SUCCEEDED, now, now) == 0) {
                 IdempotencyRequestEntity request = idempotencyRequestRepository
                         .lockByCustomerIdAndScopeAndIdempotencyKey(customerId, CART_ADD_SCOPE, key);
@@ -355,7 +349,7 @@ public class CartService {
 
     private IdempotencyRequestEntity claimRequest(long customerId, String scope, String key, String hash) {
         LocalDateTime now = LocalDateTime.now();
-        idempotencyRequestInitializer.insertIfAbsent(
+        idempotencyRequestRepository.insertIfAbsent(
                 customerId, scope, key, hash, IDEMPOTENCY_STATUS_PROCESSING, now, now);
         IdempotencyRequestEntity request = idempotencyRequestRepository.lockByCustomerIdAndScopeAndIdempotencyKey(
                 customerId, scope, key);
@@ -704,18 +698,7 @@ public class CartService {
                     .append(formatAmountForHash(itemSnapshot.price()));
         }
 
-        return hashPayload(normalizedPayload.toString());
-    }
-
-
-    private static String hashPayload(String payload) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
+        return IdempotencyKeys.sha256(normalizedPayload.toString());
     }
 
 

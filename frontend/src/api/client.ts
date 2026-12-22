@@ -127,12 +127,16 @@ export interface RequestOptions {
   reportUnauthorized?: boolean;
 }
 
+/** Longer than any write takes: one still unanswered by then ends like an unreachable server. */
+const REQUEST_TIMEOUT_MS = 60_000;
+
 /**
  * fetch wrapper for the backend JSON API.
  *
  * - Sends the session cookie and forwards `signal`, so callers can abort stale requests.
+ *   A request without one (every write) gives up after REQUEST_TIMEOUT_MS.
  * - Throws ApiError for non-2xx responses, carrying the status, error code, X-Trace-Id
- *   and Retry-After.
+ *   and Retry-After, and without a status when the answer never arrived whole.
  * - A 401 from an endpoint that requires a session tells every onUnauthorized listener
  *   that the session is gone. `/login` and `/me` opt out with reportUnauthorized: false
  *   because a 401 there means bad credentials or a guest visitor.
@@ -151,6 +155,7 @@ export const request = async (
   }: RequestOptions = {},
 ): Promise<unknown> => {
   let response: Response;
+  let text: string;
 
   try {
     response = await fetch(url, {
@@ -158,10 +163,12 @@ export const request = async (
       credentials: "include",
       headers,
       body,
-      signal,
+      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    text = await response.text();
   } catch (error) {
-    if (isAbortError(error) || signal?.aborted) {
+    // Only the caller's own abort: some browsers report the timeout as an AbortError too.
+    if (signal?.aborted) {
       throw error;
     }
     throw new ApiError("Unable to reach the server. Check the connection and try again.", {
@@ -170,7 +177,6 @@ export const request = async (
   }
 
   if (response.status < 200 || response.status >= 300) {
-    const text = await response.text();
     const parsed = text ? parseJson(text) : null;
     // Only the backend's JSON error names a message. Any other body (a proxy's HTML error
     // page) stays in `body` for support and is never shown.
@@ -196,7 +202,7 @@ export const request = async (
   const contentType = response.headers.get("content-type");
 
   if (contentType && contentType.includes("application/json")) {
-    const json: unknown = await response.json();
+    const json: unknown = JSON.parse(text);
     return json;
   }
 

@@ -8,7 +8,7 @@ import {
   markDeliveryPickedUp,
   updateRiderAvailability,
 } from "../api/endpoints";
-import { errorCopy } from "../lib/format";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -48,14 +48,23 @@ export function useRiderConsole() {
   const [filter, setFilter] = useState<RiderDeliveryFilter>("ACTIVE");
   const [polling, setPolling] = useState(true);
   const [availabilityPending, setAvailabilityPending] = useState(false);
-  const [availabilityError, setAvailabilityError] = useState("");
+  const [availabilityFailure, setAvailabilityFailure] = useState<CommandFailure>();
   const [pending, setPending] = useState<ReadonlyMap<number, RiderCommand>>(new Map());
-  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, CommandFailure>>(
+    new Map(),
+  );
   const [notice, setNotice] = useState("");
   const profile = useLiveResource("me", fetchProfile, "Unable to load your rider profile.");
   const deliveries = useLiveResource(filter, fetchDeliveries, "Unable to load your deliveries.");
   const { reload: reloadProfile, applyAndReload: applyProfile } = profile;
   const { reload: reloadDeliveries, applyAndReload: applyDeliveries } = deliveries;
+  // The change went through after all. Forgotten, not just hidden: the switch may come back.
+  if (
+    availabilityFailure?.sentFrom &&
+    availabilityFailure.sentFrom !== String(profile.data?.on_duty)
+  ) {
+    setAvailabilityFailure(undefined);
+  }
   const forbidden = profile.errorStatus === FORBIDDEN || deliveries.errorStatus === FORBIDDEN;
 
   const reloadAll = useCallback(() => {
@@ -73,11 +82,13 @@ export function useRiderConsole() {
   const setOnDuty = useCallback(
     (onDuty: boolean) => {
       setAvailabilityPending(true);
-      setAvailabilityError("");
+      setAvailabilityFailure(undefined);
       return updateRiderAvailability(onDuty)
         .then((updated) => applyProfile(() => updated))
         .catch((requestError: unknown) => {
-          setAvailabilityError(errorCopy(requestError, "Unable to change your availability."));
+          setAvailabilityFailure(
+            commandFailure(requestError, "Unable to change your availability.", String(!onDuty)),
+          );
           if (isForbidden(requestError)) {
             // Deactivated meanwhile? The profile read turns that into the console's notice.
             reloadProfile();
@@ -116,7 +127,11 @@ export function useRiderConsole() {
             withEntry(
               current,
               deliveryId,
-              errorCopy(requestError, `Unable to update delivery #${deliveryId}.`),
+              commandFailure(
+                requestError,
+                `Unable to update delivery #${deliveryId}.`,
+                delivery.status,
+              ),
             ),
           );
           if (isForbidden(requestError)) {
@@ -145,7 +160,7 @@ export function useRiderConsole() {
     forbidden,
     profileError: profile.errorStatus === FORBIDDEN ? "" : profile.error,
     availabilityPending,
-    availabilityError,
+    availabilityError: availabilityFailure?.message ?? "",
     setOnDuty,
     filter,
     setFilter,
@@ -163,5 +178,3 @@ export function useRiderConsole() {
     markDelivered,
   };
 }
-
-export type RiderConsoleState = ReturnType<typeof useRiderConsole>;

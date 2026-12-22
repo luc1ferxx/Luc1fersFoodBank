@@ -8,12 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
-
-
 /**
  * Persists records from the dead-letter topic.
  *
@@ -75,7 +69,7 @@ public class DeadLetterProcessingService {
             return;
         }
 
-        String dedupKey = "raw:" + sha256(payload);
+        String dedupKey = "raw:" + IdempotencyKeys.sha256(payload);
         if (!processedEventService.markIfUnseen(
                 DEAD_LETTER_CONSUMER,
                 dedupKey,
@@ -113,16 +107,5 @@ public class DeadLetterProcessingService {
     // PostgreSQL text cannot hold U+0000, and a record this listener cannot store would stall its partition.
     private static String withoutNul(String value) {
         return value == null ? null : value.replace('\u0000', '\uFFFD');
-    }
-
-
-    private String sha256(String payload) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
     }
 }

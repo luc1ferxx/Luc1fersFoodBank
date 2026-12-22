@@ -52,25 +52,6 @@ public record OrderEntity(
 
 
     /**
-     * An order without an order number yet; the first save assigns one. Its amounts are in
-     * {@link Money#LEGACY_CURRENCY}, like every order from before orders carried a currency.
-     */
-    public OrderEntity(
-            Long id,
-            Long customerId,
-            BigDecimal totalPrice,
-            String status,
-            LocalDateTime createdAt,
-            Long restaurantId,
-            String cancelReason,
-            LocalDateTime updatedAt
-    ) {
-        this(id, null, customerId, totalPrice, status, createdAt, restaurantId, cancelReason, updatedAt,
-                Money.LEGACY_CURRENCY.getCurrencyCode());
-    }
-
-
-    /**
      * An order that has not changed status since it was created ({@code updatedAt} is {@code createdAt}).
      */
     public OrderEntity(

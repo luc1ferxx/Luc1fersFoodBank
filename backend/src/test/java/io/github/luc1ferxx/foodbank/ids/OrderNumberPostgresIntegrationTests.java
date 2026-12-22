@@ -55,12 +55,6 @@ class OrderNumberPostgresIntegrationTests {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.partitions.initial-delay-ms", () -> "3600000");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.ids.worker-id-source", () -> "lease");
     }
 

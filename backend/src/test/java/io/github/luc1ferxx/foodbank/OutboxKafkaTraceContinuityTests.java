@@ -102,14 +102,13 @@ class OutboxKafkaTraceContinuityTests {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
+        registry.add("spring.cache.type", () -> "redis");
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
         registry.add("app.kafka.enabled", () -> "true");
         registry.add("app.kafka.order-topic", () -> ORDER_TOPIC);
         registry.add("app.outbox.publisher-enabled", () -> "true");
         registry.add("app.outbox.publish-interval", () -> "200ms");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("spring.kafka.consumer.group-id", () -> "onlineorder-trace-it");
     }
 

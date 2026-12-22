@@ -4,7 +4,6 @@ package io.github.luc1ferxx.foodbank.service;
 import io.github.luc1ferxx.foodbank.exception.ResourceNotFoundException;
 import io.github.luc1ferxx.foodbank.model.CatalogMenuItemDto;
 import io.github.luc1ferxx.foodbank.model.CatalogRestaurantDto;
-import io.github.luc1ferxx.foodbank.model.MenuItemDto;
 import io.github.luc1ferxx.foodbank.model.RestaurantDto;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -58,8 +57,7 @@ public class CatalogService {
         List<RestaurantDto> result = new ArrayList<>(restaurants.size());
         for (CatalogRestaurantDto restaurant : restaurants) {
             List<CatalogMenuItemDto> menu = menuItemService.getMenu(restaurant.id());
-            List<MenuItemDto> menuItems = menu.isEmpty() ? null : menu.stream().map(MenuItemDto::new).toList();
-            result.add(new RestaurantDto(restaurant, menuItems));
+            result.add(new RestaurantDto(restaurant, menu.isEmpty() ? null : menu));
         }
         return result;
     }

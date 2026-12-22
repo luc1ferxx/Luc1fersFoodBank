@@ -17,10 +17,10 @@
 | `DELETE` | `/cart/items/{orderItemId}` | Remove item and return the changed cart, passing both snapshot fields in the query |
 | `DELETE` | `/cart` | Empty the cart (`204`). Pass both snapshot fields in the query. |
 | `POST` | `/payments/checkout` | Simulated payment with an idempotency key. Send both snapshot fields from the displayed cart. A stale confirmation gets `409 CART_CHANGED`, a shortage gets `409 OUT_OF_STOCK`. See [cart confirmation](cart-confirmation.md) and [stock](correctness.md#stock). |
-| `GET` | `/orders` | List current user's orders; each carries `id` (the key the order paths take) and `order_no` (the public order number, a JSON string) |
+| `GET` | `/orders` | List current user's orders, newest first (`?limit=` 1 to 100, 50 by default, no next page); each carries `id` (the key the order paths take) and `order_no` (the public order number, a JSON string) |
 | `POST` | `/orders/{orderId}/cancel` | Cancel an eligible order. After pickup, a customer's [automatic refund](after-sales.md#automatic-refund-of-a-cancelled-paid-order) is a share of the payment (50% by default). |
 | `GET` | `/orders/{orderId}/history` | The order's status changes, oldest first (owner or admin; `404` for anyone else) |
-| `GET` | `/notifications` | List order notifications |
+| `GET` | `/notifications` | List order notifications, newest first (`?limit=` 1 to 100, 50 by default, no next page) |
 | `GET` | `/events/stream` | Server-Sent Events: change signals for the login's lists (see [Push Signals](push-signals.md#push-signals-sse)) |
 | `GET`, `POST` | `/after-sales/cases/**`, `/orders/{orderId}/after-sales` | Refund requests and the answers to them (see [After-Sales Refunds](after-sales.md#after-sales-refunds)) |
 
@@ -61,7 +61,7 @@ The optional body of `POST /cart/checkout` accepts `{"expected_cart_id":"42","ex
 | `GET`, `POST` | `/admin/merchants`, `/admin/riders` | List or provision merchant and rider logins (see [Provisioning merchants and riders](fulfilment.md#provisioning-merchants-and-riders)) |
 | `PATCH` | `/admin/merchants/{merchantId}`, `/admin/riders/{riderId}` | Activate or deactivate a merchant or rider, body `{"active": false}` |
 | `GET`, `POST` | `/admin/after-sales/**`, `/admin/refunds/**` | After-sales queue and arbitration, refunds and the retry of a failed one (see [After-Sales Refunds](after-sales.md#after-sales-refunds)) |
-| `GET` | `/admin/audit-log?limit=50&before_id=` | Audit log of the admin actions above but the unpaid checkout, and of the riders' own changes (see [Order State](correctness.md#order-state)), newest first; pass the last entry's `id` as `before_id` for the next page |
+| `GET` | `/admin/audit-log?limit=50&before_id=` | Audit log of the admin actions above but the unpaid checkout, of the riders' own changes and of ignored dead-letter failures (see [Order State](correctness.md#order-state)), newest first; pass the last entry's `id` as `before_id` for the next page |
 
 ## Operational APIs
 
@@ -132,3 +132,7 @@ full. The password was not judged and nothing was written, so the same request c
 provisioning created no login, and a login got no session and counted no failed attempt (see
 [Security and Abuse Controls](correctness.md#security-and-abuse-controls)). A busy database answers `503` as well
 ([docs/operations.md](operations.md) section 1, "Logs").
+
+A signed-in request, a login or a logout answers the same `503` with `Retry-After: 1` when Redis cannot read or save its
+session. If only the save failed, the request has already done its work, so repeat a write that takes an
+`Idempotency-Key` with the same key.

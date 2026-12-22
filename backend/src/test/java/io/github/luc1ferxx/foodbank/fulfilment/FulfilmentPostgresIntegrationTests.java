@@ -108,11 +108,6 @@ class FulfilmentPostgresIntegrationTests {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
     }
 
 
@@ -1541,6 +1536,29 @@ class FulfilmentPostgresIntegrationTests {
                 "->PLACED|CUSTOMER|" + customerId + "|null",
                 "PLACED->CANCELLED|SYSTEM|null|" + OrderLifecycleCommands.PAYMENT_TIMEOUT
         ), statusHistory(placed.id()));
+    }
+
+
+    /**
+     * SKIP LOCKED: a poller that is still firing one deadline holds up none of the others.
+     */
+    @Test
+    void aDeadlineAnotherPollerIsFiring_shouldNotHoldUpTheNextOne() throws Exception {
+        PaidOrder first = placedOrderAt("SGD Tofu House");
+        PaidOrder next = placedOrderAt("SGD Tofu House");
+        for (PaidOrder order : List.of(first, next)) {
+            deliverOrderEvent(order.orderId(), "order.created", orderDeadlineService::handle);
+            makeDeadlinesDue(order.orderId());
+        }
+        Long firing = jdbcTemplate.queryForObject(
+                "SELECT id FROM order_deadlines WHERE order_id = ?", Long.class, first.orderId());
+
+        try (ExecutorService otherPoller = Executors.newSingleThreadExecutor();
+             RowLockHolder deadline = holdRow(otherPoller, "order_deadlines", firing)) {
+            Assertions.assertEquals(1, orderDeadlineProcessor.fireDueDeadlines());
+            Assertions.assertEquals("CANCELLED", orderStatus(next.orderId()));
+        }
+        Assertions.assertEquals(1, orderDeadlineProcessor.fireDueDeadlines(), "leaves no deadline due behind");
     }
 
 

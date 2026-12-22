@@ -272,7 +272,8 @@ class AfterSalesPollerTests {
                         .setConversionService(ApplicationConversionService.getSharedInstance()))
                 .withBean(AfterSalesDeadlineProcessor.class, () -> Mockito.mock(AfterSalesDeadlineProcessor.class))
                 .withBean(RefundExecutor.class, () -> Mockito.mock(RefundExecutor.class))
-                .withUserConfiguration(AfterSalesPoller.class);
+                .withUserConfiguration(AfterSalesPoller.class)
+                .withPropertyValues("app.kafka.enabled=true");
 
         contextRunner.run(context -> Assertions.assertEquals(
                 Duration.ofSeconds(5), context.getBean(AfterSalesPoller.class).tickBudget()));

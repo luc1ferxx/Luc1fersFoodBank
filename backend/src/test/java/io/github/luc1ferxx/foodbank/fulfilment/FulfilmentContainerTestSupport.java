@@ -85,13 +85,12 @@ abstract class FulfilmentContainerTestSupport {
     static void registerRedisKafkaAndApp(DynamicPropertyRegistry registry, GenericContainer<?> redis, KafkaContainer kafka) {
         registry.add("spring.data.redis.host", redis::getHost);
         registry.add("spring.data.redis.port", redis::getFirstMappedPort);
+        registry.add("spring.cache.type", () -> "redis");
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
         registry.add("app.kafka.enabled", () -> "true");
         registry.add("app.outbox.publisher-enabled", () -> "true");
         registry.add("app.outbox.publish-interval", () -> "200ms");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.kafka.listener-backoff", () -> "200ms");
         // Push signals take the production path through the Redis container (the tests' default is local).
         registry.add("app.push.fanout", () -> "redis");

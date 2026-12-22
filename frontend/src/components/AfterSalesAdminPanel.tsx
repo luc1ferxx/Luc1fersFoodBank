@@ -2,11 +2,13 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   AFTER_SALES_STATUSES,
   type AfterSalesCase,
+  type AfterSalesMerchantDecision,
   ARBITRATION_DECISIONS,
   type ArbitrationDecision,
   parseAfterSalesStatus,
 } from "../api/dto";
 import { ARBITRATION_NOTE_MAX, type AfterSalesAdmin } from "../hooks/useAfterSalesAdmin";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, utcTimestamp } from "../lib/format";
 import {
   ACTOR_LABELS,
@@ -20,6 +22,12 @@ import {
 } from "../lib/labels";
 import { Alert } from "./Alert";
 import { Countdown } from "./Countdown";
+
+const MERCHANT_DECISION_LABELS: Readonly<Record<AfterSalesMerchantDecision, string>> = {
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  OFFERED: "Offered a partial refund",
+};
 
 const DECISION_LABELS: Readonly<Record<ArbitrationDecision, string>> = {
   FULL: "Full refund",
@@ -95,7 +103,9 @@ function ArbitrationForm({ current, admin }: { current: AfterSalesCase; admin: A
           onChange={(event) => setNote(event.target.value)}
         />
       </label>
-      <Alert tone="danger">{admin.arbitrateErrors.get(current.id)}</Alert>
+      <Alert tone="danger">
+        {failureCopy(admin.arbitrateErrors.get(current.id), current.status)}
+      </Alert>
       <button className="primary-button" type="submit" disabled={submitting}>
         {submitting ? "Submitting..." : "Submit decision"}
       </button>
@@ -146,7 +156,7 @@ function CaseDetails({ current, admin }: { current: AfterSalesCase; admin: After
           <>
             <dt>Restaurant</dt>
             <dd>
-              {current.merchant_decision}
+              {MERCHANT_DECISION_LABELS[current.merchant_decision]}
               {current.merchant_note ? `: ${current.merchant_note}` : ""}
             </dd>
           </>
@@ -172,7 +182,7 @@ function CaseDetails({ current, admin }: { current: AfterSalesCase; admin: After
       </dl>
 
       {current.refund ? (
-        <div className="after-sales" aria-label={`Refund #${current.refund.id}`}>
+        <div className="after-sales" role="group" aria-label={`Refund #${current.refund.id}`}>
           <h4>
             Refund #{current.refund.id} ·{" "}
             <StatusBadge
@@ -216,7 +226,12 @@ function CaseDetails({ current, admin }: { current: AfterSalesCase; admin: After
 
       {current.status === "IN_ARBITRATION" ? (
         <ArbitrationForm key={current.id} current={current} admin={admin} />
-      ) : null}
+      ) : (
+        // A refused decision reads the case again, which may no longer wait for one.
+        <Alert tone="danger">
+          {failureCopy(admin.arbitrateErrors.get(current.id), current.status)}
+        </Alert>
+      )}
     </article>
   );
 }

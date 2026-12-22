@@ -185,6 +185,46 @@ describe("admin console: merchant accounts", () => {
     );
     expect(row).toHaveTextContent("Active");
   });
+
+  it("drops a row's error once the list shows that the deactivation went through", async () => {
+    const backend = adminBackend();
+    // The account is deactivated, but the answer is lost on the way back.
+    backend.on("PATCH", "/admin/merchants/3", () => {
+      backend.state.merchantAccounts.forEach((account) => {
+        account.active = false;
+      });
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    const section = await openAdmin(user);
+    await user.click(
+      await within(section).findByRole("button", {
+        name: "Deactivate merchant.burgerbarn@example.com",
+      }),
+    );
+    expect(await within(section).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(section).findByRole("button", {
+        name: "Activate merchant.burgerbarn@example.com",
+      }),
+    ).toBeVisible();
+    expect(within(section).queryByRole("alert")).toBeNull();
+
+    // Somebody activates the account again: the old error does not come back.
+    backend.state.merchantAccounts.forEach((account) => {
+      account.active = true;
+    });
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(section).findByRole("button", {
+        name: "Deactivate merchant.burgerbarn@example.com",
+      }),
+    ).toBeVisible();
+    expect(within(section).queryByRole("alert")).toBeNull();
+  });
 });
 
 describe("admin console: rider accounts", () => {
@@ -401,7 +441,7 @@ describe("admin console: after-sales", () => {
     expect(history).toHaveTextContent("Restaurant · Looked fine when it left");
     expect(history).toHaveTextContent("Customer · Both burgers were cold");
     expect(details).toHaveTextContent("2 x Whopper · $12.78");
-    expect(details).toHaveTextContent("REJECTED: Looked fine when it left");
+    expect(details).toHaveTextContent("Rejected: Looked fine when it left");
     expect(within(details).getByRole("form", { name: "Arbitrate case #900" })).toBeVisible();
 
     // Another status, and a case whose refund failed: staff see its last error.
@@ -412,9 +452,10 @@ describe("admin console: after-sales", () => {
       ),
     );
     const refunding = await viewCase(section, user, 905);
-    expect(refunding).toHaveTextContent("Refund #906 · Failed");
-    expect(refunding).toHaveTextContent("5 attempt(s)");
-    expect(refunding).toHaveTextContent("Last error: Gateway timeout");
+    const refund = within(refunding).getByRole("group", { name: "Refund #906" });
+    expect(refund).toHaveTextContent("Refund #906 · Failed");
+    expect(refund).toHaveTextContent("5 attempt(s)");
+    expect(refund).toHaveTextContent("Last error: Gateway timeout");
     expect(within(refunding).queryByRole("form")).toBeNull();
 
     const failed = within(section).getByRole("region", { name: "Failed refunds" });
@@ -431,7 +472,7 @@ describe("admin console: after-sales", () => {
 
     await decide(await viewCase(section, user, 900), user, "Full refund", "Both were cold");
     expect(
-      await within(section).findByText("Case #900 arbitrated: it is REFUNDING now."),
+      await within(section).findByText("Case #900 arbitrated: it is Refunding now."),
     ).toBeVisible();
     const full = within(section).getByRole("article", { name: "Case #900 details" });
     expect(full).toHaveTextContent("Full refund granted by the platform");
@@ -446,12 +487,12 @@ describe("admin console: after-sales", () => {
       "6.39",
     );
     expect(
-      await within(section).findByText("Case #901 arbitrated: it is REFUNDING now."),
+      await within(section).findByText("Case #901 arbitrated: it is Refunding now."),
     ).toBeVisible();
 
     await decide(await viewCase(section, user, 902), user, "Reject", "No evidence");
     expect(
-      await within(section).findByText("Case #902 arbitrated: it is CLOSED now."),
+      await within(section).findByText("Case #902 arbitrated: it is Closed now."),
     ).toBeVisible();
     expect(within(section).getByRole("article", { name: "Case #902 details" })).toHaveTextContent(
       "Rejected by the platform",
@@ -520,7 +561,7 @@ describe("admin console: after-sales", () => {
     expect(backend.callsTo("POST", "/admin/after-sales/900/arbitrate")).toHaveLength(0);
 
     await decide(details, user, "Partial refund", "Partly", "950");
-    expect(await screen.findByText("Case #900 arbitrated: it is REFUNDING now.")).toBeVisible();
+    expect(await screen.findByText("Case #900 arbitrated: it is Refunding now.")).toBeVisible();
     expect(backend.callsTo("POST", "/admin/after-sales/900/arbitrate").map(requestJson)).toEqual([
       { decision: "PARTIAL", amount: 950, note: "Partly" },
     ]);
@@ -546,7 +587,7 @@ describe("admin console: after-sales", () => {
     await decide(details, user, "Partial refund", "One was cold", "5");
     expect(await within(details).findByText(/Trace trace-2\./)).toBeVisible();
     await user.click(within(details).getByRole("button", { name: "Submit decision" }));
-    expect(await screen.findByText("Case #900 arbitrated: it is REFUNDING now.")).toBeVisible();
+    expect(await screen.findByText("Case #900 arbitrated: it is Refunding now.")).toBeVisible();
 
     const calls = backend.callsTo("POST", "/admin/after-sales/900/arbitrate");
     expect(calls.map(requestJson)).toEqual([
@@ -585,11 +626,11 @@ describe("admin console: after-sales", () => {
     // Each retry replays its own case's attempt, whatever was arbitrated in between.
     await decide(await viewCase(section, user, 900), user, "Full refund", "Both were cold");
     expect(
-      await within(section).findByText("Case #900 arbitrated: it is REFUNDING now."),
+      await within(section).findByText("Case #900 arbitrated: it is Refunding now."),
     ).toBeVisible();
     await decide(await viewCase(section, user, 901), user, "Reject", "No evidence");
     expect(
-      await within(section).findByText("Case #901 arbitrated: it is CLOSED now."),
+      await within(section).findByText("Case #901 arbitrated: it is Closed now."),
     ).toBeVisible();
 
     const firstKeys = idempotencyKeys(backend.callsTo("POST", "/admin/after-sales/900/arbitrate"));
@@ -597,6 +638,60 @@ describe("admin console: after-sales", () => {
     expect(firstKeys).toEqual([expect.any(String), firstKeys[0]]);
     expect(secondKeys).toEqual([expect.any(String), secondKeys[0]]);
     expect(secondKeys[0]).not.toBe(firstKeys[0]);
+  });
+
+  it("shows the case as it is now, and the refusal, when a decision comes too late", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    const details = await viewCase(section, user, 900);
+
+    // The customer withdraws the request while the admin writes the decision.
+    backend.state.afterSalesCases = [
+      escalatedCase(900, { status: "CLOSED", close_reason: "WITHDRAWN", deadline_at: null }),
+      escalatedCase(901),
+    ];
+    await decide(details, user, "Full refund", "Both were cold");
+
+    expect(await within(details).findByText("Closed", { selector: ".status-badge" })).toBeVisible();
+    expect(within(details).queryByRole("form")).toBeNull();
+    expect(within(details).getByRole("alert")).toHaveTextContent(
+      "409: After-sales case is CLOSED; only IN_ARBITRATION cases can be arbitrated",
+    );
+    const queue = within(section).getByRole("list", { name: "Refund requests" });
+    await waitFor(() =>
+      expect(within(queue).queryByRole("article", { name: "Case #900" })).toBeNull(),
+    );
+    expect(within(queue).getByRole("article", { name: "Case #901" })).toBeVisible();
+  });
+
+  it("drops a decision's error once the case shows that it went through", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900)];
+    // The decision is taken, but its answer is lost on the way back.
+    backend.on("POST", "/admin/after-sales/900/arbitrate", () => {
+      backend.state.afterSalesCases = [
+        escalatedCase(900, {
+          status: "REFUNDING",
+          approved_amount: 12.78,
+          resolution: "ARBITRATION_FULL",
+          deadline_at: null,
+        }),
+      ];
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    const details = await viewCase(section, user, 900);
+    await decide(details, user, "Full refund", "Both were cold");
+    expect(await within(details).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(details).findByText("Refunding", { selector: ".status-badge" }),
+    ).toBeVisible();
+    expect(within(details).queryByRole("alert")).toBeNull();
   });
 
   it("retries a failed refund, and re-reads the list when it is no longer failed", async () => {
@@ -607,9 +702,7 @@ describe("admin console: after-sales", () => {
     const failed = within(section).getByRole("region", { name: "Failed refunds" });
 
     await user.click(await within(failed).findByRole("button", { name: "Retry refund #906" }));
-    expect(
-      await within(section).findByText("Refund #906 is PENDING again; the executor will retry it."),
-    ).toBeVisible();
+    expect(await within(section).findByText("Refund #906 will be tried again.")).toBeVisible();
     expect(within(failed).queryByRole("row", { name: /Refund #906/ })).toBeNull();
     expect(
       backend.callsTo("POST", "/admin/refunds/906/retry")[0]?.headers.get("Idempotency-Key"),
@@ -627,6 +720,39 @@ describe("admin console: after-sales", () => {
     );
     await waitFor(() => expect(backend.callsTo("GET", "/admin/refunds")).toHaveLength(reads + 1));
     expect(await within(failed).findByText("No failed refunds.")).toBeVisible();
+  });
+
+  it("drops a retry's error once the refund is no longer listed as failed", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [failedRefundCase(905, 906)];
+    // The refund is queued again, but the answer is lost on the way back.
+    backend.on("POST", "/admin/refunds/906/retry", () => {
+      const refund = backend.state.afterSalesCases[0]?.refund;
+      if (refund) {
+        refund.status = "PENDING";
+      }
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    const failed = within(section).getByRole("region", { name: "Failed refunds" });
+    await user.click(await within(failed).findByRole("button", { name: "Retry refund #906" }));
+    expect(await within(failed).findByRole("alert")).toHaveTextContent(
+      "Refund #906: 502: Bad gateway",
+    );
+
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(await within(failed).findByText("No failed refunds.")).toBeVisible();
+    expect(within(failed).queryByRole("alert")).toBeNull();
+
+    // The gateway refuses that try as well: the old error does not come back.
+    const refund = backend.state.afterSalesCases[0]?.refund;
+    if (refund) {
+      refund.status = "FAILED";
+    }
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(await within(failed).findByRole("button", { name: "Retry refund #906" })).toBeVisible();
+    expect(within(failed).queryByRole("alert")).toBeNull();
   });
 
   it("drops a slow case response once another case is selected", async () => {
@@ -680,6 +806,29 @@ describe("admin console: after-sales", () => {
     expect(within(section).queryByRole("article", { name: "Case #900 details" })).toBeNull();
     // The queue is read again: a read in flight may predate the decision.
     expect(backend.callsTo("GET", "/admin/after-sales")).toHaveLength(queueReads + 1);
+  });
+
+  it("stays on another case when the decision on the one before comes too late", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
+    const arbitration = deferred();
+    backend.on("POST", "/admin/after-sales/900/arbitrate", () => arbitration.promise);
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    await decide(await viewCase(section, user, 900), user, "Reject", "Not supported by the photos");
+    const other = await viewCase(section, user, 901);
+
+    const reads = backend.callsTo("GET", "/admin/after-sales").length;
+    arbitration.resolve(
+      apiError(409, "After-sales case is CLOSED", { code: "AFTER_SALES_STATUS_CONFLICT" }),
+    );
+    // The refusal has arrived once the queue is read again.
+    await waitFor(() =>
+      expect(backend.callsTo("GET", "/admin/after-sales")).toHaveLength(reads + 1),
+    );
+    await flushPromises();
+    expect(other).toBeVisible();
+    expect(within(section).queryByRole("article", { name: "Case #900 details" })).toBeNull();
   });
 
   it("shows an arbitration's progress and failure on its own case only", async () => {

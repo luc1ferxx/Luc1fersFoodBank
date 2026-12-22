@@ -97,7 +97,8 @@ class AfterSalesNotificationServiceTests {
                 sequenceTracker
         );
         Mockito.when(processedEventService.markIfUnseen(
-                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+                Mockito.eq(AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER),
+                Mockito.any(AfterSalesEventEnvelope.class)))
                 .thenReturn(true);
         Mockito.when(sequenceTracker.advance(Mockito.any(), Mockito.any())).thenReturn(true);
     }
@@ -105,19 +106,15 @@ class AfterSalesNotificationServiceTests {
 
     @Test
     void caseOpened_ofACustomerRequest_shouldConfirmItWithTheAmountAndTheRestaurantsDeadline() {
-        service.handle(request().envelope("evt-opened", FulfilmentEvents.AFTER_SALES_CASE_OPENED));
+        AfterSalesEventEnvelope opened = request().envelope("evt-opened", FulfilmentEvents.AFTER_SALES_CASE_OPENED);
+
+        service.handle(opened);
 
         assertNotified(FulfilmentEvents.AFTER_SALES_CASE_OPENED, "case:501", "Refund requested",
                 "Your refund request of 10.59 USD for " + ORDER + " was sent to the restaurant. If it does not answer by "
                         + "2026-04-27 15:42 UTC, the request is approved automatically.");
         Mockito.verify(processedEventService).markIfUnseen(
-                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER,
-                "evt-opened",
-                "evt-opened",
-                FulfilmentEvents.AFTER_SALES_CASE_OPENED,
-                "AFTER_SALES_CASE",
-                501L
-        );
+                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, opened);
         // The payload carries the order number: no lookup.
         Mockito.verifyNoInteractions(orderRepository, orderPaymentRepository);
     }
@@ -330,13 +327,7 @@ class AfterSalesNotificationServiceTests {
 
         InOrder steps = Mockito.inOrder(processedEventService, sequenceTracker);
         steps.verify(processedEventService).markIfUnseen(
-                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER,
-                "evt-stale-opened",
-                "evt-stale-opened",
-                FulfilmentEvents.AFTER_SALES_CASE_OPENED,
-                "AFTER_SALES_CASE",
-                501L
-        );
+                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, opened);
         steps.verify(sequenceTracker).advance(AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, opened);
         Mockito.verifyNoInteractions(orderNotificationRepository, orderRepository);
     }
@@ -347,11 +338,11 @@ class AfterSalesNotificationServiceTests {
      */
     @Test
     void redeliveredEvent_shouldNotMoveThePosition() {
+        AfterSalesEventEnvelope seen = request().envelope("evt-seen", FulfilmentEvents.AFTER_SALES_CASE_OPENED);
         Mockito.when(processedEventService.markIfUnseen(
-                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
-                .thenReturn(false);
+                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, seen)).thenReturn(false);
 
-        service.handle(request().envelope("evt-seen", FulfilmentEvents.AFTER_SALES_CASE_OPENED));
+        service.handle(seen);
 
         Mockito.verifyNoInteractions(sequenceTracker, orderNotificationRepository);
     }
@@ -359,23 +350,16 @@ class AfterSalesNotificationServiceTests {
 
     @Test
     void redeliveredEvent_shouldBeMarkedOnceAndNotifyOnce() {
-        Mockito.when(processedEventService.markIfUnseen(
-                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
-                .thenReturn(true, false);
         AfterSalesEventEnvelope opened = request().envelope("evt-redelivered", FulfilmentEvents.AFTER_SALES_CASE_OPENED);
+        Mockito.when(processedEventService.markIfUnseen(
+                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, opened)).thenReturn(true, false);
 
         service.handle(opened);
         service.handle(opened);
 
         Mockito.verify(processedEventService, Mockito.times(2)).markIfUnseen(
-                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER,
-                "evt-redelivered",
-                "evt-redelivered",
-                FulfilmentEvents.AFTER_SALES_CASE_OPENED,
-                "AFTER_SALES_CASE",
-                501L
-        );
-        Mockito.verify(orderNotificationRepository, Mockito.times(1)).insertIfAbsentInScope(
+                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, opened);
+        Mockito.verify(orderNotificationRepository, Mockito.times(1)).insertIfAbsent(
                 Mockito.anyLong(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(),
                 Mockito.anyString(), Mockito.any(LocalDateTime.class));
     }
@@ -403,7 +387,7 @@ class AfterSalesNotificationServiceTests {
         ArgumentCaptor<String> eventTypes = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> scopes = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
-        Mockito.verify(orderNotificationRepository, Mockito.times(3)).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository, Mockito.times(3)).insertIfAbsent(
                 Mockito.eq(ORDER_ID), Mockito.eq(CUSTOMER_ID), eventTypes.capture(), scopes.capture(),
                 Mockito.anyString(), messages.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertEquals(List.of(
@@ -427,7 +411,7 @@ class AfterSalesNotificationServiceTests {
 
         Mockito.verify(orderRepository).findOrderNoById(ORDER_ID);
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        Mockito.verify(orderNotificationRepository).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
                 Mockito.eq(ORDER_ID), Mockito.eq(CUSTOMER_ID), Mockito.anyString(), Mockito.eq("case:501"),
                 Mockito.anyString(), message.capture(), Mockito.any(LocalDateTime.class));
         Assertions.assertTrue(message.getValue().contains("for order #1001 "), message.getValue());
@@ -436,10 +420,12 @@ class AfterSalesNotificationServiceTests {
 
     @Test
     void eventWithoutItsIdentifiers_shouldBeRefusedWithoutANotification() {
-        Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(
-                request().envelope("  ", FulfilmentEvents.AFTER_SALES_CASE_OPENED)));
-        Mockito.verifyNoInteractions(processedEventService);
+        AfterSalesEventEnvelope withoutAnId = request().envelope("  ", FulfilmentEvents.AFTER_SALES_CASE_OPENED);
+        // The mark checks the id.
+        Mockito.when(processedEventService.markIfUnseen(
+                AfterSalesNotificationService.AFTER_SALES_NOTIFICATION_CONSUMER, withoutAnId)).thenCallRealMethod();
 
+        Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(withoutAnId));
         Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(
                 request().caseId(null).envelope("evt-no-case", FulfilmentEvents.AFTER_SALES_CASE_OPENED)));
         Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(
@@ -449,7 +435,7 @@ class AfterSalesNotificationServiceTests {
 
 
     private void assertNotified(String eventType, String scope, String title, String message) {
-        Mockito.verify(orderNotificationRepository).insertIfAbsentInScope(
+        Mockito.verify(orderNotificationRepository).insertIfAbsent(
                 Mockito.eq(ORDER_ID),
                 Mockito.eq(CUSTOMER_ID),
                 Mockito.eq(eventType),

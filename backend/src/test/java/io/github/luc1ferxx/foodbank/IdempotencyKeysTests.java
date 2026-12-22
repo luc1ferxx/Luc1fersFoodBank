@@ -8,7 +8,8 @@ import org.junit.jupiter.api.Test;
 
 
 /**
- * The Idempotency-Key check that the checkouts, the order commands and the after-sales commands share.
+ * The Idempotency-Key check and the request hash that the checkouts, the order commands and the after-sales commands
+ * share.
  */
 class IdempotencyKeysTests {
 
@@ -28,5 +29,13 @@ class IdempotencyKeysTests {
                 () -> IdempotencyKeys.normalize("k".repeat(256)));
         Assertions.assertEquals(BadRequestException.DEFAULT_CODE, tooLong.getCode());
         Assertions.assertEquals("Idempotency-Key header must be 255 characters or fewer", tooLong.getMessage());
+    }
+
+
+    @Test
+    void sha256_shouldBeTheLowerCaseHexDigestOfTheUtf8Bytes() {
+        // printf 'José' | shasum -a 256. Stored hashes are compared with this one, so it must not change.
+        Assertions.assertEquals("24c2ab65b7adab7e070ba05a00a3f3ae074e28b8bcdd59735b7107e7a538a551",
+                IdempotencyKeys.sha256("José"));
     }
 }

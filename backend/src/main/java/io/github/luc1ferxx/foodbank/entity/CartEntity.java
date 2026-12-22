@@ -6,9 +6,6 @@ import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.relational.core.mapping.Table;
 
 
-import io.github.luc1ferxx.foodbank.money.Money;
-
-
 import java.math.BigDecimal;
 
 
@@ -32,10 +29,5 @@ public record CartEntity(
 
     public CartEntity(Long id, Long customerId, BigDecimal totalPrice, String currency) {
         this(id, customerId, totalPrice, currency, 0L);
-    }
-
-
-    public Money total() {
-        return Money.of(totalPrice, currency);
     }
 }

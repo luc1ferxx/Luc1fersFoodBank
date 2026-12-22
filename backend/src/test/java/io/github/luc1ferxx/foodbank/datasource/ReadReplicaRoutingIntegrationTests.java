@@ -99,11 +99,6 @@ class ReadReplicaRoutingIntegrationTests {
     static void configure(DynamicPropertyRegistry registry) {
         DATABASES.register(registry);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.datasource.replica.sticky-window", () -> STICKY_WINDOW.toMillis() + "ms");
         registry.add("app.datasource.replica.max-lag", () -> MAX_LAG.toMillis() + "ms");
         registry.add("app.datasource.replica.lag-check-interval", () -> "200ms");
@@ -208,6 +203,12 @@ class ReadReplicaRoutingIntegrationTests {
         assertServedByTheReplica(get("/admin/deliveries").session(admin));
         assertServedByTheReplica(get("/merchant/orders").session(merchant));
         assertServedByTheReplica(get("/rider/deliveries").session(rider));
+
+        // The read that confirms a cart after a 409 must see the change it lost to, from whatever session it came.
+        double replicaReads = reads("replica-1", ReplicaRouter.REASON_REPLICA);
+        mockMvc.perform(get("/cart").param("latest", "true").session(admin)).andExpect(status().isOk());
+        Assertions.assertEquals(replicaReads, reads("replica-1", ReplicaRouter.REASON_REPLICA),
+                "the latest cart is the primary's");
     }
 
 

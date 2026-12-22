@@ -5,6 +5,7 @@ import {
   type RiderDeliveryFilter,
   useRiderConsole,
 } from "../hooks/useRiderConsole";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime } from "../lib/format";
 import { DELIVERY_STATUS_LABELS, orderLabel } from "../lib/labels";
 
@@ -174,7 +175,13 @@ export function RiderConsole({ user }: { user: CurrentUser }) {
               type="checkbox"
               checked={rider.polling && !rider.forbidden}
               disabled={rider.forbidden}
-              onChange={(event) => rider.setPolling(event.target.checked)}
+              onChange={(event) => {
+                rider.setPolling(event.target.checked);
+                // The next poll may be a minute away.
+                if (event.target.checked) {
+                  rider.reload();
+                }
+              }}
             />
             Auto-refresh
           </label>
@@ -205,7 +212,7 @@ export function RiderConsole({ user }: { user: CurrentUser }) {
                 delivery={delivery}
                 pending={rider.pending.get(delivery.delivery_id)}
                 locked={locked}
-                error={rider.commandErrors.get(delivery.delivery_id) ?? ""}
+                error={failureCopy(rider.commandErrors.get(delivery.delivery_id), delivery.status)}
                 onPickedUp={rider.markPickedUp}
                 onDelivered={rider.markDelivered}
               />

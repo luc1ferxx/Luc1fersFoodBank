@@ -192,7 +192,9 @@ export function MerchantAccounts({
                       pending={merchants.pending.has(account.merchant_id)}
                       onChange={(active) => void merchants.setActive(account, active)}
                     />
-                    <Alert tone="danger">{merchants.rowErrors.get(account.merchant_id)}</Alert>
+                    <Alert tone="danger">
+                      {merchants.rowErrors.get(account.merchant_id)?.message}
+                    </Alert>
                   </td>
                 </tr>
               ))}
@@ -305,7 +307,7 @@ export function RiderAccounts() {
                       pending={riders.pending.has(account.rider_id)}
                       onChange={(active) => void riders.setActive(account, active)}
                     />
-                    <Alert tone="danger">{riders.rowErrors.get(account.rider_id)}</Alert>
+                    <Alert tone="danger">{riders.rowErrors.get(account.rider_id)?.message}</Alert>
                   </td>
                 </tr>
               ))}

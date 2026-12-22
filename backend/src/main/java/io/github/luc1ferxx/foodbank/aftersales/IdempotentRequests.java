@@ -5,17 +5,12 @@ import io.github.luc1ferxx.foodbank.entity.IdempotencyRequestEntity;
 import io.github.luc1ferxx.foodbank.exception.ConflictException;
 import io.github.luc1ferxx.foodbank.repository.IdempotencyRequestRepository;
 import io.github.luc1ferxx.foodbank.service.IdempotencyKeys;
-import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
-import java.util.HexFormat;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -37,29 +32,10 @@ public class IdempotentRequests {
     private static final String SUCCEEDED = "SUCCEEDED";
 
     private final IdempotencyRequestRepository idempotencyRequestRepository;
-    private final IdempotencyRequestInitializer idempotencyRequestInitializer;
 
 
-    public IdempotentRequests(
-            IdempotencyRequestRepository idempotencyRequestRepository,
-            IdempotencyRequestInitializer idempotencyRequestInitializer
-    ) {
+    public IdempotentRequests(IdempotencyRequestRepository idempotencyRequestRepository) {
         this.idempotencyRequestRepository = idempotencyRequestRepository;
-        this.idempotencyRequestInitializer = idempotencyRequestInitializer;
-    }
-
-
-    /**
-     * The SHA-256 of {@code text} in lower-case hex: the request hash of a canonical request, or the digest of a free
-     * text inside one.
-     */
-    public static String sha256(String text) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
     }
 
 
@@ -83,7 +59,7 @@ public class IdempotentRequests {
             Supplier<Binding> request
     ) {
         LocalDateTime now = LocalDateTime.now();
-        int inserted = idempotencyRequestInitializer.insertIfAbsent(
+        int inserted = idempotencyRequestRepository.insertIfAbsent(
                 customerId,
                 scope,
                 idempotencyKey,

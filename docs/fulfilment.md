@@ -310,7 +310,10 @@ duty: a rider does it with `PUT /rider/me/availability`, or an admin who knows t
 `PATCH /admin/riders/{id}` `{"on_duty": true}` (add `"active": true` for a deactivated rider; a newly provisioned rider
 starts off duty, and reactivating alone leaves a rider off duty). Check `GET /admin/riders` for `"active": true,
 "on_duty": true`, then replay the dead letter with `POST /dead-letters/{id}/replay`. A replay before that fails again
-and goes back to the dead-letter topic; a replay after the customer cancelled assigns no rider.
+and goes back to the dead-letter topic; a replay after the customer cancelled assigns no rider. Replay it only while the
+order is still `ACCEPTED` or `PREPARING` (the `message_key` of its `dead_letter_events` row is the order id, and an
+admin can read `GET /orders/{id}/history`). Dispatch does not know when an admin completed an order by hand: it would
+still assign a rider, and only picking up and delivering closes that delivery.
 
 ## Configuration
 
@@ -319,10 +322,10 @@ and goes back to the dead-letter topic; a replay after the customer cancelled as
 | `app.fulfilment.accept-timeout-enabled` (`FULFILMENT_ACCEPT_TIMEOUT_ENABLED`) | `true` | Run the accept timeout for staffed restaurants (see the note at the top of this section); switching it off also drops pending accept deadlines without cancelling |
 | `app.fulfilment.accept-timeout` (`FULFILMENT_ACCEPT_TIMEOUT`) | `10m` | Cancel a `PAID` order not accepted in time (`MERCHANT_TIMEOUT`) |
 | `app.fulfilment.payment-timeout` (`FULFILMENT_PAYMENT_TIMEOUT`) | `15m` | Cancel a `PLACED` order not paid in time (`PAYMENT_TIMEOUT`) |
-| `app.fulfilment.deadline-poller.enabled` | follows `app.kafka.enabled` | Run the deadline poller |
-| `app.fulfilment.deadline-poller.interval` | `1s` | Poll interval (timeout precision) |
-| `app.fulfilment.deadline-poller.batch-size` | `100` | Deadlines fired per run, one transaction each |
-| `app.fulfilment.deadline-poller.retry-backoff` | `30s` | Delay before retrying a deadline whose firing failed |
+| `app.fulfilment.deadline-poller.enabled` (`FULFILMENT_DEADLINE_POLLER_ENABLED`) | follows `app.kafka.enabled` | Run the deadline poller |
+| `app.fulfilment.deadline-poller.interval` (`FULFILMENT_DEADLINE_POLL_INTERVAL`) | `1s` | Poll interval (timeout precision) |
+| `app.fulfilment.deadline-poller.batch-size` (`FULFILMENT_DEADLINE_BATCH_SIZE`) | `100` | Deadlines fired per run, one transaction each |
+| `app.fulfilment.deadline-poller.retry-backoff` (`FULFILMENT_DEADLINE_RETRY_BACKOFF`) | `30s` | Delay before retrying a deadline whose firing failed |
 | `app.fulfilment.delivery-topic` (`KAFKA_DELIVERY_TOPIC`) | `delivery-events` | Delivery event topic |
 | `app.fulfilment.merchant-topic` (`KAFKA_MERCHANT_TOPIC`) | `merchant-events` | Merchant event topic (`merchant.order_received`) |
 | `app.fulfilment.*-group` | see the table above | Consumer group per module |
@@ -335,7 +338,9 @@ Metrics: `onlineorder.fulfilment.merchant.decisions{decision=accepted|rejected|t
 counts attempts, not orders: with no active rider each listener retry and each DLT replay counts once more. `failed`
 counts tries too: a deadline whose cancel rolled back counts once per try, every `retry-backoff`, until it fires or a
 later event of its order deletes it (`OnlineOrderOrderDeadlinesFailing`, docs/operations.md section 12, "Order
-deadlines").
+deadlines"). A deadline poller that is switched off or stuck counts nothing; the gauge
+`onlineorder.deadlines.oldest_overdue_age`, which covers the after-sales poller too, shows how long the oldest due
+deadline has waited (`OnlineOrderDeadlinesOverdue`, "Overdue refunds or deadlines" in the same section).
 
 Capacity: with Kafka on, the app runs 10 listener containers (the 6 fulfilment listeners, the 2 after-sales listeners on
 `after-sales-events`, notifications, the DLT). At the default concurrency of 3 that is 30 consumer threads, against 6

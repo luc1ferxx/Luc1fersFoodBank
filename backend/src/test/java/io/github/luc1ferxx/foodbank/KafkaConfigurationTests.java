@@ -65,7 +65,8 @@ class KafkaConfigurationTests {
             .withInitializer(context -> context.getBeanFactory()
                     .setConversionService(ApplicationConversionService.getSharedInstance()))
             .withConfiguration(AutoConfigurations.of(KafkaAutoConfiguration.class))
-            .withUserConfiguration(KafkaListenerConfig.class);
+            .withUserConfiguration(KafkaListenerConfig.class)
+            .withPropertyValues("app.kafka.enabled=true");
 
 
     @Test

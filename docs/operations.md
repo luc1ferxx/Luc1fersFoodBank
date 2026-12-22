@@ -94,15 +94,25 @@ one DEBUG line from `ApiExceptionHandler` ("Client went away while the response 
 request still counts in `http_server_requests`, with the status the response already carried and `exception="none"`
 (the observation filter tags only an exception that escaped the dispatcher or was sent through `sendError`).
 
-An exception that no handler answered (a bug, or a failure in a filter after the tracing ones, such as the session
-store's) is logged once at ERROR by `RequestTraceFilter`, with its stack trace and the request's `traceId`
-("Unhandled exception in GET /orders/{orderId}", with the matched route template, or `?` when no handler was
+An exception that no handler answered (a bug, or a failure in a filter after the tracing ones) is logged once at ERROR
+by `RequestTraceFilter`, with its stack trace and the request's `traceId`
+("Unhandled exception in GET /orders/{orderId}/history", with the matched route template, or `?` when no handler was
 matched), and the response is the container's `500` ([docs/api.md](api.md)). Tomcat then logs the same stack trace
 again ("Servlet.service() for servlet [dispatcherServlet] ... threw exception") without a trace id, because the
 observation filter has closed the request's scope by then; search for the first line. A client that went away is
 not logged there, nor is a request Tomcat rejects itself, a body or parameters it cannot read (`BadRequestException`,
 `InvalidParameterException`): Tomcat answers it `400`, or `413` for a form over its size limit, and logs it at DEBUG
 only.
+
+A request whose session Redis cannot read or save (it is down, slower than `REDIS_TIMEOUT` (500 ms) or answers with an
+error) fails in Spring Session's filter. `RequestTraceFilter` answers it `503 SERVICE_UNAVAILABLE` with
+`Retry-After: 1` and logs one WARN line without a stack trace ("Session store unavailable, answered 503: GET ?:
+io.lettuce.core.RedisCommandTimeoutException: ..."). The route is `?` when no handler had run: the session could not be
+read, or the request was a login or a logout. A route template there means that only the save after the handler failed,
+so what the request wrote stands, although its answer was dropped. One or two WARN lines with a stack trace, from
+`ApiExceptionHandler` or Spring MVC, come before it when the save failed while the answer was being sent (an error
+answer, a body over 8 KB, the start of a push stream); after a timeout one of them may read "Database busy". When part of
+the answer had already left, the request ends with the ERROR line above instead.
 
 A request whose statement waited longer than `lock_timeout` (3 s) for a lock, lost a deadlock, was cancelled on a
 read replica by a recovery conflict (section 11) or ran past `statement_timeout` (10 s) answers
@@ -194,7 +204,8 @@ Application metrics on top of Spring Boot's (HTTP, Hikari, Tomcat, JVM, the Kafk
 | `onlineorder_partitions_created_total{table}`, `onlineorder_partitions_dropped_total{table}`, `onlineorder_partitions_maintenance_failures_total{table}` | Partition maintenance job |
 | `onlineorder_ids_worker_id`, `onlineorder_ids_clock_backward_total{outcome}`, `onlineorder_ids_lease_lost_total` | Snowflake order numbers (section 9): the worker id in use (-1 without a lease), clock steps back waited out or refused, leases taken over |
 | `onlineorder_db_routing_reads_total{target,reason}`, `onlineorder_db_replica_lag_seconds{replica}`, `onlineorder_db_replica_routable{replica}` | Read replicas (only with `DATABASE_REPLICA_URLS`; section 11) |
-| `onlineorder_aftersales_refunds_total{outcome}`, `onlineorder_aftersales_cancellations_undercaptured_total`, `onlineorder_aftersales_deadlines_total{trigger,outcome}`, `onlineorder_aftersales_steps_total{action,from,to}`, `onlineorder_aftersales_merchant_decisions_total{decision}` | After-sales refunds, deadlines, case steps and merchant answers (section 12) |
+| `onlineorder_aftersales_*` | After-sales refunds, deadlines, case steps and merchant answers: section 12 has the list |
+| `onlineorder_deadlines_oldest_overdue_age_seconds` | How long the oldest due refund, after-sales deadline or order deadline has waited for its poller, 0 when none is past due (section 12) |
 | `onlineorder_security_rate_limit_rejected_total{route}`, `onlineorder_security_rate_limit_store_failure_total{route}` | Requests refused with `429 RATE_LIMITED` per bucket, and requests let through unchecked because the bucket check failed in Redis (fail open; `OnlineOrderRateLimiterFailingOpen`) |
 | `onlineorder_push_streams`, `onlineorder_push_signals_total{topic}`, `onlineorder_push_deliveries_total{topic}`, `onlineorder_push_publish_failures_total`, `onlineorder_push_subscribed` | Push signals (section 13): open streams on the instance, signals published after a commit, signals written to a stream, signals that could not be handed on, 1 while the instance receives the channel's messages (its own probe comes back) |
 
@@ -336,10 +347,11 @@ paid orders reach the merchant inbox within 2 s (section 17).
 | `OnlineOrderRefundGatewaySaturated` | every refund gateway thread was held by a hung call in every 5m window for 10m; no refund is claimed meanwhile (section 12, "A hung gateway") | warning |
 | `OnlineOrderAfterSalesDeadlinesFailing` | after-sales deadlines failed and backed off (`outcome="failed"`) in every 5m window for 15m; their cases stay past their deadline (section 12, "Deadlines") | warning |
 | `OnlineOrderOrderDeadlinesFailing` | order deadlines (accept and payment timeouts) failed to cancel their orders (`onlineorder_fulfilment_timeouts_total{result="failed"}`) in every 5m window for 15m; those orders stay `PAID` or `PLACED` past their timeout (section 12, "Order deadlines") | warning |
+| `OnlineOrderDeadlinesOverdue` | the oldest due refund, after-sales deadline or order deadline has waited over 15 minutes, for 5m: its poller is switched off or stuck, which the alerts on failures do not see, or it cannot get the work done (section 12, "Overdue refunds or deadlines") | warning |
 | `OnlineOrderCancellationsUndercaptured` | a paid order was cancelled with a refund above its captured payment in the last 15m; its refund will be given up (section 12) | warning |
 | `OnlineOrderPushPublishFailures` | push signals could not be handed on (a failed Redis publish, a full `push-delay`, `push-publisher` or `push-delivery` queue) in every 5m window for 10m; their recipients' consoles fall back to the 60 s poll (section 13) | warning |
 | `OnlineOrderPushSubscriptionDown` | an instance has not received its own push probe for 5m (`onlineorder_push_subscribed` at 0): not subscribed to the Redis channel, unable to reach Redis, or with its `push-delivery` thread stuck, so it receives no signal and its consoles poll every 60 s (section 13) | warning |
-| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, or its database unreachable (section 13) | warning |
+| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5m window for 10m: at `PUSH_MAX_STREAMS`, shutting down, its database unreachable, or Redis not saving the session (section 13) | warning |
 | `OnlineOrderMerchantReceiptSlow` | fewer than 95% of new paid orders reached the merchant inbox within 2 s over 5m (with at least 20 arrivals), for 2m; check Kafka lag, pending outbox age, password hashing and database waits (section 17) | warning |
 | `OnlineOrderMerchantReceiptMissing` | a payment captured 1-15 minutes ago still has no visible merchant row (one with `paid_at`) in the receipt monitor's samples, for 1m: stuck or lost, not merely slow; check the primary with `db/ops/missing_merchant_receipts.sql` and inspect the order consumer before any replay (section 17) | warning |
 | `OnlineOrderMerchantReceiptProbeStale` | an instance's receipt monitor has had no successful read of the primary for over 120s, for 1m; check its scheduler and database before trusting the count (section 17) | warning |
@@ -362,7 +374,8 @@ Fulfilment staffing (docs/fulfilment.md "Provisioning merchants and riders"):
   rising means no rider was active and on duty. Get one on duty first: the rider uses `PUT /rider/me/availability`, or
   an admin sets `PATCH /admin/riders/{id}` `{"on_duty": true}` (with `"active": true` for a deactivated rider; new and
   reactivated riders are off duty). Confirm with `GET /admin/riders`, then replay the dead letter; a replay before that
-  fails again.
+  fails again. Replay it only while the order (the dead letter's `message_key`) is still `ACCEPTED` or `PREPARING`:
+  dispatch would still assign a rider to an order an admin completed by hand (docs/fulfilment.md "No rider on duty").
 - Deactivating a rider leaves their open deliveries with them (`active_deliveries` in the response). List them with
   `GET /admin/deliveries?rider_id={id}` and move each with `POST /admin/deliveries/{id}/reassign` `{"rider_id": n}` to
   an active, on-duty rider, or reactivate the rider (an order still `ACCEPTED` can also be cancelled). The moves share
@@ -419,6 +432,9 @@ Checkout failing (`OnlineOrderCheckoutErrors`):
   `APP_IDS_MAX_CLOCK_BACKWARD` (50ms), until its clock has caught up
   (`onlineorder_ids_clock_backward_total{outcome="refused"}`; check the node's NTP), and without a worker-id lease
   (`onlineorder_ids_worker_id` at -1, its database unreachable for longer than the lease TTL), until it holds one again.
+  The WARN "Session store unavailable, answered 503: POST /payments/checkout: ..." is a checkout that ran, but whose
+  session Redis could not save afterwards (section 1); one whose session Redis could not even read reaches no route and
+  counts for `OnlineOrderHighErrorRate` only.
 - A 500 is a bug: the ERROR line "Unhandled exception in POST /payments/checkout" carries the trace id (section 1).
 
 ## 3. Container image
@@ -594,9 +610,10 @@ JSON's timestamps as UTC (docs/correctness.md "Timestamps and time zone"). Opera
 Rows written by a server in another zone keep that zone's wall-clock time; nothing converts them. The images already
 ran in UTC, so their deployments see no change. A backend whose JVM was not in UTC (`bootRun` on a laptop in another
 zone) left older rows that now read as shifted by its offset, deadlines and request windows included. Reset a local
-or demo database as AGENTS.md describes (recreate `onlineorder`, or delete the `onlineorder-pg16-local` volume), and
-sign in again afterwards: a session from before the reset keeps the customer id it remembers for up to 5 minutes
-after its last database read (section 6, "Sessions across a rollout or rollback").
+or demo database as AGENTS.md describes (recreate `onlineorder`, or delete the volume `backend_onlineorder-pg16-local`),
+and sign out and in again afterwards: a session from before the reset keeps the customer id it remembers for up to 5
+minutes after its last database read, also through a login sent with its cookie (section 6, "Sessions across a rollout
+or rollback").
 
 ```sh
 docker build -t onlineorder:local .
@@ -727,7 +744,7 @@ docker run --rm -v /tmp:/m:ro ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary 
 | `APP_IDS_WORKER_ID_SOURCE` | `static` (with `APP_IDS_WORKER_ID`, default 0) | ConfigMap: `lease` (section 9) |
 | `CLEANUP_AUDIT_LOG_RETENTION`, `CLEANUP_ORDER_STATUS_HISTORY_RETENTION` | `0d` (kept forever) | - |
 | `PARTITIONS_MONTHS_AHEAD`, `PARTITIONS_LOCK_TIMEOUT`, `PARTITIONS_MAINTENANCE_ENABLED` | 3, 1s (keep it below the pool's `lock_timeout`, section 9), true | - |
-| `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | section 12; `FULFILMENT_LISTENER_CONCURRENCY`: section 16 | - |
+| `AFTER_SALES_*` (time limits, poller, refunds, refund gateway, consumer groups), `KAFKA_AFTER_SALES_TOPIC`, `FULFILMENT_LISTENER_CONCURRENCY` | [after-sales configuration](after-sales.md#after-sales-configuration-and-metrics); `FULFILMENT_LISTENER_CONCURRENCY`: section 16 | - |
 | `PUSH_FANOUT`, `PUSH_CHANNEL`, `PUSH_STREAM_TIMEOUT`, `PUSH_KEEPALIVE_INTERVAL`, `PUSH_PROBE_INTERVAL`, `PUSH_MAX_STREAMS_PER_USER`, `PUSH_MAX_STREAMS` | `redis`, `onlineorder:push:v1`, 30m, 25s, 30s, 5, 2000 (section 13) | - |
 
 **The session cookie's name.** The ConfigMap names the session cookie `__Host-SESSION`. A browser keeps a cookie with
@@ -1019,12 +1036,20 @@ changes, and when, is lost. `SchemaRolloutPostgresTests` runs it against Postgre
 Widen a large table online, one table at a time, before the release; V7 then skips its columns (it only widens
 columns that are still `integer`, and the sequence). The procedure drops and recreates every constraint and index on
 the swapped columns: PostgreSQL drops each index and constraint that involves a column when the column is dropped,
-and the code depends on them. Without them checkout and add-to-cart fail ("there is no unique or exclusion constraint
-matching the ON CONFLICT specification" for `uq_idempotency_request` and `uk_order_item_cart_menu`), and the
-fulfilment consumers' target-less `ON CONFLICT DO NOTHING` silently inserts duplicates (`uq_delivery_order`: a
-redelivered `order.accepted` would assign a second rider; also `uq_merchant_order_order`,
-`uq_order_deadline_order_type`, `dispatch_orders_pkey`, `uq_notification_order_event`). `SchemaRolloutPostgresTests`
-runs the procedure for `orders` (a key other tables reference) and `idempotency_requests` (an `ON CONFLICT` target).
+and the code depends on them. A missing `uk_order_item_cart_menu` shows at once: add-to-cart fails ("there is no unique
+or exclusion constraint matching the ON CONFLICT specification"). The ones below do not: their inserts use a
+target-less `ON CONFLICT DO NOTHING`, which silently inserts a duplicate when the constraint is gone.
+
+- `uq_idempotency_request`: the first request with an `Idempotency-Key` works; only its repeat goes wrong. A repeated
+  checkout, order command or after-sales command finds two rows for its key, answers `500` and is rolled back, so a
+  replayed paid checkout creates no second order. A repeated add to the cart is refused with `409 CART_CHANGED`, or
+  adds the dish again when the client sent no cart version.
+- `uq_delivery_order` (a redelivered `order.accepted` would assign a second rider), `uq_merchant_order_order`,
+  `uq_order_deadline_order_type` and `dispatch_orders_pkey`: the consumers' inserts.
+
+So a checkout that works after the swap proves nothing. Compare the constraints with the inventory query
+`backend/src/main/resources/db/ops/key_dependents.sql` (steps 0 and 4). `SchemaRolloutPostgresTests` runs the procedure
+for `orders` (a key other tables reference) and `idempotency_requests` (a unique constraint an insert relies on).
 
 0. Inventory: `psql -X -A -t -v ON_ERROR_STOP=1 -f backend/src/main/resources/db/ops/key_dependents.sql > before.txt`
    lists every constraint and index on a key column with its definition. The ones that matter for a table are its own
@@ -1069,8 +1094,10 @@ runs the procedure for `orders` (a key other tables reference) and `idempotency_
    for one (`SELECT pid, query FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'`; the query names the
    table) and end it with `SELECT pg_cancel_backend(<pid>)`.
 4. `ALTER TABLE ... VALIDATE CONSTRAINT` each of those foreign keys (no write lock). Run the inventory again into
-   `after.txt`: `diff before.txt after.txt` must print nothing, which also proves that the `ON CONFLICT` targets are
-   back. Then drop the old columns.
+   `after.txt`: `diff before.txt after.txt` must print nothing. Do not skip this: it is what proves that the unique
+   constraints above are back, such as
+   `idempotency_requests|constraint|uq_idempotency_request|UNIQUE (customer_id, scope, idempotency_key)`. Then drop the
+   old columns.
 
 ## 8. Event contracts and per-aggregate order (V9-V9_2, V13, V14)
 
@@ -1312,7 +1339,7 @@ growth without sharding it; the sharding plan, and why it waits, is
 
 ### Monthly partitions (V10)
 
-On PostgreSQL the append-only tables that grow with traffic are range-partitioned by month:
+On PostgreSQL these append-only tables are range-partitioned by month:
 
 | Table | Partition column | Retention | Default |
 | --- | --- | --- | --- |
@@ -1325,7 +1352,9 @@ the time the application writes (`LocalDateTime.now()`, UTC: section 3); `<table
 outside every partition. V10 copies each table into its partitioned replacement with its ids, keys, checks, the
 history's foreign key to `orders` and the indexes, and creates the months that have rows, the current month and the
 next three. H2 keeps plain tables (the `h2` profile deletes rows instead). `outbox_events` is not partitioned yet; it
-is the next candidate (partition by `created_at`, drop published months).
+is the next candidate (partition by `created_at`, drop published months). `order_notifications` is append-only too and
+is neither partitioned nor cleaned up: a completed order leaves about 7 rows, more with a refund request, of about 300
+bytes each with indexes.
 
 What partitioning changes, because a primary key or unique constraint of a partitioned table must contain the
 partition column:
@@ -1612,8 +1641,8 @@ logs a warning at start-up when it is not. If the session cannot be read (Redis 
 use the primary after that one failed lookup, and a write whose window cannot be stored still succeeds. During such
 an outage a signed-in user's public reads keep working: a catalog read that misses the cache waits for that one
 lookup and reads the primary (`ReadReplicaSessionStoreOutageTests`), and nothing else in a public read looks the
-session up (`WebConfig`). The user's other requests fail in the session filter, with or without replicas; requests
-without a session cookie never touch Redis for routing.
+session up (`WebConfig`). The user's other requests are answered `503` (section 1, "Logs"), with or without replicas;
+requests without a session cookie never touch Redis for routing.
 
 Reads do not go backwards within a request: its first replica-eligible read picks a replica and the request keeps
 it; if that replica drops out, or a read of the request had to use the primary, the rest of the request reads the
@@ -1708,7 +1737,7 @@ DATABASE_REPLICA_URLS=jdbc:postgresql://localhost:5434/onlineorder \
 `db` runs with `postgres/pg_hba.conf` (the image's own rules plus password-authenticated replication) and
 `db-replica` clones it with `pg_basebackup -R` on an empty volume (`postgres/replica-entrypoint.sh`), then streams. No
 replication slot is created, so a replica left stopped for long while the primary writes may fall too far behind to
-resume: delete the `onlineorder-pg16-replica-local` volume and start it again. Managed PostgreSQL offers read replicas
+resume: delete the volume `backend_onlineorder-pg16-replica-local` and start it again. Managed PostgreSQL offers read replicas
 of its own; point `DATABASE_REPLICA_URLS` at their endpoints, one URL per physical replica. Do not use a
 load-balanced reader endpoint: the monitor's single connection measures whichever server it landed on, while the pool's
 connections spread over all of them, so a lagging server behind it would keep serving reads with no lag guard and
@@ -1739,9 +1768,10 @@ side.
 
 - A case reaches `REFUNDING` with an approved amount when the merchant approves, a counter-offer is accepted or times
   out, the merchant or the platform does not answer in time, or an admin arbitrates. A paid order cancelled from `PAID`
-  or `ACCEPTED` opens an `ORDER_CANCELLED` case of its whole total, straight in `REFUNDING`, in the cancel's own
-  transaction. The step that enters `REFUNDING` inserts the case's `refunds` row: `PENDING`, due at once, with
-  `gateway_key` `after-sales-case:{caseId}`.
+  or `ACCEPTED` opens an `ORDER_CANCELLED` case straight in `REFUNDING`, in the cancel's own transaction. It approves
+  the whole total, or only 50% of it (`picked-up-cancel-refund-percent`) when the customer cancels after the pickup. The
+  step that enters `REFUNDING` inserts the case's `refunds` row: `PENDING`, due at once, with `gateway_key`
+  `after-sales-case:{caseId}`.
 - The after-sales poller (`AfterSalesPoller`, thread `after-sales-poller`, not the shared scheduler) runs on every
   instance; its claims use `FOR UPDATE SKIP LOCKED`, so two instances never take the same case or refund. Each tick
   fires the due deadlines, then executes the due refunds one at a time:
@@ -1759,41 +1789,11 @@ refund workers before migration and keep them off after the switch. The ledger s
 provider would need a key unique across environment restores and an authoritative lookup contract.
 See [refund execution](after-sales.md#refund-execution) for failure modes and a lost-response exercise.
 
-| Setting (`app.after-sales.*`) | Default | Variable |
-| --- | --- | --- |
-| `poller.enabled` | follows `app.kafka.enabled`: on, off in `h2`, on in `h2,demo` | `AFTER_SALES_POLLER_ENABLED` |
-| `poller.interval` | 1s between ticks | `AFTER_SALES_POLL_INTERVAL` |
-| `poller.batch-size` | at most 100 cases, then 100 refunds per tick | `AFTER_SALES_POLL_BATCH_SIZE` |
-| `poller.tick-budget` | 5s per tick, for the deadlines and then the refunds | `AFTER_SALES_POLL_TICK_BUDGET` |
-| `poller.retry-backoff` | 30s before a deadline that failed to fire is tried again | `AFTER_SALES_DEADLINE_RETRY_BACKOFF` |
-| `refund.max-attempts` | 8 submission attempts. Reclaim looks up the previous result first | `AFTER_SALES_REFUND_MAX_ATTEMPTS` |
-| `refund.retry-backoff` | 10s, doubled after every further failed call; a failed claim waits 10s, never doubled | `AFTER_SALES_REFUND_RETRY_BACKOFF` |
-| `refund.retry-backoff-max` | 10m | `AFTER_SALES_REFUND_RETRY_BACKOFF_MAX` |
-| `refund.claim-timeout` | 60s lease of a claimed refund | `AFTER_SALES_REFUND_CLAIM_TIMEOUT` |
-| `refund.max-claim-failures` | 10 claims failed in a row (`backed_off`) before the last one gives the refund up, no attempt used up; at least 1 | `AFTER_SALES_REFUND_MAX_CLAIM_FAILURES` |
-| `refund-gateway.timeout` | 10s; must be below `refund.claim-timeout` | `AFTER_SALES_REFUND_GATEWAY_TIMEOUT` |
-| `refund-gateway.max-threads` | 4 gateway calls at once, calls that outlived their timeout included | `AFTER_SALES_REFUND_GATEWAY_MAX_THREADS` |
-| `refund.max-reconciliation-attempts` | 8 lookups per reconciliation budget | `AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS` |
-| `refund-gateway.lose-first-response` | false, demo only. Commit the first credit and suppress its reply | `AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE` |
-| `refund-gateway.fail-first-attempts` | 0: `SimulatedRefundGateway` fails the first N attempts of every refund (retryable); demos and tests only, never negative | `AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS` |
-| `request-window`, `merchant-response-timeout`, `customer-response-timeout`, `arbitration-timeout` | 24h, 24h, 48h, 72h | `AFTER_SALES_REQUEST_WINDOW`, `AFTER_SALES_MERCHANT_RESPONSE_TIMEOUT`, `AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT`, `AFTER_SALES_ARBITRATION_TIMEOUT` |
-| `picked-up-cancel-refund-percent` | 50: the share of the total a customer's cancel after the pickup refunds (0-100, half-even; 0 refunds nothing); an admin's cancel always refunds in full | `AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT` |
-| `topic`, `merchant-group`, `notification-group` | `after-sales-events`, `onlineorder-merchant-aftersales`, `onlineorder-aftersales-notification` | `KAFKA_AFTER_SALES_TOPIC`, `AFTER_SALES_MERCHANT_GROUP`, `AFTER_SALES_NOTIFICATION_GROUP` |
-
-The application does not start when `refund.max-attempts`, `refund.max-reconciliation-attempts`, `refund.max-claim-failures` or `refund-gateway.max-threads`
-is below 1, `refund-gateway.fail-first-attempts` is negative, a time limit, backoff, timeout or the tick budget is not
-positive, `retry-backoff-max` is below `retry-backoff`, or `refund-gateway.timeout` is not below
-`refund.claim-timeout`. `poller.interval` and `poller.batch-size` are not checked: an interval below 1 ms runs as 1 ms,
-a batch size below 1 as 1. The tick budget bounds what a slow or hung gateway costs the deadlines: each job stops
-claiming once the budget is spent, after one case or refund at least, and a call already started runs to its timeout,
-so the next tick's deadlines wait about the budget plus one gateway timeout (15s with the defaults).
-
-**Demo profile.** `SPRING_PROFILES_ACTIVE=h2,demo` (`application-demo.yml`) sets a 2h request window, 2m for the
-merchant, 3m for the customer and 5m for the platform, and turns the poller on although `h2` has no Kafka; the variables
-above still override it. The steps are in docs/after-sales.md "After-sales demo". With `h2` nothing consumes `after-sales-events`, so
-the merchant inbox stays empty (merchant commands answer 404) and no notifications are written; the merchant timeout
-still fires from the database and approves the request. `demo` on the full local stack shortens the same limits with
-Kafka on. The Kubernetes overlays do not set it.
+The settings with their variables and defaults, what startup refuses and the demo profile are under
+[after-sales configuration](after-sales.md#after-sales-configuration-and-metrics). The tick budget bounds what a slow
+or hung gateway costs the deadlines: each job stops claiming once the budget is spent, after one case or refund at
+least, and a call already started runs to its timeout, so the next tick's deadlines wait about the budget plus one
+gateway timeout (15s with the defaults).
 
 ### Metrics and alerts
 
@@ -1804,16 +1804,19 @@ Kafka on. The Kubernetes overlays do not set it.
 | `onlineorder_aftersales_cancellations_undercaptured_total` | Paid orders cancelled with a refund (the total, or a share after the pickup) above their captured payment |
 | `onlineorder_aftersales_refund_gateway_threads_busy`, `..._threads_max` | Refund gateway threads running or reserved for a call (calls that outlived their timeout included), and `refund-gateway.max-threads` |
 | `onlineorder_aftersales_refund_gateway_saturated_total` | Executor runs that claimed nothing because every gateway thread was held; registered at 0 on startup |
-| `onlineorder_aftersales_deadlines_total{trigger,outcome}` | Deadlines the poller handled: `trigger` `merchant_timeout`, `offer_timeout`, `customer_timeout`, `arbitration_timeout` (`none` for a failure on a case whose status has none); `outcome` `fired`, `skipped` (refused, nothing written) or `failed` (rolled back, backs off) |
+| `onlineorder_aftersales_refund_gateway_circuit_open`, `..._circuit_openings_total`, `..._circuit_blocked_total` | The instance's refund circuit: 1 while it is open, how often it opened (a failed probe counts again), and executor runs that stopped because it was open; registered at 0 on startup, also while the circuit is switched off |
+| `onlineorder_aftersales_deadlines_total{trigger,outcome}` | Deadlines the poller handled: `trigger` `merchant_timeout`, `offer_timeout`, `customer_timeout`, `arbitration_timeout` (`none` for a failure on a case whose status has none); `outcome` `fired`, `skipped` (refused because the clock went back, nothing written) or `failed` (rolled back, backs off) |
 | `onlineorder_aftersales_steps_total{action,from,to}` | Committed steps of cases: `action` `open`, `order_cancelled` or the trigger (`merchant_approve`, `customer_withdraw`, `admin_approve_partial`, `refund_succeeded`, ...), `from` `none` for an opening, statuses in lower case |
 | `onlineorder_aftersales_merchant_decisions_total{decision}` | Merchant answers that changed a case: `approved`, `rejected`, `offered` |
+| `onlineorder_deadlines_oldest_overdue_age_seconds` | How long the oldest due refund, after-sales deadline or order deadline has waited for its poller, 0 when none is past due. `OverdueWorkMonitor` reads it from the primary every 30 s on every instance, whether or not the pollers and Kafka are on, so take the maximum, never the sum. NaN before the first read and after a failed one |
 
-Every series is registered by its first increment, so it starts at 1; `OnlineOrderRefundsGivenUp` and
-`OnlineOrderCancellationsUndercaptured` therefore also fire on a series that appeared within their 15-minute window,
-as `OnlineOrderDeadLettersGrowing` does. `OnlineOrderRefundsBackingOff` and `OnlineOrderAfterSalesDeadlinesFailing`
-need back-offs (failed claims, failed deadlines) in every 5-minute window for 15 minutes, so a database blip does not
-raise them. The alerts mark when something happened; a `FAILED` refund stays
-`FAILED` after the alert resolved. Tests are in `alerts.test.yml`.
+Except for the gateway's, these counters are registered by their first increment, so they start at 1;
+`OnlineOrderRefundsGivenUp` and `OnlineOrderCancellationsUndercaptured` therefore also fire on a series that appeared
+within their 15-minute window, as `OnlineOrderDeadLettersGrowing` does. `OnlineOrderRefundsBackingOff` and
+`OnlineOrderAfterSalesDeadlinesFailing` need back-offs (failed claims, failed deadlines) in every 5-minute window for
+15 minutes, so a database blip does not raise them. The alerts mark when something happened; a `FAILED` refund stays
+`FAILED` after the alert resolved. `OnlineOrderDeadlinesOverdue` reads how long due work has waited instead, so it also
+fires for a poller that does nothing, and it lasts until the work is done. Tests are in `alerts.test.yml`.
 
 ### Runbook
 
@@ -1849,14 +1852,16 @@ The refund becomes `PENDING`, due at once, with its attempts reset, and the next
 `PROCESSING` or `SUCCEEDED` answers 409 `REFUND_STATUS_CONFLICT`, an unknown id 404. The retry takes no
 `Idempotency-Key`.
 
-**Many refunds given up at once** (a gateway outage longer than the 8 attempts, about 21 minutes with the defaults).
-Fix the gateway first. The retries share the admin's `refund-retry` bucket in `RateLimitingFilter`: 10 tokens per
-login, one more every 6 s, the console's retry button included. A loop over more than 10 refunds therefore paces itself
-at one retry every 6 s after the first 10 (100 refunds take about 9 minutes) or retries a `429 RATE_LIMITED`, which
-retried nothing. The loop below does the latter: `--retry 5 --retry-delay 6` waits one refill and sends the request
-again on a 429 (also on a 408, 500, 502, 503 or 504, which is safe: a refund already `PENDING` answers unchanged), and
-`-sS -f` prints every other failure, such as a 409 for a refund another admin retried meanwhile, and goes on with the
-next one. curl also prints each 429 it retries; only the refunds the loop names were not retried.
+**Many refunds given up at once** (a gateway outage longer than the refunds keep trying: with the defaults about 21
+minutes when the gateway refuses every submission, 30 to 32 when neither submissions nor lookups get an answer, and up
+to about 52 when only submissions fail). Fix the gateway first. The retries share the admin's `refund-retry` bucket in
+`RateLimitingFilter`: 10 tokens per login, one more every 6 s, the console's retry button included. A loop over more
+than 10 refunds therefore paces itself at one retry every 6 s after the first 10 (100 refunds take about 9 minutes) or
+retries a `429 RATE_LIMITED`, which retried nothing. The loop below does the latter: `--retry 5 --retry-delay 6` waits
+one refill and sends the request again on a 429 (also on a 408, 500, 502, 503 or 504, which is safe: a refund already
+`PENDING` answers unchanged), and `-sS -f` prints every other failure, such as a 409 for a refund another admin retried
+meanwhile, and goes on with the next one. curl also prints each 429 it retries; only the refunds the loop names were
+not retried.
 
 ```sh
 curl -sS -f "$BASE_URL/admin/refunds?status=FAILED&limit=100" -b "$ADMIN_COOKIE" | jq -r '.[].id' > failed-refunds.txt
@@ -1870,7 +1875,8 @@ curl -sS -f "$BASE_URL/admin/refunds?status=FAILED&limit=100" -b "$ADMIN_COOKIE"
 The last command lists `status=FAILED` again and should print 0. With more than 100 given up, run the loop again for
 the next ones (the retried refunds have left `FAILED`). A refund that is listed again failed once more: read its
 `last_error` rather than retrying it again. A mismatch from the table above fails at its next claim, within seconds; a
-gateway that still fails gives the refunds up again after about 21 minutes, so list `FAILED` once more after that.
+gateway that still fails gives the refunds up again after the times above, so list `FAILED` once more after the longest
+of them, or when `OnlineOrderRefundsGivenUp` fires again.
 
 **Refunds that keep backing off** (`OnlineOrderRefundsBackingOff`, `outcome="backed_off"`). The claim transaction failed
 after it had claimed the refund, before any call: a database error (lock or statement timeout, a lost connection) or an
@@ -1953,8 +1959,9 @@ WHERE o.status = 'CANCELLED' AND o.total_price > 0
 "After-sales deadline <trigger> of case <id> (order <order>) failed (attempt N); retrying at ...") is tried again after
 `poller.retry-backoff` (30s), with no limit on the tries. Its `deadline_at` does not move, so the customer's and the
 merchant's answers stay refused meanwhile. `OnlineOrderAfterSalesDeadlinesFailing` fires once deadlines have kept
-failing for 15 minutes; a poller that is off or stopped counts nothing, so it raises no alert. A case whose deadline
-passed minutes ago means the poller is off, stopped or keeps failing (the application writes UTC, section 3):
+failing for 15 minutes; a poller that is off or stopped counts nothing there, and `OnlineOrderDeadlinesOverdue` (below)
+fires instead. A case whose deadline passed minutes ago means the poller is off, stopped or keeps failing (the
+application writes UTC, section 3):
 
 ```sql
 SELECT id, order_id, status, deadline_at, deadline_retry_at, deadline_attempts
@@ -1983,7 +1990,41 @@ ORDER BY attempts DESC;
 ```
 
 Fix the cause; the next try fires the deadline, or drops it if the order has moved on meanwhile. A poller that is off
-or stopped counts nothing, so it raises no alert.
+or stopped counts nothing here, and `OnlineOrderDeadlinesOverdue` (next) fires instead.
+
+**Overdue refunds or deadlines** (`OnlineOrderDeadlinesOverdue`). The oldest due refund, after-sales deadline or order
+deadline has waited over 15 minutes. The pollers look every second and any instance's poller can take the work, so a
+healthy age is 0 or a few seconds. Meanwhile refunds are not paid, after-sales cases stay in their status past the
+deadline, or orders nobody accepted or paid are not cancelled. First see which of the four is overdue (UTC, oldest
+first):
+
+```sql
+SELECT 'refund' AS waiting, MIN(next_attempt_at) AS due FROM refunds WHERE status = 'PENDING'
+UNION ALL SELECT 'refund lease', MIN(claimed_until) FROM refunds WHERE status = 'PROCESSING'
+UNION ALL SELECT 'after-sales deadline', MIN(deadline_at) FROM after_sales_cases
+UNION ALL SELECT 'order deadline', MIN(due_at) FROM order_deadlines
+ORDER BY due;
+```
+
+The first three wait for the after-sales poller (thread `after-sales-poller`), the last one for the fulfilment deadline
+poller (thread `fulfilment-deadline-poller`). For that poller, check in this order:
+
+- The switch: `AFTER_SALES_POLLER_ENABLED` or `FULFILMENT_DEADLINE_POLLER_ENABLED`. Unset, it follows `KAFKA_ENABLED`;
+  set, only `true` turns the poller on (`on`, `yes` and `1` leave it off). A poller logs nothing when it starts, so read
+  the setting of the running instances, not their log.
+- The thread's last log line. A failing poll logs "After-sales deadline poll failed; ...", "After-sales refund poll
+  failed; ..." or "Order deadline poll failed; ..." with the exception once, then "... failed N times in a row: ..."
+  every tick, and "... resumed after N failed poll(s)" when it works again. When there is no such line, take a thread
+  dump (section 3): the thread is missing when the poller is off, and its stack shows where it hangs when it is stuck.
+- A single row. An after-sales deadline that keeps failing keeps its `deadline_at`, so one such case is enough
+  ("Deadlines" above; `OnlineOrderAfterSalesDeadlinesFailing` fires too). A refund whose claim fails and an order
+  deadline that fails get a new time with every try and have alerts of their own.
+- The payment gateway. Refunds stay due while hung calls hold every gateway thread ("A hung gateway") or the circuit is
+  open ("Repeated gateway failures"). They also fall behind while every call times out, which no other alert shows: a
+  poller runs one refund at a time, so an instance gets through only five or six a minute (WARN "Refund ... needs
+  reconciliation after submission ..." for each).
+
+Once the poller works again it takes the backlog by itself, the oldest first.
 
 **Arbitration queue.** `GET /admin/after-sales` lists `IN_ARBITRATION` cases by default (another status with
 `?status=`, any letter case; 400 for an unknown status), the nearest deadline first. A case nobody arbitrates within
@@ -2040,8 +2081,9 @@ the column change until V12_2 commits. Checkouts and every idempotent command wr
 `chk_refund_claim_failures`, validated by one scan of `refunds` under the `ACCESS EXCLUSIVE` lock of the column change;
 only the refund executor and the admin refund endpoints wait, and `refunds` holds one row per refunded case. **V12_4**
 adds `orders.picked_up_at TIMESTAMP` (nullable, no default: catalog only, a brief `ACCESS EXCLUSIVE` lock on `orders`
-and no rewrite). The order-delivery consumer fills it from `delivery.picked_up` from then on; deliveries picked up
-before the release have none, so a customer who cancels one of those still gets the whole order back. An older pod
+and no rewrite). A pickup fills it in the delivery transaction (docs/fulfilment.md "Pickup and cancellation"); the
+order-delivery consumer fills it from `delivery.picked_up` only for a pickup an older pod recorded. Deliveries picked
+up before the release have none, so a customer who cancels one of those still gets the whole order back. An older pod
 neither writes nor reads the column.
 
 How to run it: time V12 against a restored copy of production first (`SELECT COUNT(*),
@@ -2077,8 +2119,8 @@ response open per signed-in browser tab. After a commit that changes a merchant'
 rider's deliveries or a customer's notifications, the writer publishes a signal without data (with read replicas,
 `DATABASE_REPLICA_MAX_LAG` after the commit, so the read it triggers sees the change on a replica too; section 11),
 and the open streams of that restaurant, rider or customer tell their page to re-read its REST list. The consoles keep polling every 60
-seconds while their stream is open (15 s, or 10 s for refund cases, without it), so everything here degrades to
-polling, never to wrong data.
+seconds while their stream is open (15 s without it). A customer's page reads its refund cases every 10 s with or
+without the stream while one is open or refunding. So everything here degrades to polling, never to wrong data.
 
 ### What runs where
 
@@ -2137,7 +2179,7 @@ whose `onlineorder_push_subscribed` is 1).
 | --- | --- | --- |
 | `OnlineOrderPushPublishFailures` | `onlineorder_push_publish_failures_total` rose in every 5-minute window for 10 minutes | The WARN log "Could not publish a push signal on Redis channel ...; clients fall back to polling" (one per streak) has the cause of a failed publish. Check Redis as for `OnlineOrderRateLimiterFailingOpen` (`PING`, latency, memory) and that the application's Redis user may `PUBLISH` on the channel (`ACL GETUSER <user>`). A Redis outage fires the rate-limit alert and breaks the sessions too; failures here alone are pub/sub or a queue full behind a stuck thread (its drops log at DEBUG only; a thread dump, section 3, shows the thread): `push-publisher` behind a stuck publish, or `push-delivery` behind stuck writes to the pod's streams. A stuck `push-delivery` also holds back the pod's own probes, so `OnlineOrderPushSubscriptionDown` fires for that pod first. With read replicas, a full `push-delay` queue drops signals too; that thread never waits, so its queue is full only while the pod commits 10,000 signals within `DATABASE_REPLICA_MAX_LAG` (its `onlineorder_push_signals_total`, summed over the topics, then rises by about 5,000 a second with the default 2s). The INFO log "Push signals reach Redis channel ... again" ends a streak of failed publishes; the signals lost meanwhile are not replayed, the consoles' next poll shows the changes |
 | `OnlineOrderPushSubscriptionDown` | `onlineorder_push_subscribed` of an instance has been 0 for 5 minutes: its own probe has not come back (not subscribed while publishing fine, Redis unreachable, or its `push-delivery` thread stuck), so it delivers nothing to its streams | That pod is not subscribed to `onlineorder:push:v1` (Redis restarted and Lettuce has not subscribed again, a channel renamed on one side) or cannot reach Redis: `redis-cli PUBSUB NUMSUB onlineorder:push:v1` should show one subscriber per running pod, and the pod's log has the WARN "Push subscription lost on channel ..." where it started and the INFO "Push subscription restored on channel ..." once it is back. If the pod is subscribed and reaches Redis, its `push-delivery` thread may be stuck: the pod's probes are handled on that thread, behind the signals it has not yet written to its streams. A thread dump (section 3) shows where it waits, and once its queue is full the signals it drops count in `onlineorder_push_publish_failures_total`. Its streams get keepalives only meanwhile and its consoles poll every 60 s; nothing needs replaying. A pod that does not get the subscription back is restarted (a restart renews it). Pods of two releases with different `PUSH_CHANNEL` values each probe their own channel, so this does not see that split. A whole Redis outage fires `OnlineOrderPushPublishFailures` and the rate-limit alert too; this one alone is that pod's subscription, its path to Redis or its `push-delivery` thread |
-| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5-minute window for 10 minutes | `onlineorder_push_streams` of that instance near `PUSH_MAX_STREAMS` (2000): add pods or raise the limit (below `SERVER_TOMCAT_MAX_CONNECTIONS`). Otherwise the instance's login lookups cannot reach the database (the 5xx rate and the Hikari alerts show it too), or it has been shutting down for longer than its grace period. The refused browsers poll and try again after 30 s, doubling to 5 minutes; nothing needs replaying |
+| `OnlineOrderPushStreamsRefused` | an instance answered `503` to stream connects in every 5-minute window for 10 minutes | `onlineorder_push_streams` of that instance near `PUSH_MAX_STREAMS` (2000): add pods or raise the limit (below `SERVER_TOMCAT_MAX_CONNECTIONS`). Otherwise the instance's login lookups cannot reach the database (the 5xx rate and the Hikari alerts show it too), Redis reads the sessions but does not save them (WARN "Session store unavailable, answered 503: GET /events/stream"; check its memory, its disk and that it is still a master), or the instance has been shutting down for longer than its grace period. The refused browsers poll and try again after 30 s, doubling to 5 minutes; nothing needs replaying |
 
 ### Limits and capacity
 
@@ -2183,7 +2225,8 @@ appears until the stream ends.
   10 minutes of it, one warning per streak in the log) and the subscription waits for Lettuce to reconnect; the probe
   stops coming back, so `onlineorder_push_subscribed` drops to 0 within two probe intervals (the WARN "Push
   subscription lost on channel ...") and `OnlineOrderPushSubscriptionDown` fires after 5 minutes of it; streams stay
-  open and get only keepalives, and the consoles poll every 60 s. When Redis is back the log says `Subscribed to push
+  open and get only keepalives, and the consoles poll every 60 s (a `503` until Redis is back, since their sessions are
+  there too: section 1). When Redis is back the log says `Subscribed to push
   channel onlineorder:push:v1` and, once a probe came back, `Push subscription restored on channel ...`; signals
   published in between are lost, the next poll or signal shows the change.
 - A deactivated merchant or rider: their stream gets `event: forbidden` within one keepalive interval, and their next
@@ -2456,7 +2499,9 @@ kafka-clients waits the same way for topic metadata it does not have yet (up to 
 when an admin replays a dead letter. JDK 21 lends the pod an extra carrier for each such wait, up to 256 carriers
 (`jdk.virtualThreadScheduler.maxPoolSize`); beyond that, requests wait for one of those waits to end. ingress-nginx
 buffers request bodies by default, so slow uploads mostly come from clients that reach a pod without the ingress
-(docs/limitations.md). One more pin gets no extra carrier: a login that arrives with a valid session cookie makes
+(docs/limitations.md). It does not buffer responses by default, so the main Ingress (`deploy/k8s/base/ingress.yaml`)
+sets `proxy-buffering: "on"`, and nginx instead of the pod waits for a client that reads slowly.
+One more pin gets no extra carrier: a login that arrives with a valid session cookie makes
 two Redis calls while Spring Security holds that session's mutex (`migrateSession()`, `AppConfig`): the `DEL` of the
 old session, then a lookup of its id when the new session is created. Each can take up to the 500 ms command
 timeout; a hung Redis ends it at the first. `changeSessionId()` would keep Redis out of the mutex, but

@@ -53,17 +53,7 @@ public class DeliveryCompletionService {
         if (event.data() == null || event.data().orderId() == null) {
             throw new IllegalArgumentException("Delivery event is missing the order id");
         }
-        if (event.eventId() == null || event.eventId().isBlank()) {
-            throw new IllegalArgumentException("Event id is required");
-        }
-        if (!processedEventService.markIfUnseen(
-                ORDER_DELIVERY_CONSUMER,
-                event.eventId(),
-                event.eventId(),
-                event.eventType(),
-                event.aggregateType(),
-                event.aggregateId()
-        )) {
+        if (!processedEventService.markIfUnseen(ORDER_DELIVERY_CONSUMER, event)) {
             return;
         }
 

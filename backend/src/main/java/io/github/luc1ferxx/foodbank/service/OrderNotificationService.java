@@ -10,6 +10,7 @@ import io.github.luc1ferxx.foodbank.messaging.AfterSalesEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventEnvelope;
 import io.github.luc1ferxx.foodbank.messaging.DeliveryEventPayload;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
+import io.github.luc1ferxx.foodbank.messaging.OrderEventItem;
 import io.github.luc1ferxx.foodbank.messaging.OrderEventPayload;
 import io.github.luc1ferxx.foodbank.model.OrderNotificationDto;
 import io.github.luc1ferxx.foodbank.money.Money;
@@ -59,15 +60,15 @@ public class OrderNotificationService {
 
     private static final String CUSTOMER_DECLINE_OFFER_ACTION = "CUSTOMER_DECLINE_OFFER";
 
-    /**
-     * The after-sales event types with a notification of a customer request.
-     */
     private static final Set<String> DELIVERY_NOTICE_TYPES = Set.of(
             FulfilmentEvents.DELIVERY_ASSIGNED,
             FulfilmentEvents.DELIVERY_PICKED_UP,
             FulfilmentEvents.DELIVERY_DELIVERED
     );
 
+    /**
+     * The after-sales event types with a notification of a customer request.
+     */
     private static final Set<String> AFTER_SALES_NOTICE_TYPES = Set.of(
             FulfilmentEvents.AFTER_SALES_CASE_OPENED,
             FulfilmentEvents.AFTER_SALES_OFFER_MADE,
@@ -138,6 +139,7 @@ public class OrderNotificationService {
                 event.aggregateId(),
                 data.customerId(),
                 event.eventType(),
+                "",
                 buildTitle(event),
                 buildMessage(event, orderNumber(event.aggregateId()), event.aggregateId()),
                 LocalDateTime.now()
@@ -181,6 +183,7 @@ public class OrderNotificationService {
                 data.orderId(),
                 data.customerId(),
                 event.eventType(),
+                "",
                 title,
                 message,
                 LocalDateTime.now()
@@ -233,7 +236,7 @@ public class OrderNotificationService {
         if (notice.isEmpty()) {
             return;
         }
-        int inserted = orderNotificationRepository.insertIfAbsentInScope(
+        int inserted = orderNotificationRepository.insertIfAbsent(
                 data.orderId(),
                 data.customerId(),
                 eventType,
@@ -428,13 +431,14 @@ public class OrderNotificationService {
 
 
     private String buildMessage(OrderEventEnvelope event, String orderNumber, Long orderId) {
-        int itemCount = event.data().items() == null ? 0 : event.data().items().size();
         return switch (event.eventType()) {
-            case "order.paid" -> "Order #" + orderNumber + " was paid successfully with " + itemCount + " item(s).";
+            // Portions, as the payment form counts them, not the kinds of dishes.
+            case "order.paid" -> "Order #" + orderNumber + " was paid successfully with "
+                    + event.data().items().stream().mapToLong(OrderEventItem::quantity).sum() + " item(s).";
             case "order.created" -> "Order #" + orderNumber + " was placed and sent for processing.";
             case "order.accepted" -> "Order #" + orderNumber + " was accepted by the restaurant.";
             case "order.preparing" -> "Order #" + orderNumber + " is now being prepared.";
-            case "order.completed" -> "Order #" + orderNumber + " is completed and ready.";
+            case "order.completed" -> "Order #" + orderNumber + " is completed.";
             case "order.cancelled" -> buildCancelledMessage(orderNumber, orderId, event.data());
             default -> "Order #" + orderNumber + " has a new event: " + event.eventType() + ".";
         };

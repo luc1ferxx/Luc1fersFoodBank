@@ -94,6 +94,26 @@ describe("adding an item from another restaurant", () => {
     expect(backend.callsTo("DELETE", "/cart")).toHaveLength(0);
   });
 
+  it("asks once the ordering page is shown again when the 409 arrives on another workspace", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const answer = deferred();
+    backend.on("POST", "/cart", () => answer.promise);
+    const user = renderApp();
+
+    await screen.findByRole("button", { name: "Pay $12.78" });
+    await user.click(screen.getByRole("button", { name: /Noodle Nook/ }));
+    await screen.findByText("Dan Dan Noodles");
+    const add = screen.getByRole("button", { name: "Add to cart" });
+    await user.click(add);
+    await user.click(screen.getByRole("button", { name: "Admin console" }));
+    answer.resolve(cartConflict());
+    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "false"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Order food" }));
+    expect(screen.getByRole("dialog", { name: "Start a new cart?" })).toBeInTheDocument();
+  });
+
   it("switches restaurants in a single guarded POST after confirmation", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const user = renderApp();
@@ -308,7 +328,7 @@ describe("the clear-cart dialog as a modal", () => {
     await user.click(screen.getByRole("button", { name: /Taco Town/ }));
     await screen.findByText("Fish Taco");
     const fishTaco = screen.getByRole("button", { name: "Add to cart" });
-    expect(fishTaco).toBeDisabled();
+    expect(fishTaco).toHaveAttribute("aria-disabled", "true");
     await user.click(fishTaco);
     expect(backend.callsTo("POST", "/cart")).toHaveLength(1);
 

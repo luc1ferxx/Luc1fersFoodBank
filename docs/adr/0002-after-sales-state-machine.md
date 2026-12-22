@@ -803,7 +803,7 @@ CREATE INDEX idx_merchant_after_sales_restaurant ON merchant_after_sales_cases (
      - 然后 `AfterSalesCaseRepository.lockById(caseId)` → `REFUND_SUCCEEDED` → 售后单变为 REFUNDED，`refunded_amount = amount`，写历史（SYSTEM），发事件 `aftersales.case_refunded`。
    - `RetryableFailure`，且 `attempts < max-attempts` → `RETRY_LATER`：`status=PENDING`、`next_attempt_at = now + min(retry-backoff x 2^(attempts-1), retry-backoff-max)`、`last_error`（截断到 1000 字符）。
    - 响应不确定时通过 `DEFER_RECONCILIATION` 回到 `PENDING`，按查单次数指数退避。查到账且凭证一致时走同一条 `SUCCEED` 路径。
-   - 查单明确返回 `NotFound` 且还有提交配额时，`RETRY_LATER` 安排立即用原键重提。若已无提交配额则继续限次查单，等待迟到的入账。查单超时不允许重提。
+   - 查单明确返回 `NotFound` 且还有提交配额时，`RETRY_LATER` 安排用原键重提，等待时间为 `RetryableFailure` 的退避减去一个 `retry-backoff`（查单前的等待已算作第一次退避），所以首次重提立即执行，之后逐次拉长。若已无提交配额则继续限次查单，等待迟到的入账。查单超时不允许重提。
    - 凭证冲突、明确永久失败、明确拒绝后已无提交配额或查单次数耗尽时走 `GIVE_UP`。`status=FAILED`、`last_error`，打 ERROR 日志，计 `onlineorder.aftersales.refunds{outcome=failed}`。售后单停留在 REFUNDING，等管理员重试。
 5. **管理员重试**（`POST /admin/refunds/{refundId}/retry`）
    - `lockById` → `ADMIN_RETRY` → `status=PENDING`、`attempts=0`、`reconciliation_attempts=0`、`next_attempt_at=now`。先查账，已有凭证与本地信息不符时仍须人工处理。
@@ -842,7 +842,7 @@ sealed interface RefundGatewayResult {
   after-sales:
     topic: ${KAFKA_AFTER_SALES_TOPIC:after-sales-events}
     merchant-group: ${AFTER_SALES_MERCHANT_GROUP:onlineorder-merchant-aftersales}
-    notification-group: ${AFTER_SALES_NOTIFICATION_GROUP:onlineorder-notification-aftersales}
+    notification-group: ${AFTER_SALES_NOTIFICATION_GROUP:onlineorder-aftersales-notification}
     request-window: ${AFTER_SALES_REQUEST_WINDOW:24h}
     merchant-response-timeout: ${AFTER_SALES_MERCHANT_RESPONSE_TIMEOUT:24h}
     customer-response-timeout: ${AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT:48h}

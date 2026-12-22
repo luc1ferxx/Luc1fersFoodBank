@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>The lock waits are counted over the whole database, so these helpers are only meaningful while nothing else waits
  * for a lock in it (each PostgreSQL test class runs its own container, the tests switch off the background jobs, and
- * the outbox gauges' refresh, which runs in every context, only reads).
+ * the refreshes of the outbox and overdue-work gauges, which run in every context, only read).
  */
 public final class PostgresRowLocks {
 

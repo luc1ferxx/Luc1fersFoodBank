@@ -60,7 +60,6 @@ class DeliveryStateMachineTests {
             for (DeliveryStatus to : DeliveryStatus.values()) {
                 boolean expected = OLD_TRANSITIONS.get(from).contains(to);
                 Assertions.assertEquals(expected, MACHINE.canMove(from, to), from + " -> " + to);
-                Assertions.assertEquals(expected, from.canTransitionTo(to), from + " -> " + to);
             }
         }
     }

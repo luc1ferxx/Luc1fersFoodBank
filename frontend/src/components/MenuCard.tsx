@@ -1,5 +1,6 @@
 import type { MenuItem } from "../api/dto";
 import { formatMoney } from "../lib/format";
+import { ignoreHeldEnter } from "../lib/heldKey";
 import { Alert } from "./Alert";
 import { MediaImage } from "./MediaImage";
 
@@ -7,7 +8,10 @@ interface MenuCardProps {
   item: MenuItem;
   signedIn: boolean;
   quantity: number;
-  pending: boolean;
+  /** The cart is not loaded, or must be read again: nothing can be changed. */
+  disabled: boolean;
+  /** A cart command runs: a press is ignored, but the button keeps the keyboard focus. */
+  busy: boolean;
   /** Why this card's last add or decrease failed, shown on the card the customer used. */
   error?: string | undefined;
   onAdd: (item: MenuItem) => void;
@@ -18,11 +22,13 @@ export function MenuCard({
   item,
   signedIn,
   quantity,
-  pending,
+  disabled,
+  busy,
   error,
   onAdd,
   onDecrease,
 }: MenuCardProps) {
+  const stepping = signedIn && quantity > 0;
   return (
     <article className="menu-card">
       <div className="menu-card__media">
@@ -31,46 +37,45 @@ export function MenuCard({
       </div>
       <div className="menu-card__body">
         <div>
-          <p className="menu-card__meta">
-            Item #{item.id} · Restaurant #{item.restaurant_id}
-          </p>
           <h3>{item.name}</h3>
-          <p>{item.description || "No description provided by the backend."}</p>
+          <p>{item.description || "No description available."}</p>
         </div>
 
         <Alert tone="danger">{error}</Alert>
 
         <div className="menu-actions">
-          {signedIn && quantity > 0 ? (
-            <div className="stepper" role="group" aria-label={`${item.name} quantity`}>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => onDecrease(item.id)}
-                aria-label={`Decrease ${item.name}`}
-              >
-                -
-              </button>
-              <strong>{quantity}</strong>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => onAdd(item)}
-                aria-label={`Increase ${item.name}`}
-              >
-                +
-              </button>
-            </div>
-          ) : (
+          <div
+            className={stepping ? "stepper" : undefined}
+            role={stepping ? "group" : undefined}
+            aria-label={stepping ? `${item.name} quantity` : undefined}
+            onKeyDown={ignoreHeldEnter}
+          >
+            {stepping ? (
+              <>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-disabled={busy}
+                  onClick={() => onDecrease(item.id)}
+                  aria-label={`Decrease ${item.name}`}
+                >
+                  -
+                </button>
+                <strong>{quantity}</strong>
+              </>
+            ) : null}
+            {/* One element in both forms, so the first add does not take the keyboard focus away. */}
             <button
-              className="primary-button"
+              className={stepping ? undefined : "primary-button"}
               type="button"
-              disabled={pending}
+              disabled={disabled}
+              aria-disabled={busy}
               onClick={() => onAdd(item)}
+              aria-label={stepping ? `Increase ${item.name}` : undefined}
             >
-              {signedIn ? "Add to cart" : "Sign in to add"}
+              {stepping ? "+" : signedIn ? "Add to cart" : "Sign in to add"}
             </button>
-          )}
+          </div>
         </div>
       </div>
     </article>

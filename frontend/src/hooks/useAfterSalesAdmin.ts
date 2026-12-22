@@ -15,8 +15,10 @@ import {
   getAdminRefunds,
   retryRefund as retryRefundRequest,
 } from "../api/endpoints";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy, formatMoney } from "../lib/format";
 import { amountInputRule, isPartialAmount, parseAmountInput } from "../lib/forms";
+import { AFTER_SALES_STATUS_LABELS } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLatestRequest } from "./useLatestRequest";
 
@@ -58,10 +60,23 @@ export function useAfterSalesAdmin() {
   const [arbitrating, setArbitrating] = useState<ReadonlyMap<number, ArbitrationDecision>>(
     new Map(),
   );
-  const [arbitrateErrors, setArbitrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [arbitrateErrors, setArbitrateErrors] = useState<ReadonlyMap<number, CommandFailure>>(
+    new Map(),
+  );
   const [notice, setNotice] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<number>>(new Set());
-  const [refundError, setRefundError] = useState("");
+  const [refundFailure, setRefundFailure] = useState<{
+    refundId: number;
+    failure: CommandFailure;
+  }>();
+  // A refund that a read no longer lists as FAILED was retried after all: only a refusal (409) stays.
+  // Forgotten, not just hidden: the refund may fail again.
+  if (
+    refundFailure?.failure.sentFrom &&
+    !refunds.data?.some((refund) => refund.id === refundFailure.refundId)
+  ) {
+    setRefundFailure(undefined);
+  }
   // The status of the list on screen, for the reads that keep it (`loadQueue()`).
   const statusRef = useRef<AfterSalesStatus>("IN_ARBITRATION");
   // The case whose details are on screen or loading, for the answers that may replace them.
@@ -191,8 +206,8 @@ export function useAfterSalesAdmin() {
       amountInput: string,
       noteInput: string,
     ): Promise<boolean> => {
-      const fail = (message: string) => {
-        setArbitrateErrors((errors) => withEntry(errors, current.id, message));
+      const fail = (message: string, sentFrom: string | null = current.status) => {
+        setArbitrateErrors((errors) => withEntry(errors, current.id, { message, sentFrom }));
         return false;
       };
       const note = noteInput.trim();
@@ -226,15 +241,29 @@ export function useAfterSalesAdmin() {
         const updated = await arbitrateAfterSalesCase(current.id, body, key);
         arbitrateKeysRef.current.delete(slot);
         applyCase(updated);
-        setNotice(`Case #${updated.id} arbitrated: it is ${updated.status} now.`);
+        setNotice(
+          `Case #${updated.id} arbitrated: it is ${AFTER_SALES_STATUS_LABELS[updated.status]} now.`,
+        );
         return true;
       } catch (requestError) {
-        return fail(errorCopy(requestError, "Unable to arbitrate the refund request."));
+        // The case moved on meanwhile (its deadline, a withdrawal): show it as it is now.
+        if (hasErrorCode(requestError, ERROR_CODES.afterSalesStatusConflict)) {
+          void loadQueue();
+          if (selectedIdRef.current === current.id) {
+            void select(current.id);
+          }
+        }
+        const { message, sentFrom } = commandFailure(
+          requestError,
+          "Unable to arbitrate the refund request.",
+          current.status,
+        );
+        return fail(message, sentFrom);
       } finally {
         setArbitrating((running) => withoutEntry(running, current.id));
       }
     },
-    [applyCase],
+    [applyCase, loadQueue, select],
   );
 
   /**
@@ -244,7 +273,7 @@ export function useAfterSalesAdmin() {
   const retryRefund = useCallback(
     async (refund: Refund) => {
       setRetrying((current) => new Set(current).add(refund.id));
-      setRefundError("");
+      setRefundFailure(undefined);
       setNotice("");
       try {
         const retried = await retryRefundRequest(refund.id);
@@ -259,12 +288,13 @@ export function useAfterSalesAdmin() {
             ? { ...current, data: { ...current.data, refund: retried } }
             : current,
         );
-        setNotice(`Refund #${retried.id} is ${retried.status} again; the executor will retry it.`);
+        setNotice(`Refund #${retried.id} will be tried again.`);
       } catch (requestError) {
         // Above the list: a refund that is no longer FAILED leaves it on the re-read.
-        setRefundError(
-          `Refund #${refund.id}: ${errorCopy(requestError, "Unable to retry the refund.")}`,
-        );
+        setRefundFailure({
+          refundId: refund.id,
+          failure: commandFailure(requestError, "Unable to retry the refund.", "FAILED"),
+        });
         if (hasErrorCode(requestError, ERROR_CODES.refundStatusConflict)) {
           void loadRefunds();
         }
@@ -287,11 +317,16 @@ export function useAfterSalesAdmin() {
     refunds,
     /** The decision being sent, by case id. */
     arbitrating,
-    /** The last arbitration error by case id, cleared when that case's next arbitration starts or the admin leaves it. */
+    /**
+     * The last failed arbitration by case id, for `failureCopy`; cleared when that case's next
+     * arbitration starts or the admin leaves it.
+     */
     arbitrateErrors,
     notice,
     retrying,
-    refundError,
+    refundError: refundFailure
+      ? `Refund #${refundFailure.refundId}: ${refundFailure.failure.message}`
+      : "",
     loadQueue,
     select,
     loadRefunds,

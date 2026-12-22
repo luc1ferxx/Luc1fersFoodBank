@@ -84,9 +84,7 @@ class OrderDeadlineServiceTests {
     @Test
     void merchantOrderReceived_shouldSetAnAcceptDeadlineFromWhenTheInboxReceivedTheOrder() {
         MerchantEventEnvelope received = merchantEvent(OCCURRED_AT);
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-timeout-merchant-consumer", received.eventId(), received.eventId(), "merchant.order_received",
-                "MERCHANT_ORDER", 10L)).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", received)).thenReturn(true);
 
         service.handle(received);
 
@@ -98,17 +96,18 @@ class OrderDeadlineServiceTests {
 
     @Test
     void versionTwo_shouldUseTheAnnouncedDeadlineEvenIfTheTimeoutChangedOrWasOffAtReceipt() {
-        Mockito.when(processedEventService.markIfUnseen(
-                Mockito.eq("order-timeout-merchant-consumer"), Mockito.anyString(), Mockito.anyString(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.anyLong())).thenReturn(true);
         LocalDateTime due = OCCURRED_AT.plusMinutes(3);
-
-        service.handle(new MerchantEventEnvelope(
+        MerchantEventEnvelope timed = new MerchantEventEnvelope(
                 "timed", 2, "merchant.order_received", "MERCHANT_ORDER", 10L, OCCURRED_AT, "timed", null,
-                new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1, due)));
-        service.handle(new MerchantEventEnvelope(
+                new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1, due));
+        MerchantEventEnvelope untimed = new MerchantEventEnvelope(
                 "untimed", 2, "merchant.order_received", "MERCHANT_ORDER", 11L, OCCURRED_AT, "untimed", null,
-                new MerchantEventPayload(11L, 2L, OCCURRED_AT, 1, null)));
+                new MerchantEventPayload(11L, 2L, OCCURRED_AT, 1, null));
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", timed)).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", untimed)).thenReturn(true);
+
+        service.handle(timed);
+        service.handle(untimed);
 
         Mockito.verify(orderDeadlineRepository).insertIfAbsent(
                 Mockito.eq(10L), Mockito.eq("ACCEPT"), Mockito.eq(due), Mockito.any());
@@ -124,9 +123,7 @@ class OrderDeadlineServiceTests {
         MerchantEventEnvelope received = new MerchantEventEnvelope(
                 "evt-late", 1, "merchant.order_received", "MERCHANT_ORDER", 10L, receivedAt, "evt-late", null,
                 new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1));
-        Mockito.when(processedEventService.markIfUnseen(
-                Mockito.eq("order-timeout-merchant-consumer"), Mockito.anyString(), Mockito.anyString(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.anyLong())).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", received)).thenReturn(true);
 
         service.handle(received);
 
@@ -155,9 +152,7 @@ class OrderDeadlineServiceTests {
         MerchantEventEnvelope received = new MerchantEventEnvelope(
                 "evt-1", 1, "merchant.order_received", "MERCHANT_ORDER", 10L, receivedAt, "evt-1", null,
                 new MerchantEventPayload(10L, 2L, null, 1));
-        Mockito.when(processedEventService.markIfUnseen(
-                Mockito.eq("order-timeout-merchant-consumer"), Mockito.anyString(), Mockito.anyString(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.anyLong())).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", received)).thenReturn(true);
 
         service.handle(received);
 
@@ -170,11 +165,10 @@ class OrderDeadlineServiceTests {
     void merchantOrderReceived_whenTheAcceptTimeoutIsOff_shouldSetNoDeadline() {
         OrderDeadlineService acceptTimeoutOff = new OrderDeadlineService(orderDeadlineRepository, processedEventService,
                 sequenceTracker, Duration.ofMinutes(15), Duration.ofMinutes(10), false);
-        Mockito.when(processedEventService.markIfUnseen(
-                Mockito.eq("order-timeout-merchant-consumer"), Mockito.anyString(), Mockito.anyString(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.anyLong())).thenReturn(true);
+        MerchantEventEnvelope received = merchantEvent(OCCURRED_AT);
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", received)).thenReturn(true);
 
-        acceptTimeoutOff.handle(merchantEvent(OCCURRED_AT));
+        acceptTimeoutOff.handle(received);
 
         Mockito.verifyNoInteractions(orderDeadlineRepository);
     }
@@ -182,11 +176,10 @@ class OrderDeadlineServiceTests {
 
     @Test
     void duplicateMerchantOrderReceived_shouldNotTouchTheDeadlines() {
-        Mockito.when(processedEventService.markIfUnseen(
-                Mockito.eq("order-timeout-merchant-consumer"), Mockito.anyString(), Mockito.anyString(),
-                Mockito.anyString(), Mockito.anyString(), Mockito.anyLong())).thenReturn(false);
+        MerchantEventEnvelope received = merchantEvent(OCCURRED_AT);
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", received)).thenReturn(false);
 
-        service.handle(merchantEvent(OCCURRED_AT));
+        service.handle(received);
 
         Mockito.verifyNoInteractions(orderDeadlineRepository);
     }
@@ -196,15 +189,27 @@ class OrderDeadlineServiceTests {
     void malformedOrOtherMerchantEvents_shouldBeRejectedOrIgnored() {
         Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(new MerchantEventEnvelope(
                 "evt-1", 1, "merchant.order_received", "MERCHANT_ORDER", 10L, OCCURRED_AT, "evt-1", null, null)));
-        Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(new MerchantEventEnvelope(
-                " ", 1, "merchant.order_received", "MERCHANT_ORDER", 10L, OCCURRED_AT, null, null,
-                new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1))));
         service.handle(new MerchantEventEnvelope(
                 "evt-2", 1, "merchant.something_else", "MERCHANT_ORDER", 10L, OCCURRED_AT, "evt-2", null,
                 new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1)));
         service.handle((MerchantEventEnvelope) null);
 
         Mockito.verifyNoInteractions(processedEventService, orderDeadlineRepository);
+    }
+
+
+    @Test
+    void merchantOrderReceived_withoutAnEventId_shouldBeRejected() {
+        MerchantEventEnvelope withoutAnId = new MerchantEventEnvelope(
+                " ", 1, "merchant.order_received", "MERCHANT_ORDER", 10L, OCCURRED_AT, null, null,
+                new MerchantEventPayload(10L, 2L, OCCURRED_AT, 1));
+        // The mark checks the id.
+        Mockito.when(processedEventService.markIfUnseen("order-timeout-merchant-consumer", withoutAnId))
+                .thenCallRealMethod();
+
+        Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(withoutAnId));
+
+        Mockito.verifyNoInteractions(orderDeadlineRepository);
     }
 
 

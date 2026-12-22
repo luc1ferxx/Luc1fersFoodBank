@@ -164,6 +164,9 @@ spring:
         # Security 7 (FactorGrantedAuthority, unknown to Spring Boot 3.5). Bump it when RedisSessionFormatTests
         # reports a change. REDIS_SESSION_NAMESPACE replaces only the prefix.
         namespace: ${REDIS_SESSION_NAMESPACE:onlineorder:session}:v2
+    servlet:
+      # Not async, one of the defaults: a push stream ending after its logout would fail to save the deleted session.
+      filter-dispatcher-types: request, error
   mvc:
     # The event names the session id and the user, so publishing it read the session of every request with a session
     # cookie, public reads included. Nothing listens for it. WebConfig removes the other such lookup.
@@ -242,7 +245,7 @@ app:
     dlt-listener-backoff-initial: ${KAFKA_DLT_LISTENER_BACKOFF_INITIAL:1s}
     dlt-listener-backoff-max: ${KAFKA_DLT_LISTENER_BACKOFF_MAX:30s}
   outbox:
-    publisher-enabled: ${OUTBOX_PUBLISHER_ENABLED:${KAFKA_ENABLED:true}}
+    publisher-enabled: ${OUTBOX_PUBLISHER_ENABLED:${app.kafka.enabled:true}}
     # 20 events every 3s capped the relay at ~6.7 events/s: after 166k orders 164k events were still
     # PENDING (~7 hours to drain).
     batch-size: ${OUTBOX_BATCH_SIZE:200}
@@ -272,9 +275,10 @@ app:
     dispatch-group: ${FULFILMENT_DISPATCH_GROUP:onlineorder-dispatch}
     order-delivery-group: ${FULFILMENT_ORDER_DELIVERY_GROUP:onlineorder-order-delivery}
     notification-delivery-group: ${FULFILMENT_NOTIFICATION_DELIVERY_GROUP:onlineorder-notification-delivery}
-    # A PAID order the merchant has not accepted within accept-timeout of payment is cancelled (MERCHANT_TIMEOUT);
-    # a PLACED order not paid within payment-timeout is cancelled (PAYMENT_TIMEOUT). Measured from the event time;
-    # a changed value applies to orders paid or placed after the change.
+    # A PAID order the merchant has not accepted within accept-timeout is cancelled (MERCHANT_TIMEOUT). The merchant
+    # inbox sets that deadline when it receives the order (accept_by): accept-timeout after the payment or the receipt,
+    # whichever is later. A PLACED order not paid within payment-timeout of its order time is cancelled
+    # (PAYMENT_TIMEOUT). A changed value applies to the order events handled after the change.
     accept-timeout: ${FULFILMENT_ACCEPT_TIMEOUT:10m}
     payment-timeout: ${FULFILMENT_PAYMENT_TIMEOUT:15m}
     # Only orders of a staffed restaurant (at least one active merchant account when the merchant inbox received the
@@ -313,7 +317,7 @@ app:
     customer-response-timeout: ${AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT:48h}
     arbitration-timeout: ${AFTER_SALES_ARBITRATION_TIMEOUT:72h}
     # A cancelled paid order is refunded automatically in full, except when the customer cancels it after the rider
-    # picked it up (delivery.picked_up): then this percent of its total (0-100, rounded half-even to the currency's
+    # picked it up (orders.picked_up_at): then this percent of its total (0-100, rounded half-even to the currency's
     # minor unit; 0 refunds nothing). An admin's cancel always refunds in full. Applies to cancels after a change.
     picked-up-cancel-refund-percent: ${AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT:50}
     poller:

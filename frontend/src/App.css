@@ -173,7 +173,14 @@ select:focus {
   box-shadow: 0 0 0 3px rgba(166, 66, 37, 0.13);
 }
 
-button {
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid #a64225;
+  outline-offset: 2px;
+}
+
+button,
+.jump-link {
   min-height: 40px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -187,11 +194,13 @@ button {
     transform 160ms ease;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.jump-link:hover {
   transform: translateY(-1px);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.58;
 }
@@ -339,8 +348,7 @@ button:disabled {
 }
 
 .meta-row span,
-.status-badge,
-.notification-card span {
+.status-badge {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
@@ -392,12 +400,6 @@ button:disabled {
 
 .menu-card__body > .alert {
   margin: 0;
-}
-
-.menu-card__meta {
-  color: #798272;
-  font-size: 12px;
-  font-weight: 800;
 }
 
 .menu-actions {
@@ -471,7 +473,8 @@ button:disabled {
 
 .panel-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* At least as wide as the small title, or a long heading covers it. */
+  grid-template-columns: minmax(min-content, 1fr) auto;
   gap: 10px;
   align-items: start;
   margin-bottom: 12px;
@@ -604,6 +607,8 @@ button:disabled {
   border: 1px solid #dfe5d9;
   border-radius: 8px;
   background: #fbfcfa;
+  /* A pasted link is one long word, which would make the page wider than the screen. */
+  overflow-wrap: anywhere;
 }
 
 .confirmation-card {
@@ -623,6 +628,8 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   gap: 10px;
+  /* It holds no free text, and with `anywhere` the status badge would break inside a word. */
+  overflow-wrap: normal;
 }
 
 .status-badge--PLACED {
@@ -649,12 +656,6 @@ button:disabled {
 .status-badge--CANCELLED {
   background: #fff0ec;
   color: #90301e;
-}
-
-.notification-card span {
-  width: fit-content;
-  background: #edf4f8;
-  color: #244e66;
 }
 
 .notification-card small {
@@ -991,6 +992,10 @@ button:disabled {
   padding: 0 14px;
 }
 
+.jump-link {
+  display: none;
+}
+
 @media (max-width: 1120px) {
   .topbar,
   .mvp-grid,
@@ -1000,6 +1005,15 @@ button:disabled {
 
   .side-workbench {
     position: static;
+  }
+
+  /* In one column the login form and the cart sit under every dish. */
+  .jump-link {
+    display: grid;
+    place-items: center;
+    justify-self: start;
+    padding: 0 14px;
+    text-decoration: none;
   }
 }
 

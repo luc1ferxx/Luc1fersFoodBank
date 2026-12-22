@@ -7,6 +7,9 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: 1m
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Off by default in ingress-nginx, which lets a client that reads slowly hold its request in the pod until it has
+    # taken the whole answer.
+    nginx.ingress.kubernetes.io/proxy-buffering: "on"
 spec:
   ingressClassName: nginx
   tls:

@@ -41,17 +41,7 @@ public class AfterSalesNotificationService {
 
     @Transactional
     public void handle(AfterSalesEventEnvelope event) {
-        if (event == null || event.eventId() == null || event.eventId().isBlank()) {
-            throw new IllegalArgumentException("Event id is required");
-        }
-        if (!processedEventService.markIfUnseen(
-                AFTER_SALES_NOTIFICATION_CONSUMER,
-                event.eventId(),
-                event.eventId(),
-                event.eventType(),
-                event.aggregateType(),
-                event.aggregateId()
-        )) {
+        if (!processedEventService.markIfUnseen(AFTER_SALES_NOTIFICATION_CONSUMER, event)) {
             return;
         }
         if (orderNotificationService.notifiesOf(event)

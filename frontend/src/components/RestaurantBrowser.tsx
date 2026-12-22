@@ -15,6 +15,8 @@ interface RestaurantBrowserProps {
   onSearchChange: (value: string) => void;
   signedIn: boolean;
   cart: CartState;
+  /** The Cart tab, which shows the cart's error itself, is open. */
+  cartShown: boolean;
 }
 
 export function RestaurantBrowser({
@@ -23,6 +25,7 @@ export function RestaurantBrowser({
   onSearchChange,
   signedIn,
   cart,
+  cartShown,
 }: RestaurantBrowserProps) {
   const {
     restaurants,
@@ -55,7 +58,7 @@ export function RestaurantBrowser({
       <div className="workspace-header">
         <div>
           <p className="section-kicker">Restaurant directory</p>
-          <h2>Browse menus, then build an authenticated cart.</h2>
+          <h2>Choose a restaurant, then add dishes to your cart.</h2>
         </div>
         <label className="search-box">
           <span>Search menu</span>
@@ -78,9 +81,9 @@ export function RestaurantBrowser({
           </button>
         </>
       ) : restaurants.length === 0 ? (
-        <div className="empty-state">No restaurants are available from the backend.</div>
+        <div className="empty-state">No restaurants are available right now.</div>
       ) : (
-        <div className="restaurant-rail" aria-label="Restaurants">
+        <div className="restaurant-rail" role="group" aria-label="Restaurants">
           {restaurants.map((restaurant) => (
             <button
               className={`restaurant-button ${restaurant.id === selectedRestaurantId ? "restaurant-button--active" : ""}`}
@@ -89,9 +92,7 @@ export function RestaurantBrowser({
               aria-pressed={restaurant.id === selectedRestaurantId}
               onClick={() => selectRestaurant(restaurant.id)}
             >
-              <span>
-                #{restaurant.id} {restaurant.name}
-              </span>
+              <span>{restaurant.name}</span>
               <small>{restaurant.phone || "No phone listed"}</small>
             </button>
           ))}
@@ -109,13 +110,18 @@ export function RestaurantBrowser({
             <p>{selectedRestaurant.address || "Address unavailable"}</p>
             <div className="meta-row">
               <span>{selectedRestaurant.phone || "No phone"}</span>
-              <span>{menuItems.length} dishes loaded</span>
+              {menuItems.length ? (
+                <span>
+                  {menuItems.length} {menuItems.length === 1 ? "dish" : "dishes"}
+                </span>
+              ) : null}
               {searchValue ? <span>{filteredMenuItems.length} matches</span> : null}
             </div>
           </div>
         </article>
       ) : null}
 
+      <Alert tone="danger">{cartShown ? "" : cart.error}</Alert>
       {offScreenErrors.map((notice) => (
         <Alert key={notice.menuItemId} tone="danger">
           {notice.message.includes(notice.name)
@@ -144,7 +150,8 @@ export function RestaurantBrowser({
               item={item}
               signedIn={signedIn}
               quantity={cart.itemsByMenuId.get(item.id)?.quantity ?? 0}
-              pending={(signedIn && !cart.cart.cart_id) || cart.recovery !== null || cart.busy}
+              disabled={(signedIn && !cart.cart.cart_id) || cart.recovery !== null}
+              busy={cart.busy}
               error={cart.menuItemErrors.get(item.id)}
               onAdd={cart.addItem}
               onDecrease={cart.decreaseItem}

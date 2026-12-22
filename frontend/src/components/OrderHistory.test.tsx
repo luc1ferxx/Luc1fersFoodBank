@@ -57,12 +57,13 @@ describe("order status history", () => {
     const section = await openHistory(user);
     await waitFor(() => expect(within(section).getAllByRole("listitem")).toHaveLength(2));
     const [first, second] = within(section).getAllByRole("listitem");
-    expect(first).toHaveTextContent("PAID");
+    expect(first).toHaveTextContent("Paid");
     expect(first).toHaveTextContent("by Customer");
-    expect(second).toHaveTextContent("PAID → CANCELLED");
+    expect(second).toHaveTextContent("Paid → Cancelled");
     expect(second).toHaveTextContent("by Restaurant");
-    expect(second).toHaveTextContent("Reason: MERCHANT_REJECTED: Out of buns");
-    expect(screen.getByText("Cancelled: MERCHANT_REJECTED: Out of buns")).toBeInTheDocument();
+    expect(second).toHaveTextContent("Rejected by the restaurant: Out of buns");
+    // Once on the order's card and once in its history.
+    expect(screen.getAllByText("Rejected by the restaurant: Out of buns")).toHaveLength(2);
     // The backend's UTC time, shown in the browser's zone (the tests run in New York).
     const changedAt = within(section).getByText(
       new Date(Date.UTC(2026, 9, 16, 12, 5)).toLocaleString(),
@@ -108,7 +109,7 @@ describe("order status history", () => {
 
     // The customer cancels while the first history request is still running.
     await user.click(screen.getByRole("button", { name: "Cancel order" }));
-    await waitFor(() => expect(historyLines(section)).toEqual(["PAID", "PAID → CANCELLED"]));
+    await waitFor(() => expect(historyLines(section)).toEqual(["Paid", "Paid → Cancelled"]));
 
     // The first request's late answer (without the cancel) must not replace the newer one.
     await act(async () => {
@@ -116,7 +117,7 @@ describe("order status history", () => {
       await slowFirstLoad.promise;
     });
     await flushPromises();
-    expect(historyLines(section)).toEqual(["PAID", "PAID → CANCELLED"]);
+    expect(historyLines(section)).toEqual(["Paid", "Paid → Cancelled"]);
     expect(backend.callsTo("GET", "/orders/7/history")[0]?.signal?.aborted).toBe(true);
   });
 

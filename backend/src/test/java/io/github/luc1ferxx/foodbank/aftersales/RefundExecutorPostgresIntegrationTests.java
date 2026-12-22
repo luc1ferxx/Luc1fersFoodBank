@@ -64,11 +64,6 @@ class RefundExecutorPostgresIntegrationTests extends AbstractRefundExecutorInteg
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/demo");
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         // The races hold gateway calls open on purpose; well within the lease (60 s).
         registry.add("app.after-sales.refund-gateway.timeout", () -> "30s");
     }

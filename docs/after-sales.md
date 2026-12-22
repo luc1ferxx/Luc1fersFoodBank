@@ -195,14 +195,16 @@ uses the same due-time index as a submission. Expiry of a processing lease alway
 | --- | --- |
 | Verified credit | Commit the refund and case together. |
 | Timeout, exception, missing reply or unconfirmed lookup | Schedule a lookup with exponential backoff (`DEFER_RECONCILIATION`). |
-| Lookup found no credit and submissions remain | Schedule a new submission with the original key under a fresh lease (`RETRY_LATER`). |
+| Lookup found no credit and submissions remain | Schedule a new submission with the original key under a fresh lease (`RETRY_LATER`), after the rest of the last submission's backoff. |
 | Lookup found no credit after the last permitted submission | Keep checking within the lookup budget in case the credit arrives late. |
 | Provider explicitly rejected the submission as retryable without moving money | Retry with exponential backoff while submissions remain. |
 | Receipt mismatch, permanent refusal or exhausted budget | Mark the refund `FAILED` for manual review and leave the case `REFUNDING`. |
 
 Both budgets start at eight by default. Backoff starts at `retry-backoff`, doubles and is capped at
-`retry-backoff-max`. A claim transaction that rolls back backs off only that refund by `retry-backoff` without
-using a submission or lookup. After `max-claim-failures` consecutive failed claims the refund goes to `FAILED`.
+`retry-backoff-max`. The wait before a lookup already counts as the first `retry-backoff`: when the lookup finds no
+credit, the next submission waits only the rest of the last one's backoff, so the second submission follows at once.
+A claim transaction that rolls back backs off only that refund by `retry-backoff` without using a submission or
+lookup. After `max-claim-failures` consecutive failed claims the refund goes to `FAILED`.
 
 `GET /admin/refunds` defaults to failed refunds and includes `last_error`, which customers never see. Check the
 receipt before intervening. `POST /admin/refunds/{refundId}/retry` resets both budgets, makes a lookup due at once
@@ -308,6 +310,7 @@ others:
 | `app.after-sales.merchant-response-timeout` (`AFTER_SALES_MERCHANT_RESPONSE_TIMEOUT`) | `24h` (demo `2m`) | The merchant's deadline |
 | `app.after-sales.customer-response-timeout` (`AFTER_SALES_CUSTOMER_RESPONSE_TIMEOUT`) | `48h` (demo `3m`) | The customer's deadline on a counter-offer or a rejection |
 | `app.after-sales.arbitration-timeout` (`AFTER_SALES_ARBITRATION_TIMEOUT`) | `72h` (demo `5m`) | The platform's deadline |
+| `app.after-sales.picked-up-cancel-refund-percent` (`AFTER_SALES_PICKED_UP_CANCEL_REFUND_PERCENT`) | `50` | Percent of the total refunded when the customer cancels after the pickup, rounded half-even; `0` refunds nothing. Every other cancel refunds the whole total |
 | `app.after-sales.poller.enabled` (`AFTER_SALES_POLLER_ENABLED`) | follows `app.kafka.enabled` (demo `true`) | Run the deadline and refund poller |
 | `app.after-sales.poller.interval` (`AFTER_SALES_POLL_INTERVAL`) | `1s` | Delay between ticks |
 | `app.after-sales.poller.batch-size` (`AFTER_SALES_POLL_BATCH_SIZE`) | `100` | Cases fired, and refunds executed, per tick |
@@ -315,43 +318,32 @@ others:
 | `app.after-sales.poller.tick-budget` (`AFTER_SALES_POLL_TICK_BUDGET`) | `5s` | Time a tick may spend claiming, deadlines and refunds together (one item at least each) |
 | `app.after-sales.refund.max-attempts` (`AFTER_SALES_REFUND_MAX_ATTEMPTS`) | `8` | Submission attempts per refund, excluding lookups |
 | `app.after-sales.refund.max-reconciliation-attempts` (`AFTER_SALES_REFUND_MAX_RECONCILIATION_ATTEMPTS`) | `8` | Lookup claims per uncertain outcome |
-| `app.after-sales.refund.retry-backoff` (`AFTER_SALES_REFUND_RETRY_BACKOFF`) | `10s` | First wait after a failed call, doubling per attempt; also the back-off of a failed claim |
+| `app.after-sales.refund.retry-backoff` (`AFTER_SALES_REFUND_RETRY_BACKOFF`) | `10s` | First wait after a failed call, doubling per attempt; also the wait after a failed claim, which never doubles |
 | `app.after-sales.refund.retry-backoff-max` (`AFTER_SALES_REFUND_RETRY_BACKOFF_MAX`) | `10m` | Longest wait between attempts |
 | `app.after-sales.refund.claim-timeout` (`AFTER_SALES_REFUND_CLAIM_TIMEOUT`) | `60s` | Lease of a claimed refund |
 | `app.after-sales.refund.max-claim-failures` (`AFTER_SALES_REFUND_MAX_CLAIM_FAILURES`) | `10` | Failed claims in a row before a refund is given up (no attempt used up) |
 | `app.after-sales.refund-gateway.timeout` (`AFTER_SALES_REFUND_GATEWAY_TIMEOUT`) | `10s` | Wait for one gateway call; must be shorter than `claim-timeout` |
 | `app.after-sales.refund-gateway.max-threads` (`AFTER_SALES_REFUND_GATEWAY_MAX_THREADS`) | `4` | Gateway calls running at once, timed-out ones included |
-| `app.after-sales.refund-gateway.fail-first-attempts` (`AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS`) | `0` | Reject the first N simulated submissions before crediting |
-| `app.after-sales.refund-gateway.lose-first-response` (`AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE`) | `false` | Lose the response after a new simulated credit commits |
+| `app.after-sales.refund-gateway.failure-threshold` (`AFTER_SALES_REFUND_GATEWAY_FAILURE_THRESHOLD`) | `0` | Unknown or retryable results in a row after which an instance opens its refund circuit and claims no refund; `0` turns the circuit off |
+| `app.after-sales.refund-gateway.open-duration` (`AFTER_SALES_REFUND_GATEWAY_OPEN_DURATION`) | `30s` | How long an open circuit waits before one refund tries the gateway again |
+| `app.after-sales.refund-gateway.fail-first-attempts` (`AFTER_SALES_REFUND_GATEWAY_FAIL_FIRST_ATTEMPTS`) | `0` | Reject the first N simulated submissions of every refund before crediting; for demos and tests |
+| `app.after-sales.refund-gateway.lose-first-response` (`AFTER_SALES_REFUND_GATEWAY_LOSE_FIRST_RESPONSE`) | `false` | Lose the response after a new simulated credit commits; for demos and tests |
 
-Startup refuses a time limit, back-off or budget that is not positive, `max-attempts`, `max-reconciliation-attempts`, `max-claim-failures` or
-`max-threads` below 1, a negative `fail-first-attempts`, `retry-backoff-max` below `retry-backoff`, and a gateway
+Startup refuses a time limit, back-off, budget or `open-duration` that is not positive, `max-attempts`,
+`max-reconciliation-attempts`, `max-claim-failures` or `max-threads` below 1, a negative `fail-first-attempts` or
+`failure-threshold`, a refund percent outside 0 to 100, `retry-backoff-max` below `retry-backoff`, and a gateway
 timeout not shorter than `claim-timeout`. `poller.interval` and `poller.batch-size` are not checked: an interval below
-1 ms runs as 1 ms, a batch size below 1 as 1. The `demo` profile (`application-demo.yml`) sets the demo values above.
-The two listeners use `app.fulfilment.listener-concurrency` (see the capacity note under
-[Configuration](fulfilment.md#configuration)).
+1 ms runs as 1 ms, a batch size below 1 as 1. The `demo` profile (`application-demo.yml`) sets the demo values above,
+which the variables still override; the Kubernetes overlays do not use it. The two listeners use
+`app.fulfilment.listener-concurrency` (see the capacity note under [Configuration](fulfilment.md#configuration)).
 
-Metrics (tag values are lower case):
-
-- `onlineorder.aftersales.steps{action, from, to}`: committed steps; `action` is the trigger, or `open` /
-  `order_cancelled` for an opening (`from="none"`).
-- `onlineorder.aftersales.deadlines{trigger, outcome=fired|skipped|failed}`: `skipped` is a timeout the machine
-  refused (only when the clock went back), `failed` one that rolled back and backs off.
-- `onlineorder.aftersales.refunds{outcome=succeeded|retried|failed|superseded|unrecorded|skipped|backed_off}`:
-  `failed` refunds wait for an admin retry; `backed_off` is a claim transaction that failed.
-- `onlineorder.aftersales.refund_lookups{outcome}` counts lookups within the refund totals above.
-  A `succeeded` lookup completed a previously unconfirmed refund.
-- `onlineorder.aftersales.refund_gateway.threads.busy` and `.threads.max` (gauges), and
-  `onlineorder.aftersales.refund_gateway.saturated`: runs that claimed nothing because every gateway thread was held by
-  a call past its timeout (alert `OnlineOrderRefundGatewaySaturated`).
-- `onlineorder.aftersales.merchant_decisions{decision=approved|rejected|offered}`: answers that changed a case (not
-  retries).
-- `onlineorder.aftersales.cancellations.undercaptured`: automatic refunds whose order total exceeds the capture.
-
-The alerts `OnlineOrderRefundsGivenUp`, `OnlineOrderRefundsBackingOff`, `OnlineOrderRefundGatewaySaturated` and
-`OnlineOrderCancellationsUndercaptured` watch these refunds, and `OnlineOrderAfterSalesDeadlinesFailing` deadlines that
-keep rolling back; [docs/operations.md](operations.md) section 12 has
-their runbook and the V12-V12_4 rollout, and section 16 the connection pool sizing for the after-sales listeners.
+The metrics and their tags are listed in
+[docs/operations.md section 12](operations.md#12-after-sales-refunds-v12-v12_4), "Metrics and alerts". The alerts
+`OnlineOrderRefundsGivenUp`, `OnlineOrderRefundsBackingOff`, `OnlineOrderRefundCircuitReopening`,
+`OnlineOrderRefundGatewaySaturated` and `OnlineOrderCancellationsUndercaptured` watch these refunds,
+`OnlineOrderAfterSalesDeadlinesFailing` deadlines that keep rolling back, and `OnlineOrderDeadlinesOverdue` refunds and
+deadlines that no poller works off, for example because it is switched off. Section 12 also has their runbook and the
+V12-V12_4 rollout, and section 16 the connection pool sizing for the after-sales listeners.
 
 
 ## After-sales demo
@@ -389,5 +381,5 @@ for the key.
 What `h2` cannot show: with Kafka off there is no outbox publisher and no consumer. The merchant's after-sales inbox is
 filled from `after-sales-events`, so it stays empty and merchants cannot answer a request (their commands are `404`);
 the merchant timeout still approves the request when its deadline passes, because the poller fires it from the
-database. No notifications are written either. Run the full stack (Quick Start) to see the merchant's side, the
-counter-offer and the arbitration.
+database. No notifications are written either. Run the full stack (Quick Start), with `SPRING_PROFILES_ACTIVE=demo` for
+the same short limits, to see the merchant's side, the counter-offer and the arbitration.

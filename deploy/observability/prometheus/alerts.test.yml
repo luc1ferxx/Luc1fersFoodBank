@@ -47,7 +47,7 @@ tests:
               severity: critical
             exp_annotations:
               summary: More than 5% of OnlineOrder requests fail with 5xx
-              description: 9.091% of requests answered 5xx over the last 5 minutes. 503 SERVICE_UNAVAILABLE means the Hikari pool is saturated (check the Hikari pending panel), statements hit lock_timeout or statement_timeout (WARN lines "Database busy, answered 503"), or logins and signups found every password-hash thread busy and their queue full (WARN lines "Password hashing busy, answered 503").
+              description: 9.091% of requests answered 5xx over the last 5 minutes. 503 SERVICE_UNAVAILABLE means the Hikari pool is saturated (check the Hikari pending panel), statements hit lock_timeout or statement_timeout (WARN lines "Database busy, answered 503"), Redis cannot read or save the sessions (WARN lines "Session store unavailable, answered 503"), or logins and signups found every password-hash thread busy and their queue full (WARN lines "Password hashing busy, answered 503").
 
   # From minute 5 app:8081 answers 3 of its 10 checkouts a minute with 503 (its first 503 registers the series at 1);
   # app:8082 answers all of its own. Browsing keeps the 5xx share of all requests under 1%.
@@ -76,7 +76,7 @@ tests:
               instance: app:8081
             exp_annotations:
               summary: More than 5% of checkouts fail with 5xx on app:8081
-              description: '30% of the checkouts (POST /payments/checkout) on app:8081 answered 5xx over the last 5 minutes, at least 3 of them, for 5 minutes now. The 503s: WARN lines "Database busy, answered 503" (lock_timeout, usually behind a hot item''s stock row, or statement_timeout); a saturated pool (OnlineOrderHikariConnectionTimeouts); with STOCK_HOT_ITEM_IDS set, the hot-item gate''s STOCK_BUSY; with ADMISSION_ENABLED, the admission gate''s refusals (onlineorder_admission_checkout_rejected_total); order numbers refused after a clock step back of more than 50ms (onlineorder_ids_clock_backward_total{outcome="refused"}) or without a worker-id lease (onlineorder_ids_worker_id at -1). A 500 is a bug: the ERROR line "Unhandled exception in POST /payments/checkout" has its trace id. onlineorder_checkout_requests_total{result="failure"} counts the failures that reached the checkout by reason (docs/operations.md section 2, "Checkout failing").'
+              description: '30% of the checkouts (POST /payments/checkout) on app:8081 answered 5xx over the last 5 minutes, at least 3 of them, for 5 minutes now. The 503s: WARN lines "Database busy, answered 503" (lock_timeout, usually behind a hot item''s stock row, or statement_timeout); a saturated pool (OnlineOrderHikariConnectionTimeouts); with STOCK_HOT_ITEM_IDS set, the hot-item gate''s STOCK_BUSY; with ADMISSION_ENABLED, the admission gate''s refusals (onlineorder_admission_checkout_rejected_total); order numbers refused after a clock step back of more than 50ms (onlineorder_ids_clock_backward_total{outcome="refused"}) or without a worker-id lease (onlineorder_ids_worker_id at -1); sessions Redis could not save after the checkout ran (WARN lines "Session store unavailable, answered 503"). A 500 is a bug: the ERROR line "Unhandled exception in POST /payments/checkout" has its trace id. onlineorder_checkout_requests_total{result="failure"} counts the failures that reached the checkout by reason (docs/operations.md section 2, "Checkout failing").'
       - eval_time: 15m
         alertname: OnlineOrderHighErrorRate
         exp_alerts: []
@@ -732,6 +732,42 @@ tests:
         alertname: OnlineOrderOrderDeadlinesFailing
         exp_alerts: []
 
+  # The after-sales poller is switched off and a refund falls due at minute 5. Every instance reads the age from the
+  # same primary, so the alert takes the max; the sum would be over the limit at minute 13.
+  - name: a refund or deadline overdue for 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder", instance="app:8081"}'
+        values: '0x5 60+60x30'
+      - series: 'onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder", instance="app:8082"}'
+        values: '0x5 60+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Refunds or deadlines are not worked off
+              description: 'The oldest due refund, after-sales deadline or order deadline has waited 21m 0s. Meanwhile refunds are not paid, cases stay in their status past the deadline, or orders past their accept or payment timeout are not cancelled. Check that the after-sales poller and the fulfilment deadline poller are switched on and running; docs/operations.md section 12, "Overdue refunds or deadlines", has the query for what is overdue.'
+
+  # The payment gateway hangs for 18 minutes, then the refunds that waited are paid.
+  - name: refunds worked off after 18 minutes raise nothing
+    interval: 1m
+    input_series:
+      - series: 'onlineorder_deadlines_oldest_overdue_age_seconds{application="OnlineOrder", instance="app:8081"}'
+        values: '0x5 60+60x17 0x10'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: OnlineOrderDeadlinesOverdue
+        exp_alerts: []
+
   # onlineorder.aftersales.cancellations.undercaptured has no tags and is registered by the first such cancellation.
   - name: first undercaptured cancellation after a start
     interval: 1m
@@ -998,7 +1034,7 @@ tests:
               instance: app:8081
             exp_annotations:
               summary: Push streams are refused with 503 on app:8081
-              description: '10 push stream(s) were refused in the last 5 minutes on app:8081, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too) or has been shutting down for longer than its grace period (docs/operations.md section 13).'
+              description: '10 push stream(s) were refused in the last 5 minutes on app:8081, and refusals have gone on for 10 minutes; those browsers poll instead. onlineorder_push_streams near PUSH_MAX_STREAMS (2000) means the instance is full: add instances or raise the limit, keeping it below SERVER_TOMCAT_MAX_CONNECTIONS. Otherwise the instance cannot reach the database for the login lookups (the 5xx rate and the Hikari alerts show it too), Redis does not save the sessions (WARN "Session store unavailable, answered 503: GET /events/stream"), or the instance has been shutting down for longer than its grace period (docs/operations.md section 13).'
       - eval_time: 45m
         alertname: OnlineOrderPushStreamsRefused
         exp_alerts: []

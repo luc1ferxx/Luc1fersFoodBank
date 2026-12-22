@@ -30,8 +30,6 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.ResultMatcher;
@@ -76,15 +74,6 @@ class ApiContractIntegrationTests {
     private static final String CARD = """
             {"cardholder_name": "Money User", "card_number": "4242424242424242", "expiry": "12/30", "cvv": "123"}
             """;
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -348,6 +337,28 @@ class ApiContractIntegrationTests {
                 .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
                 .andExpect(jsonPath("$.message").value("Invalid value for parameter 'restaurantId'"))
                 .andExpect(jsonPath("$.status").value(400));
+    }
+
+
+    /**
+     * A quantity over StockService.MAX_STOCK is refused before the cart is looked at. The bound itself passes: the 404 is
+     * for a line this customer does not have.
+     */
+    @Test
+    void updateCartItem_whenTheQuantityIsOverTheLargestStockLimit_shouldAnswer400() throws Exception {
+        MockHttpSession session = signUpAndLogIn("cart-quantity-");
+
+        mockMvc.perform(put("/cart/items/{orderItemId}", 1)
+                        .session(session)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 1000001}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        mockMvc.perform(put("/cart/items/{orderItemId}", 1)
+                        .session(session)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 1000000}"))
+                .andExpect(status().isNotFound());
     }
 
 

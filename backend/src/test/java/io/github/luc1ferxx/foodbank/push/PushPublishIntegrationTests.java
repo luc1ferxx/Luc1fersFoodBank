@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>Absence is checked without waiting: signals reach the streams in publish order on one delivery thread, so once a
  * later signal arrived, an earlier one would have arrived first.
  */
-@SpringBootTest
+@SpringBootTest(properties = "spring.cache.type=redis")
 @ActiveProfiles("h2")
 class PushPublishIntegrationTests {
 
@@ -192,7 +192,6 @@ class PushPublishIntegrationTests {
         long customerId = customerService.getCustomerByEmail("demo@example.com").id();
         RecordingChannel customer = openStream(PushRecipient.customer(customerId));
         long orderId = insertOrder(customerId, "PAID");
-        // The after-sales notices insert with a target-less ON CONFLICT, which H2 runs too.
         AfterSalesEventEnvelope opened = afterSalesEvent(NEXT_ORDER_ID.incrementAndGet(), orderId);
 
         transactionTemplate.executeWithoutResult(status -> orderNotificationService.recordAfterSalesEvent(opened));

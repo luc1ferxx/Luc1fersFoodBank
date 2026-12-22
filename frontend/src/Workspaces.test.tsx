@@ -215,7 +215,9 @@ describe("role-based workspaces", () => {
     expect(screen.getByLabelText("Cardholder name")).toHaveValue("Demo User");
     expect(screen.getByRole("alert")).toHaveTextContent("Trace trace-71.");
     await user.click(await screen.findByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/payments/checkout"));
     expect(keys).toHaveLength(2);
@@ -237,7 +239,7 @@ describe("role-based workspaces", () => {
     await openWorkspace(user, "Admin console");
     await openWorkspace(user, "Order food");
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/orders/7/cancel"));
     expect(keys).toHaveLength(2);
@@ -409,7 +411,7 @@ describe("role-based workspaces", () => {
     // The retry after coming back is the same attempt: same form, same key.
     expect(within(form).getByLabelText(/Refund amount/)).toHaveValue("3.20");
     await user.click(within(form).getByRole("button", { name: "Submit decision" }));
-    expect(await screen.findByText("Case #900 arbitrated: it is REFUNDING now.")).toBeVisible();
+    expect(await screen.findByText("Case #900 arbitrated: it is Refunding now.")).toBeVisible();
 
     const calls = backend.callsTo("POST", "/admin/after-sales/900/arbitrate");
     expect(calls.map(requestJson)).toEqual([

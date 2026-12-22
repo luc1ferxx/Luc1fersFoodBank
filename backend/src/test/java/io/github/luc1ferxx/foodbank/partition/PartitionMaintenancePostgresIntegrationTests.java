@@ -54,14 +54,9 @@ class PartitionMaintenancePostgresIntegrationTests {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.cleanup.enabled", () -> "true");
-        // The tests call the jobs; the schedules must not run in between.
+        // The tests call the job; its schedule must not run in between.
         registry.add("app.cleanup.initial-delay-ms", () -> "3600000");
-        registry.add("app.partitions.initial-delay-ms", () -> "3600000");
         registry.add("app.cleanup.audit-log-retention", () -> "400d");
         registry.add("app.cleanup.batch-size", () -> "2");
     }

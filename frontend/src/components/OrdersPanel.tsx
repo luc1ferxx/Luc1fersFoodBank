@@ -3,8 +3,9 @@ import type { AfterSalesCase, EligibleOrder, Order } from "../api/dto";
 import { type AfterSalesState, caseTarget, orderTarget } from "../hooks/useAfterSales";
 import { useNow } from "../hooks/useNow";
 import { CANCELLABLE_STATUSES, type OrdersState } from "../hooks/useOrders";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, timeLeft } from "../lib/format";
-import { orderLabel } from "../lib/labels";
+import { CUSTOMER_ORDER_STATUS_LABELS, orderLabel, orderReasonCopy } from "../lib/labels";
 import { AfterSalesCaseView, AutomaticRefund } from "./AfterSalesCaseView";
 import { AfterSalesRequestForm } from "./AfterSalesRequestForm";
 import { Alert } from "./Alert";
@@ -57,10 +58,14 @@ function OrderAfterSales({
   eligible: EligibleOrder | undefined;
   afterSales: AfterSalesState;
 }) {
-  const [requesting, setRequesting] = useState(false);
+  // The attempt whose form is open. A request whose answer was lost may have gone through: the
+  // next attempt is another one then, so this form and its error go.
+  const [requesting, setRequesting] = useState<number | null>(null);
   const label = orderLabel(order);
   const target = orderTarget(order.id);
-  const error = afterSales.errors.get(target) ?? "";
+  const attempt =
+    eligible?.attempt_no ?? cases.filter((item) => item.kind === "CUSTOMER_REQUEST").length + 1;
+  const error = failureCopy(afterSales.errors.get(target), String(attempt));
 
   return (
     <>
@@ -75,7 +80,7 @@ function OrderAfterSales({
             afterSalesCase={afterSalesCase}
             label={label}
             pending={afterSales.pending.get(caseKey)}
-            error={afterSales.errors.get(caseKey) ?? ""}
+            error={failureCopy(afterSales.errors.get(caseKey), afterSalesCase.status)}
             onAcceptOffer={() => void afterSales.acceptOffer(afterSalesCase)}
             onDeclineOffer={() => void afterSales.declineOffer(afterSalesCase)}
             onEscalate={(note) => afterSales.escalate(afterSalesCase, note)}
@@ -83,7 +88,7 @@ function OrderAfterSales({
           />
         );
       })}
-      {eligible && requesting ? (
+      {eligible && requesting === eligible.attempt_no ? (
         <AfterSalesRequestForm
           order={order}
           attemptNo={eligible.attempt_no}
@@ -92,12 +97,12 @@ function OrderAfterSales({
           onSubmit={(draft) => {
             void afterSales.open(order, eligible.attempt_no, draft).then((done) => {
               if (done) {
-                setRequesting(false);
+                setRequesting(null);
               }
             });
           }}
           onCancel={() => {
-            setRequesting(false);
+            setRequesting(null);
             afterSales.dismissError(target);
           }}
         />
@@ -105,8 +110,14 @@ function OrderAfterSales({
         // A 409 reads the overview again, which may no longer offer the order (its window closed).
         <Alert tone="danger">{error}</Alert>
       )}
-      {eligible && !requesting ? (
-        <RequestRefundAction eligible={eligible} onRequest={() => setRequesting(true)} />
+      {eligible && requesting !== eligible.attempt_no ? (
+        <RequestRefundAction
+          eligible={eligible}
+          onRequest={() => {
+            setRequesting(eligible.attempt_no);
+            afterSales.dismissError(target);
+          }}
+        />
       ) : null}
     </>
   );
@@ -136,7 +147,9 @@ function OrderCard({
           <p className="section-kicker">{orderLabel(order)}</p>
           <h3>{formatMoney(order.total_price, order.currency)}</h3>
         </div>
-        <span className={`status-badge status-badge--${order.status}`}>{order.status}</span>
+        <span className={`status-badge status-badge--${order.status}`}>
+          {CUSTOMER_ORDER_STATUS_LABELS[order.status]}
+        </span>
       </div>
       <p>{formatDateTime(order.created_at)}</p>
       <ul>
@@ -146,7 +159,7 @@ function OrderCard({
           </li>
         ))}
       </ul>
-      {order.cancel_reason ? <p>Cancelled: {order.cancel_reason}</p> : null}
+      {order.cancel_reason ? <p>{orderReasonCopy(order.cancel_reason)}</p> : null}
       <div className="order-card__actions">
         <button
           className="ghost-button"
@@ -193,7 +206,7 @@ export function OrdersPanel({
     <section className="panel-body" aria-label="Order history">
       <div className="panel-heading">
         <p className="section-kicker">Order history</p>
-        <h2>Newest first from /orders</h2>
+        <h2>Your orders, newest first</h2>
         <button
           className="ghost-button"
           type="button"
@@ -223,7 +236,7 @@ export function OrdersPanel({
                 <OrderCard
                   key={order.id}
                   order={order}
-                  canceling={orders.cancelingOrderId === order.id}
+                  canceling={orders.canceling.has(order.id)}
                   cancelError={orders.cancelErrorOf(order)}
                   onCancel={orders.cancel}
                 >

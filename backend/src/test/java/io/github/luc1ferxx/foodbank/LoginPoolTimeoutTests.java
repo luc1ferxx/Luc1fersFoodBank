@@ -14,8 +14,6 @@ import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.provisioning.UserDetailsManager;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
@@ -41,8 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * timeout: it is answered like a login that waited out a lock (StockPostgresIntegrationTests), 503 with Retry-After
  * and no session, and counts no failed attempt, a right and a wrong password alike, whether the account lookup or the
  * login's own update found the pool empty. Nothing else here holds a connection: Kafka and the background jobs are
- * off, the outbox gauges' refresh borrows it for a few short reads every 15 s, and sessions live in the MockMvc session
- * instead of Redis.
+ * off, the outbox and overdue-work gauges borrow it for a few short reads every 15 and 30 s, and sessions live in the
+ * MockMvc session instead of Redis.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=" +
@@ -56,16 +54,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class LoginPoolTimeoutTests {
 
     private static final String PASSWORD = "demo123";
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.partitions.maintenance-enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
 
     @Autowired
     private MockMvc mockMvc;

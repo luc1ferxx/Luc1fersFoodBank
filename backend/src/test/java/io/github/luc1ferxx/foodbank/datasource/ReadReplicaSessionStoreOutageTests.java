@@ -75,11 +75,6 @@ class ReadReplicaSessionStoreOutageTests {
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
         registry.add("spring.data.redis.timeout", () -> REDIS_TIMEOUT.toMillis() + "ms");
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
         registry.add("app.datasource.replica.sticky-window", () -> STICKY_WINDOW.toMillis() + "ms");
         registry.add("app.datasource.replica.max-lag", () -> "1s");
         registry.add("app.datasource.replica.lag-check-interval", () -> "200ms");

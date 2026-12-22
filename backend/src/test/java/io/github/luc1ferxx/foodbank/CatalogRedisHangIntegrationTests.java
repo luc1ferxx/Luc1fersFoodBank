@@ -5,6 +5,7 @@ import io.github.luc1ferxx.foodbank.cache.CatalogCaches;
 import io.github.luc1ferxx.foodbank.cache.RemoteCacheCircuitBreaker;
 import io.github.luc1ferxx.foodbank.cache.TwoLevelCache;
 import io.github.luc1ferxx.foodbank.cache.TwoLevelCacheManager;
+import io.github.luc1ferxx.foodbank.observability.RequestTraceFilter;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Assertions;
@@ -15,7 +16,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -23,6 +26,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -48,7 +53,8 @@ import java.util.function.BooleanSupplier;
  * connections: the Redis container is paused, so every command waits for {@code spring.data.redis.timeout}
  * (500ms) and then times out. Anonymous catalog reads never touch the session store, so they must stay within
  * a latency budget instead of paying the timeout for each of the 40+ cached entries a catalog response is
- * composed of, and L1 must warm up so the next request does not touch Redis at all.
+ * composed of, and L1 must warm up so the next request does not touch Redis at all. A signed-in request and a
+ * login need the session store and are answered 503.
  * <p>
  * Before the Redis circuit breaker, a cold {@code GET /restaurants/menu} here took about (restaurants + 1) x 1s
  * (a timed-out read and a timed-out write-back per entry), roughly 44s, longer than the 30s L1 TTL.
@@ -178,6 +184,38 @@ class CatalogRedisHangIntegrationTests {
     }
 
 
+    @Test
+    void signedInRequest_whenRedisHangs_shouldBeAnswered503AndWorkAgainOnceRedisAnswers() throws Exception {
+        String cookie = login().getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0];
+        pauseRedis();
+        try {
+            EntityExchangeResult<Map<String, Object>> me = getMe(cookie);
+
+            Assertions.assertEquals(HttpStatus.SERVICE_UNAVAILABLE, me.getStatus());
+            HttpHeaders headers = me.getResponseHeaders();
+            Assertions.assertEquals("1", headers.getFirst(HttpHeaders.RETRY_AFTER));
+            Assertions.assertEquals("no-store", headers.getCacheControl());
+            Assertions.assertEquals("SAMEORIGIN", headers.getFirst("X-Frame-Options"), "a security header stays");
+            Assertions.assertEquals("SERVICE_UNAVAILABLE", me.getResponseBody().get("code"));
+            Assertions.assertEquals(
+                    headers.getFirst(RequestTraceFilter.TRACE_ID_HEADER), me.getResponseBody().get("trace_id"));
+            // The meter behind the 5xx alerts; it counts a request once its answer is out.
+            await(() -> meterRegistry.find("http.server.requests").tag("status", "503").timer() != null,
+                    "the request is counted as a 503");
+
+            EntityExchangeResult<String> login = login();
+            Assertions.assertEquals(HttpStatus.SERVICE_UNAVAILABLE, login.getStatus());
+            Assertions.assertNull(login.getResponseHeaders().getFirst(HttpHeaders.SET_COOKIE), "no session, no cookie");
+            // The container's error page, which logs stack traces, would answer with the path /error.
+            Assertions.assertTrue(login.getResponseBody().contains("\"path\":\"/login\""), login.getResponseBody());
+        } finally {
+            unpauseRedis();
+        }
+
+        await(() -> getMe(cookie).getStatus() == HttpStatus.OK, "the session works again");
+    }
+
+
     private void insertRestaurants() {
         for (int i = 0; i < EXTRA_RESTAURANTS; i++) {
             String name = "Hung Redis Kitchen " + i;
@@ -235,6 +273,27 @@ class CatalogRedisHangIntegrationTests {
 
     private EntityExchangeResult<List<Map<String, Object>>> getJsonList(String path) {
         return restTestClient.get().uri("http://localhost:" + port + path).exchange().returnResult(JSON_LIST);
+    }
+
+
+    private EntityExchangeResult<Map<String, Object>> getMe(String cookie) {
+        return restTestClient.get().uri("http://localhost:" + port + "/me")
+                .header(HttpHeaders.COOKIE, cookie)
+                .exchange()
+                .returnResult(new ParameterizedTypeReference<>() {
+                });
+    }
+
+
+    private EntityExchangeResult<String> login() {
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("username", "demo@example.com");
+        form.add("password", "demo123");
+        return restTestClient.post().uri("http://localhost:" + port + "/login")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .exchange()
+                .returnResult(String.class);
     }
 
 

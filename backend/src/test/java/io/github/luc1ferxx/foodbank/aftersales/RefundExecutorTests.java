@@ -295,8 +295,27 @@ class RefundExecutorTests {
         Mockito.verify(gateway, Mockito.never()).refund(Mockito.any());
         Assertions.assertEquals(1, writes.getFirst().reconciliationAttempts());
         Assertions.assertNull(writes.getLast().reconciliationAttempts());
-        Assertions.assertEquals("PENDING|3|2026-10-21T12:00:30|null|null|No credit found for this gateway key|v3|"
+        Assertions.assertEquals("PENDING|3|2026-10-21T12:01|null|null|No credit found for this gateway key|v3|"
                 + "2026-10-21T12:00:30|null", summary(writes.getLast()));
+    }
+
+
+    /**
+     * A lookup that found no credit leaves the rest of the submission's backoff to wait, less the first one, which
+     * passed before the lookup: the first resubmission is due at once, also after an admin retry (attempts 0), and the
+     * later ones double as after a refusal.
+     */
+    @ParameterizedTest
+    @CsvSource({"0, 0", "1, 0", "2, 10", "4, 70", "7, 590"})
+    void lookupThatFoundNoCredit_shouldWaitTheRestOfTheBackoffBeforeTheNextSubmission(int attempts, long seconds) {
+        due(processing(attempts, NOW));
+        Mockito.when(gateway.lookup(Mockito.any())).thenReturn(new RefundGatewayResult.NotFound());
+
+        Assertions.assertEquals(1, executor(SETTINGS).runDueRefunds());
+
+        Assertions.assertEquals("PENDING", writes.getLast().status());
+        Assertions.assertEquals(attempts, writes.getLast().attempts());
+        Assertions.assertEquals(NOW.plusSeconds(seconds), writes.getLast().nextAttemptAt());
     }
 
 
@@ -978,7 +997,7 @@ class RefundExecutorTests {
         try {
             Assertions.assertEquals(1, oneThread.runDueRefunds());
             Assertions.assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the timed-out call was not interrupted");
-        Assertions.assertEquals(0, rows.get(REFUND_ID).reconciliationAttempts());
+            Assertions.assertEquals(0, rows.get(REFUND_ID).reconciliationAttempts());
             // The first run ends there too: the next refund finds no free thread.
             Mockito.verify(metricsService).recordAfterSalesRefundGatewaySaturated();
             Assertions.assertEquals(0, oneThread.runDueRefunds(), "the only thread is still held");

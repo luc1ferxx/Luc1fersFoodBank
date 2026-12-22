@@ -26,7 +26,6 @@ import io.github.luc1ferxx.foodbank.repository.OrderPaymentRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import io.github.luc1ferxx.foodbank.service.CartItemQuantityUpdater;
 import io.github.luc1ferxx.foodbank.service.CartService;
-import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import io.github.luc1ferxx.foodbank.service.OrderEventOutboxService;
 import io.github.luc1ferxx.foodbank.service.OrderStatusHistoryService;
 import io.github.luc1ferxx.foodbank.service.StockService;
@@ -74,9 +73,6 @@ public class CartServiceTests {
     private IdempotencyRequestRepository idempotencyRequestRepository;
 
     @Mock
-    private IdempotencyRequestInitializer idempotencyRequestInitializer;
-
-    @Mock
     private MenuItemRepository menuItemRepository;
 
     @Mock
@@ -114,7 +110,6 @@ public class CartServiceTests {
         cartService = new CartService(
                 cartRepository,
                 idempotencyRequestRepository,
-                idempotencyRequestInitializer,
                 menuItemRepository,
                 orderItemRepository,
                 cartItemQuantityUpdater,
@@ -377,7 +372,7 @@ public class CartServiceTests {
                 cartService.checkoutWithIdempotency(customerId, status, "checkout-key").status());
 
         InOrder steps = Mockito.inOrder(stockService, cartRepository, idempotencyRequestRepository,
-                idempotencyRequestInitializer, menuItemRepository, orderItemRepository, orderRepository,
+                menuItemRepository, orderItemRepository, orderRepository,
                 orderHistoryItemRepository, orderEventOutboxService, orderStatusHistoryService, orderPaymentRepository);
         steps.verify(stockService).requireInStock(List.of(cartItem), Map.of(menuItemId, menuItem));
         steps.verify(orderRepository).save(Mockito.any(OrderEntity.class));
@@ -664,7 +659,7 @@ public class CartServiceTests {
 
         OrderDto order = cartService.checkoutWithIdempotency(customerId, "PAID", "key-1", "hash-1");
 
-        Mockito.verify(idempotencyRequestInitializer).insertIfAbsent(
+        Mockito.verify(idempotencyRequestRepository).insertIfAbsent(
                 Mockito.eq(customerId),
                 Mockito.eq("checkout:paid"),
                 Mockito.eq("key-1"),
@@ -723,7 +718,7 @@ public class CartServiceTests {
         OrderDto orderDto = cartService.checkoutWithIdempotency(customerId, "PAID", "key-1", "hash-1");
 
         Assertions.assertEquals(orderId, orderDto.id());
-        Mockito.verify(idempotencyRequestInitializer).insertIfAbsent(
+        Mockito.verify(idempotencyRequestRepository).insertIfAbsent(
                 Mockito.eq(customerId),
                 Mockito.eq("checkout:paid"),
                 Mockito.eq("key-1"),
@@ -993,7 +988,7 @@ public class CartServiceTests {
      */
     private void stubFirstIdempotentAttempt(Long customerId, String key) {
         AtomicReference<String> insertedHash = new AtomicReference<>();
-        Mockito.when(idempotencyRequestInitializer.insertIfAbsent(
+        Mockito.when(idempotencyRequestRepository.insertIfAbsent(
                 Mockito.eq(customerId), Mockito.anyString(), Mockito.eq(key), Mockito.anyString(),
                 Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any()
         )).thenAnswer(invocation -> {

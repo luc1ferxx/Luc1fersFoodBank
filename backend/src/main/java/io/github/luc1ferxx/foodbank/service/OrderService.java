@@ -31,13 +31,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -93,7 +89,6 @@ public class OrderService implements OrderLifecycleCommands {
 
     private final ApplicationMetricsService metricsService;
     private final IdempotencyRequestRepository idempotencyRequestRepository;
-    private final IdempotencyRequestInitializer idempotencyRequestInitializer;
     private final OrderEventOutboxService orderEventOutboxService;
     private final OrderRepository orderRepository;
     private final OrderHistoryItemRepository orderHistoryItemRepository;
@@ -110,7 +105,6 @@ public class OrderService implements OrderLifecycleCommands {
             OrderEventOutboxService orderEventOutboxService,
             ApplicationMetricsService metricsService,
             IdempotencyRequestRepository idempotencyRequestRepository,
-            IdempotencyRequestInitializer idempotencyRequestInitializer,
             OrderStatusHistoryService orderStatusHistoryService,
             AuditLogService auditLogService,
             CancellationRefunds cancellationRefunds,
@@ -122,7 +116,6 @@ public class OrderService implements OrderLifecycleCommands {
         this.orderEventOutboxService = orderEventOutboxService;
         this.metricsService = metricsService;
         this.idempotencyRequestRepository = idempotencyRequestRepository;
-        this.idempotencyRequestInitializer = idempotencyRequestInitializer;
         this.orderStatusHistoryService = orderStatusHistoryService;
         this.auditLogService = auditLogService;
         this.cancellationRefunds = cancellationRefunds;
@@ -263,7 +256,7 @@ public class OrderService implements OrderLifecycleCommands {
             Supplier<OrderDto> operation
     ) {
         LocalDateTime now = LocalDateTime.now();
-        int inserted = idempotencyRequestInitializer.insertIfAbsent(
+        int inserted = idempotencyRequestRepository.insertIfAbsent(
                 actorCustomerId,
                 scope,
                 idempotencyKey,
@@ -640,18 +633,11 @@ public class OrderService implements OrderLifecycleCommands {
             Long actorCustomerId,
             OrderStatus targetStatus
     ) {
-        String canonical = "operation=" + operation + "\n"
+        return IdempotencyKeys.sha256("operation=" + operation + "\n"
                 + "method=" + method + "\n"
                 + "route=" + routeTemplate + "\n"
                 + "orderId=" + orderId + "\n"
                 + "actorCustomerId=" + actorCustomerId + "\n"
-                + "targetStatus=" + targetStatus.name();
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
-        }
+                + "targetStatus=" + targetStatus.name());
     }
 }

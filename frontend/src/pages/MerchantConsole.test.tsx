@@ -89,6 +89,18 @@ describe("merchant console", () => {
     expect(await screen.findByText("No completed orders.")).toBeInTheDocument();
   });
 
+  it("offers only the statuses an order in the inbox can have", async () => {
+    merchantBackend();
+    renderApp();
+    await card(7);
+
+    expect(
+      within(screen.getByLabelText("Status"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["All orders", "New (paid)", "Accepted", "Preparing", "Completed", "Cancelled"]);
+  });
+
   it("names an order by its public number and falls back to the id without one", async () => {
     const backend = installFakeBackend({ user: merchantUser });
     // Order 6 is from before order numbers reached the inbox: the backend sends none.
@@ -120,7 +132,9 @@ describe("merchant console", () => {
 
     expect(await screen.findByText(`${orderName(7)} accepted.`)).toBeInTheDocument();
     const accepted = await card(7);
-    expect(within(accepted).getByText("ACCEPTED")).toBeInTheDocument();
+    expect(
+      within(accepted).getByText("Accepted", { selector: ".status-badge" }),
+    ).toBeInTheDocument();
     await user.click(within(accepted).getByRole("button", { name: "Mark preparing" }));
 
     expect(await screen.findByText(`${orderName(7)} marked as preparing.`)).toBeInTheDocument();
@@ -156,8 +170,10 @@ describe("merchant console", () => {
       reason: "Out of buns",
     });
     const rejected = await card(7);
-    expect(within(rejected).getByText("CANCELLED")).toBeInTheDocument();
-    expect(rejected).toHaveTextContent("Cancelled: MERCHANT_REJECTED: Out of buns");
+    expect(
+      within(rejected).getByText("Cancelled", { selector: ".status-badge" }),
+    ).toBeInTheDocument();
+    expect(rejected).toHaveTextContent("Rejected by the restaurant: Out of buns");
     expect(within(rejected).queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
@@ -192,6 +208,38 @@ describe("merchant console", () => {
     expect(within(await card(7)).queryByRole("alert")).toBeNull();
   });
 
+  it("drops a card's error once the list shows that its command went through", async () => {
+    const backend = merchantBackend();
+    const [lost] = backend.state.merchantOrders;
+    if (!lost) {
+      throw new Error("missing fixture");
+    }
+    // Order 7 is accepted, but the answer is lost on the way back. Order 8's command never arrives.
+    backend.on("POST", "/merchant/orders/7/accept", () => {
+      lost.status = "ACCEPTED";
+      return apiError(502, "Bad gateway");
+    });
+    backend.on("POST", "/merchant/orders/8/preparing", () =>
+      apiError(503, "Order service unavailable"),
+    );
+    const user = renderApp();
+
+    const accepted = await card(7);
+    const waiting = await card(8);
+    await user.click(within(accepted).getByRole("button", { name: "Accept" }));
+    expect(await within(accepted).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+    await user.click(within(waiting).getByRole("button", { name: "Mark preparing" }));
+    expect(await within(waiting).findByRole("alert")).toHaveTextContent("503:");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(accepted).findByText("Accepted", { selector: ".status-badge" }),
+    ).toBeInTheDocument();
+    expect(within(accepted).queryByRole("alert")).toBeNull();
+    // Order 8 is still in the state its command was sent from.
+    expect(within(waiting).getByRole("alert")).toHaveTextContent("503: Order service unavailable");
+  });
+
   it("re-reads the list when an order changed meanwhile (409)", async () => {
     const backend = merchantBackend();
     const user = renderApp();
@@ -211,7 +259,13 @@ describe("merchant console", () => {
     expect(await within(paid).findByRole("alert")).toHaveTextContent(
       "409: Invalid order status transition: CANCELLED -> ACCEPTED",
     );
-    await waitFor(() => expect(within(paid).getByText("CANCELLED")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        within(paid).getByText("Cancelled", { selector: ".status-badge" }),
+      ).toBeInTheDocument(),
+    );
+    // The refusal says why the command did nothing, so it stays beside the new state.
+    expect(within(paid).getByRole("alert")).toHaveTextContent("409:");
     expect(ordersRequests(backend).length).toBe(readsBefore + 1);
     expect(within(paid).queryByRole("button", { name: "Accept" })).toBeNull();
   });
@@ -301,7 +355,7 @@ describe("merchant console", () => {
     });
     await flushPromises();
 
-    expect(within(paid).getByText("ACCEPTED")).toBeInTheDocument();
+    expect(within(paid).getByText("Accepted", { selector: ".status-badge" })).toBeInTheDocument();
     expect(within(paid).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(ordersRequests(backend)[1]?.signal?.aborted).toBe(true);
   });
@@ -347,6 +401,21 @@ describe("merchant console", () => {
     });
     await flushPromises();
     expect(ordersRequests(backend)).toHaveLength(1);
+  });
+
+  it("reads the orders at once when auto-refresh is turned on again", async () => {
+    const backend = merchantBackend();
+    const user = renderApp();
+
+    await card(7);
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    backend.receiveMerchantOrder(merchantOrderFixture({ order_id: 9, status: "PAID" }));
+    await flushPromises();
+    expect(ordersRequests(backend)).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    expect(await card(9)).toBeInTheDocument();
+    expect(ordersRequests(backend)).toHaveLength(2);
   });
 
   it("explains a deactivated merchant account instead of showing the 403", async () => {
@@ -642,6 +711,29 @@ describe("merchant after-sales", () => {
     expect(calls.map(requestJson)).toEqual([{ amount: 450 }]);
   });
 
+  it("drops a request's error once the list shows that the answer went through", async () => {
+    const backend = afterSalesBackend();
+    const [lost] = backend.state.afterSalesCases;
+    if (!lost) {
+      throw new Error("missing fixture");
+    }
+    backend.on("POST", "/merchant/after-sales/900/approve", () => {
+      lost.status = "REFUNDING";
+      lost.approved_amount = lost.requested_amount;
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    await openAfterSales(user);
+    const approved = await requestCard(101);
+    await user.click(within(approved).getByRole("button", { name: "Approve refund" }));
+    expect(await within(approved).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await within(approved).findByText("Refunding")).toBeInTheDocument();
+    expect(within(approved).queryByRole("alert")).toBeNull();
+  });
+
   it("re-reads the requests when the case moved on meanwhile (409)", async () => {
     const backend = afterSalesBackend();
     const user = renderApp();
@@ -664,6 +756,7 @@ describe("merchant after-sales", () => {
       "409: After-sales case is CLOSED; only PENDING_MERCHANT cases can be approved",
     );
     await waitFor(() => expect(within(waiting).getByText("Closed")).toBeInTheDocument());
+    expect(within(waiting).getByRole("alert")).toHaveTextContent("409:");
     expect(caseRequests(backend).length).toBe(readsBefore + 1);
     expect(within(waiting).queryByRole("button", { name: "Approve refund" })).toBeNull();
   });
@@ -684,6 +777,22 @@ describe("merchant after-sales", () => {
     ["Approve refund", "Offer partial refund", "Reject"].forEach((name) =>
       expect(within(late).getByRole("button", { name })).toBeDisabled(),
     );
+  });
+
+  it("reads the requests at once when auto-refresh is turned on again", async () => {
+    const backend = afterSalesBackend();
+    const user = renderApp();
+
+    await openAfterSales(user);
+    await requestCard(101);
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    backend.state.afterSalesCases.unshift(afterSalesCaseFixture({ id: 902, order_id: 103 }));
+    await flushPromises();
+    expect(caseRequests(backend)).toHaveLength(1);
+
+    await user.click(screen.getByLabelText("Auto-refresh"));
+    expect(await requestCard(103)).toBeInTheDocument();
+    expect(caseRequests(backend)).toHaveLength(2);
   });
 
   it("stops polling the requests once the account is deactivated and recovers on Refresh", async () => {

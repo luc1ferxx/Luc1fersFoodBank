@@ -13,6 +13,11 @@ import java.time.LocalDateTime;
 public interface IdempotencyRequestRepository extends ListCrudRepository<IdempotencyRequestEntity, Long> {
 
 
+    /**
+     * Claims a key and returns the rows inserted: 1, or 0 when the key is taken. Target-less ON CONFLICT so that H2
+     * (PostgreSQL mode) parses it; the id is generated, so the only unique constraint an insert can violate is
+     * uq_idempotency_request.
+     */
     @Modifying
     @Query("""
             INSERT INTO idempotency_requests (
@@ -34,7 +39,7 @@ public interface IdempotencyRequestRepository extends ListCrudRepository<Idempot
                 :createdAt,
                 :updatedAt
             )
-            ON CONFLICT (customer_id, scope, idempotency_key) DO NOTHING
+            ON CONFLICT DO NOTHING
             """)
     int insertIfAbsent(
             Long customerId,

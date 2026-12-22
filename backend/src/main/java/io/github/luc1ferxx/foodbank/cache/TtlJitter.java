@@ -31,11 +31,6 @@ public final class TtlJitter {
     }
 
 
-    public double ratio() {
-        return ratio;
-    }
-
-
     /**
      * Returns {@code base} scaled by a random factor in [1 - ratio, 1 + ratio], never shorter than 1ms.
      */

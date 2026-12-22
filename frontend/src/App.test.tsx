@@ -88,9 +88,7 @@ describe("guest browsing and auth", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await signedInLabel()).toBeInTheDocument();
-    expect(
-      screen.getByText("Signed in. Cart, orders, and notifications are now active."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Signed in.")).toBeInTheDocument();
     await waitFor(() => {
       expect(backend.callsTo("GET", "/cart")).toHaveLength(1);
       expect(backend.callsTo("GET", "/orders")).toHaveLength(1);
@@ -100,11 +98,7 @@ describe("guest browsing and auth", () => {
       "username=demo%40example.com&password=demo123",
     );
 
-    const [logoutButton] = screen.getAllByRole("button", { name: "Logout" });
-    if (!logoutButton) {
-      throw new Error("No logout button");
-    }
-    await user.click(logoutButton);
+    await user.click(screen.getByRole("button", { name: "Logout" }));
     expect(await screen.findByText("Signed out.")).toBeInTheDocument();
     expect(screen.getByText("Guest browsing")).toBeInTheDocument();
     expect(screen.getByText("Sign in to load and edit your cart.")).toBeInTheDocument();
@@ -214,14 +208,19 @@ describe("cart and checkout", () => {
     const others = [
       within(menuCard("Fries")).getByRole("button", { name: "Add to cart" }),
       within(menuCard("Whopper")).getByRole("button", { name: "Decrease Whopper" }),
-      ...["Decrease Whopper", "Increase Whopper", "Remove Whopper", "Clear cart", "Pay $12.78"].map(
-        (name) => within(tab).getByRole("button", { name }),
+      ...["Decrease Whopper", "Increase Whopper", "Remove Whopper", "Clear cart"].map((name) =>
+        within(tab).getByRole("button", { name }),
       ),
     ];
     for (const button of others) {
-      expect(button).toBeDisabled();
+      // Not `disabled`: a browser takes the keyboard focus from a button that becomes disabled.
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toBeEnabled();
       await user.click(button);
     }
+    const pay = within(tab).getByRole("button", { name: "Pay $12.78" });
+    expect(pay).toBeDisabled();
+    await user.click(pay);
     expect(backend.calls.filter((call) => call.method !== "GET")).toHaveLength(1);
 
     await act(async () => {
@@ -236,6 +235,67 @@ describe("cart and checkout", () => {
       expected_cart_version: 1,
     });
   });
+
+  it("keeps the keyboard focus on a dish's button while the first add turns it into the +", async () => {
+    installFakeBackend({ user: demoUser });
+    const user = renderApp();
+    await screen.findByText("Whopper");
+    const add = within(menuCard("Whopper")).getByRole("button", { name: "Add to cart" });
+    await waitFor(() => expect(add).toBeEnabled());
+
+    act(() => add.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Pay $6.39" })).toBeInTheDocument();
+    expect(add).toHaveAccessibleName("Increase Whopper");
+    expect(add).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Pay $12.78" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { where: "a menu card", method: "POST", path: "/cart" },
+    { where: "a cart line", method: "PUT", path: "/cart/items/501" },
+  ] as const)(
+    "keeps the keyboard focus on the + of $where while it adds, so a second press adds another",
+    async ({ where, method, path }) => {
+      const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+      const release = deferred();
+      backend.on(method, path, async (request) => {
+        await release.promise;
+        return backend.fetch(request.url, {
+          method,
+          headers: request.headers,
+          body: request.body,
+        });
+      });
+      const user = renderApp();
+      await screen.findByRole("button", { name: "Pay $12.78" });
+      const place =
+        where === "a menu card"
+          ? menuCard("Whopper")
+          : screen.getByRole("region", { name: "Cart and payment checkout" });
+      const more = within(place).getByRole("button", { name: "Increase Whopper" });
+
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      // A browser would take the focus from it if it were disabled now; jsdom does not.
+      expect(more).toBeEnabled();
+      await user.keyboard("{Enter}");
+      expect(backend.callsTo(method, path)).toHaveLength(1);
+
+      await act(async () => {
+        release.resolve(json({}));
+        await release.promise;
+      });
+      expect(await screen.findByRole("button", { name: "Pay $19.17" })).toBeInTheDocument();
+      expect(more).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("button", { name: "Pay $25.56" })).toBeInTheDocument();
+
+      // Holding the key down is one press, not another portion after every answer.
+      expect(fireEvent.keyDown(more, { key: "Enter", repeat: true })).toBe(false);
+    },
+  );
 
   it("keeps an add's cart over a read that started before the add", async () => {
     const backend = installFakeBackend({ user: demoUser });
@@ -409,7 +469,9 @@ describe("cart and checkout", () => {
     expect(screen.getByLabelText("Card number")).toHaveValue("4242 4242 4242 4242");
     await user.click(payButton);
 
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
     expect(
       await screen.findByText("Your cart is empty. Checkout is disabled."),
     ).toBeInTheDocument();
@@ -437,6 +499,49 @@ describe("cart and checkout", () => {
     expect(await screen.findByRole("button", { name: "Notifications (1)" })).toBeInTheDocument();
   });
 
+  it("confirms an order in a status region that was there, empty, before the payment", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    const cartTab = screen.getByRole("region", { name: "Cart and payment checkout" });
+    const region = within(cartTab).getByRole("status");
+    expect(region).toBeEmptyDOMElement();
+    await fillPaymentForm(user);
+    const latestCart = deferred();
+    backend.on("GET", "/cart", () => latestCart.promise);
+    await user.click(pay);
+
+    // The same element through both views of the tab: a new one would not be announced.
+    expect(await screen.findByText("Loading the latest cart…")).toBeInTheDocument();
+    expect(region).toBeInTheDocument();
+    expect(region).toHaveTextContent(`Order #${orderNoFor(100)}`);
+    latestCart.resolve(json(backend.state.cart));
+    expect(
+      await screen.findByText("Your cart is empty. Checkout is disabled."),
+    ).toBeInTheDocument();
+    expect(region).toBeInTheDocument();
+    expect(region).toHaveTextContent(`Order #${orderNoFor(100)}`);
+  });
+
+  it("does not call an order paid in its confirmation once it was cancelled", async () => {
+    installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    await user.click(pay);
+    await screen.findByText("Order confirmation");
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel order" }));
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cart (0)" }));
+    const cartTab = screen.getByRole("region", { name: "Cart and payment checkout" });
+    expect(cartTab).toHaveTextContent(`Order confirmationOrder #${orderNoFor(100)}`);
+    expect(cartTab).not.toHaveTextContent(/\bpaid\b/i);
+  });
+
   it("names the order by its public order number in the confirmation, orders, and notifications", async () => {
     const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const user = renderApp();
@@ -445,12 +550,12 @@ describe("cart and checkout", () => {
     await fillPaymentForm(user);
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
     const orderNo = orderNoFor(100);
-    expect(await screen.findByText(`Order #${orderNo} · PAID`)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: `Order #${orderNo}` })).toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: "Notifications (1)" }));
     const panel = await screen.findByRole("region", { name: "Order notifications" });
     const card = await within(panel).findByRole("article");
-    expect(card).toHaveTextContent(`Order #${orderNo} was paid successfully.`);
+    expect(card).toHaveTextContent(`Order #${orderNo} was paid successfully with 2 item(s).`);
     expect(card).toHaveTextContent(`Order #${orderNo} ·`);
 
     await user.click(screen.getByRole("button", { name: "Orders" }));
@@ -613,13 +718,49 @@ describe("cart and checkout", () => {
     await user.clear(screen.getByLabelText("CVV"));
     await user.type(screen.getByLabelText("CVV"), "456");
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/payments/checkout"));
     expect(keys).toHaveLength(3);
     expect(keys[0]).toEqual(expect.any(String));
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("gives Pay back when a payment gets no answer, and a retry pays only once", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    await fillPaymentForm(user);
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(limit.signal);
+    const answer = deferred();
+    backend.on("POST", "/payments/checkout", async (request) => {
+      // The backend takes the payment, but the connection dies before its answer arrives.
+      await backend.fetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      });
+      request.signal?.addEventListener("abort", () =>
+        answer.reject(new DOMException("signal timed out", "TimeoutError")),
+      );
+      return answer.promise;
+    });
+    await user.click(pay);
+    await waitFor(() => expect(backend.state.orders).toHaveLength(1));
+    expect(pay).toBeDisabled();
+
+    act(() => limit.abort());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to reach the server. Check the connection and try again.",
+    );
+    await user.click(pay);
+    expect(await screen.findByText("Order confirmation")).toBeInTheDocument();
+    expect(backend.state.orders).toHaveLength(1);
+    expect(new Set(idempotencyKeys(backend.callsTo("POST", "/payments/checkout"))).size).toBe(1);
   });
 
   it("shows the backend's message when an item is out of stock and keeps the cart", async () => {
@@ -657,7 +798,7 @@ describe("cart and checkout", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("500: Database unavailable");
 
     await user.click(screen.getByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/orders/7/cancel"));
     expect(keys).toHaveLength(2);
@@ -739,7 +880,9 @@ describe("rate-limited requests", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/payments/checkout"));
@@ -751,6 +894,7 @@ describe("rate-limited requests", () => {
 
 describe("menu card errors", () => {
   const cartTab = () => screen.getByRole("region", { name: "Cart and payment checkout" });
+  const menu = () => screen.getByRole("region", { name: "Restaurant and menu browsing" });
 
   it.each([
     {
@@ -808,6 +952,48 @@ describe("menu card errors", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     },
   );
+
+  it("shows a failed cart read above the menu while another tab hides the Cart tab", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.on("GET", "/cart", () => apiError(503, "Cart unavailable"));
+    const user = renderApp();
+
+    // The Cart tab shows it itself, next to the button that helps.
+    await screen.findByRole("button", { name: "Reload cart" });
+    expect(within(cartTab()).getByRole("alert")).toHaveTextContent("503: Cart unavailable");
+    expect(within(menu()).queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    expect(within(menu()).getByRole("alert")).toHaveTextContent("503: Cart unavailable");
+    expect(await screen.findByRole("button", { name: "Add to cart" })).toBeDisabled();
+  });
+
+  it.each([
+    {
+      change: "the cart changed on another device",
+      cartId: "9007199254740993",
+      message: "409: Your cart changed. Review it before trying again.",
+    },
+    {
+      change: "another tab signed in to another account",
+      cartId: "9007199254740992",
+      message: "Your shopping session changed. Reload the page to continue.",
+    },
+  ])("says above the menu that $change, with the Cart tab closed", async ({ cartId, message }) => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+
+    await screen.findByRole("button", { name: "Pay $12.78" });
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await backend.fetch("/cart", { method: "POST", body: JSON.stringify({ menu_id: 10 }) });
+    backend.state.cart.cart_id = cartId;
+    await user.click(within(menuCard("Whopper")).getByRole("button", { name: "Increase Whopper" }));
+    expect(await within(menu()).findByRole("alert")).toHaveTextContent(message);
+
+    await user.click(screen.getByRole("button", { name: /^Cart/ }));
+    expect(within(cartTab()).getByRole("alert")).toHaveTextContent(message);
+    expect(within(menu()).queryByRole("alert")).toBeNull();
+  });
 
   it("drops a refused add once another card's add changed the cart", async () => {
     const backend = installFakeBackend({ user: demoUser });
@@ -880,7 +1066,9 @@ describe("menu card errors", () => {
 
     await fillPaymentForm(user);
     await user.click(screen.getByRole("button", { name: "Pay $12.78" }));
-    expect(await screen.findByText(`Order #${orderNoFor(100)} · PAID`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: `Order #${orderNoFor(100)}` }),
+    ).toBeInTheDocument();
     expect(within(card).queryByRole("alert")).not.toBeInTheDocument();
     expect(backend.callsTo("GET", "/cart")).toHaveLength(2);
   });
@@ -995,6 +1183,24 @@ describe("after-sales", () => {
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).toEqual(expect.any(String));
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("keeps a half-written request through a look at another tab", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [completedOrder];
+    const user = renderApp();
+
+    await openOrders(user);
+    await fillRequest(user);
+    const form = { name: `Refund request for Order #${orderNoFor(7)}` };
+    await user.click(screen.getByRole("button", { name: "Notifications (0)" }));
+    expect(screen.queryByRole("form", form)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    const request = within(screen.getByRole("form", form));
+    expect(request.getByRole("group", { name: "Whopper refund quantity" })).toHaveTextContent("1");
+    expect(request.getByLabelText("Reason")).toHaveValue("QUALITY_ISSUE");
+    expect(request.getByLabelText("What went wrong?")).toHaveValue("Cold");
   });
 
   it("retries a failed withdrawal with its key, then requests once more with a new key", async () => {
@@ -1262,7 +1468,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("ACCEPTED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Accepted", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(notificationReads()).toBe(1));
     await flushPromises();
     expect([orderReads(), overviewReads()]).toEqual([1, 1]);
@@ -1275,7 +1481,7 @@ describe("after-sales", () => {
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
     });
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await flushPromises();
     expect(screen.queryByRole("button", { name: "Request a refund" })).toBeNull();
     expect([orderReads(), overviewReads()]).toEqual([2, 1]);
@@ -1285,7 +1491,7 @@ describe("after-sales", () => {
     // came a moment before it, so the poll brings both.
     backend.state.orders = [completedOrder];
     backend.state.notifications.unshift(
-      notice(43, "order.completed", "Order completed", "is completed and ready."),
+      notice(43, "order.completed", "Order completed", "is completed."),
       notice(42, "delivery.delivered", "Order delivered", "was delivered. Enjoy your meal!"),
     );
     act(() => {
@@ -1293,7 +1499,7 @@ describe("after-sales", () => {
     });
 
     expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
-    expect(screen.getByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.getByText("Completed", { selector: ".status-badge" })).toBeInTheDocument();
     expect([orderReads(), overviewReads()]).toEqual([3, 2]);
 
     // Polls that bring nothing newer read nothing else.
@@ -1307,6 +1513,29 @@ describe("after-sales", () => {
     expect([orderReads(), overviewReads()]).toEqual([3, 2]);
   });
 
+  it("offers a refund when the order completed before any notification read answered", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [{ ...completedOrder, status: "PREPARING" }];
+    backend.on("GET", "/notifications", () => apiError(503, "Database busy"));
+    render(<App />);
+
+    await signedInLabel();
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
+    await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
+    await flushPromises();
+
+    backend.state.orders = [completedOrder];
+    backend.state.notifications = [
+      notice(42, "order.completed", "Order completed", "is completed."),
+    ];
+    act(() => {
+      vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
+    });
+    expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
+  });
+
   it("offers a refund when the completion's notice commits after a later one was read", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = installFakeBackend({ user: demoUser });
@@ -1318,7 +1547,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
     await flushPromises();
 
@@ -1331,13 +1560,13 @@ describe("after-sales", () => {
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
     });
-    expect(await screen.findByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Completed", { selector: ".status-badge" })).toBeInTheDocument();
 
     // Then 42 commits, below 43 by its time.
     backend.state.notifications.splice(
       1,
       0,
-      notice(42, "order.completed", "Order completed", "is completed and ready."),
+      notice(42, "order.completed", "Order completed", "is completed."),
     );
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
@@ -1410,7 +1639,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PAID", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Paid", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
 
     // Cancelled by someone else (the fake's admin route opens the refund like the
@@ -1427,7 +1656,7 @@ describe("after-sales", () => {
     });
 
     expect(await screen.findByText("Automatic refund $9.00: Refunding")).toBeInTheDocument();
-    expect(screen.getByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.getByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
     expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(2);
   });
 
@@ -1449,7 +1678,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(notificationReads()).toBe(1));
     await flushPromises();
     expect([orderReads(), overviewReads()]).toEqual([1, 1]);
@@ -1469,7 +1698,7 @@ describe("after-sales", () => {
     backend.state.orders = [completedOrder];
     backend.state.notifications.unshift(
       ...otherOrders(53, NOTIFICATION_LIMIT),
-      notice(52, "order.completed", "Order completed", "is completed and ready."),
+      notice(52, "order.completed", "Order completed", "is completed."),
     );
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
@@ -1492,7 +1721,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PAID", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Paid", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
 
     // A new notification starts an order read, which answers only after the cancel.
@@ -1507,7 +1736,7 @@ describe("after-sales", () => {
     await waitFor(() => expect(backend.callsTo("GET", "/orders")).toHaveLength(2));
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     // The read from before the cancel carries the PAID order: it must not come back.
     await act(async () => {
@@ -1515,8 +1744,8 @@ describe("after-sales", () => {
       await slowRead.promise;
     });
     await flushPromises();
-    expect(screen.getByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
-    expect(screen.queryByText("PAID", { selector: ".status-badge" })).toBeNull();
+    expect(screen.getByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.queryByText("Paid", { selector: ".status-badge" })).toBeNull();
   });
 
   it("shows the automatic refund of a paid order the customer cancelled", async () => {
@@ -1609,10 +1838,15 @@ describe("admin console order tools", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
+    // That one succeeded, so the same status again is a new command, not its retry.
+    await user.click(screen.getByRole("button", { name: "Update status" }));
+    await waitFor(() => expect(backend.callsTo("PATCH", "/orders/7/status")).toHaveLength(4));
+
     const calls = backend.callsTo("PATCH", "/orders/7/status");
     expect(calls.map(requestJson)).toEqual([
       { status: "ACCEPTED" },
       { status: "ACCEPTED" },
+      { status: "PREPARING" },
       { status: "PREPARING" },
     ]);
     const keys = idempotencyKeys(calls);
@@ -1620,6 +1854,8 @@ describe("admin console order tools", () => {
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).toEqual(expect.any(String));
     expect(keys[2]).not.toBe(keys[0]);
+    expect(keys[3]).toEqual(expect.any(String));
+    expect(keys[3]).not.toBe(keys[2]);
   });
 });
 
@@ -1705,9 +1941,7 @@ describe("menu loading", () => {
     const user = renderApp();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("503: Catalog unavailable");
-    expect(
-      screen.queryByText("No restaurants are available from the backend."),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("No restaurants are available right now.")).not.toBeInTheDocument();
     expect(screen.queryByText("No menu items are listed.")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -1723,9 +1957,11 @@ describe("menu loading", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("503: Menu unavailable");
     expect(screen.queryByText("No menu items are listed.")).not.toBeInTheDocument();
+    expect(screen.queryByText("0 dishes")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Whopper")).toBeInTheDocument();
+    expect(screen.getByText("1 dish")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(backend.callsTo("GET", "/restaurant/1/menu")).toHaveLength(2);
     expect(backend.callsTo("GET", "/restaurants")).toHaveLength(1);
@@ -1769,7 +2005,7 @@ describe("notification polling", () => {
     await waitFor(() => expect(notificationCalls()).toBe(4));
   });
 
-  it("stops polling when the user turns it off", async () => {
+  it("stops polling when the user turns it off, and reads at once when it is on again", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const backend = installFakeBackend({ user: demoUser });
     const notificationCalls = () => backend.callsTo("GET", "/notifications").length;
@@ -1785,6 +2021,9 @@ describe("notification polling", () => {
     });
     await flushPromises();
     expect(notificationCalls()).toBe(1);
+
+    fireEvent.click(screen.getByLabelText("Auto-refresh"));
+    await waitFor(() => expect(notificationCalls()).toBe(2));
   });
 });
 
@@ -1799,7 +2038,7 @@ describe.each([
     tab: "Notifications (0)",
     path: "/notifications",
     loadingText: "Loading notifications...",
-    emptyText: "No notifications yet. They may lag checkout or status updates.",
+    emptyText: "No notifications yet. An update can take a moment to arrive.",
   },
 ])("the first read of $path", ({ tab, path, loadingText, emptyText }) => {
   it("shows its error without saying the list is empty", async () => {

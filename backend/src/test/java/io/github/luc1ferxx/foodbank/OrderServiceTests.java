@@ -22,7 +22,6 @@ import io.github.luc1ferxx.foodbank.repository.OrderHistoryItemRepository;
 import io.github.luc1ferxx.foodbank.repository.OrderRepository;
 import io.github.luc1ferxx.foodbank.service.AfterSalesMerchantCommands;
 import io.github.luc1ferxx.foodbank.service.CancellationRefunds;
-import io.github.luc1ferxx.foodbank.service.IdempotencyRequestInitializer;
 import io.github.luc1ferxx.foodbank.service.OrderEventOutboxService;
 import io.github.luc1ferxx.foodbank.service.OrderService;
 import io.github.luc1ferxx.foodbank.service.OrderStatusHistoryService;
@@ -66,9 +65,6 @@ class OrderServiceTests {
     private IdempotencyRequestRepository idempotencyRequestRepository;
 
     @Mock
-    private IdempotencyRequestInitializer idempotencyRequestInitializer;
-
-    @Mock
     private ApplicationMetricsService metricsService;
 
     @Mock
@@ -97,7 +93,6 @@ class OrderServiceTests {
                 orderEventOutboxService,
                 metricsService,
                 idempotencyRequestRepository,
-                idempotencyRequestInitializer,
                 orderStatusHistoryService,
                 auditLogService,
                 cancellationRefunds,
@@ -252,7 +247,6 @@ class OrderServiceTests {
         Assertions.assertEquals(BadRequestException.DEFAULT_CODE, badRequest.getCode());
         Assertions.assertEquals("Unsupported order status: SHIPPED", badRequest.getMessage());
         Mockito.verifyNoInteractions(
-                idempotencyRequestInitializer,
                 idempotencyRequestRepository,
                 orderRepository,
                 auditLogService
@@ -372,7 +366,7 @@ class OrderServiceTests {
         assertNoOrderWrites();
         Mockito.verifyNoInteractions(auditLogService);
         // The new key's idempotency row is the only write: inserted PROCESSING, then marked SUCCEEDED for the order.
-        Mockito.verify(idempotencyRequestInitializer).insertIfAbsent(
+        Mockito.verify(idempotencyRequestRepository).insertIfAbsent(
                 Mockito.eq(1L), Mockito.eq("order-cancel:v1:5"), Mockito.eq("new-cancel-key"), Mockito.anyString(),
                 Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any()
         );
@@ -416,14 +410,13 @@ class OrderServiceTests {
         orderService.idempotentTransitionOrderStatus(9L, 5L, "ACCEPTED", "ordered-key");
 
         InOrder steps = Mockito.inOrder(
-                idempotencyRequestInitializer,
                 idempotencyRequestRepository,
                 orderRepository,
                 orderStatusHistoryService,
                 orderEventOutboxService,
                 auditLogService
         );
-        steps.verify(idempotencyRequestInitializer).insertIfAbsent(
+        steps.verify(idempotencyRequestRepository).insertIfAbsent(
                 Mockito.eq(9L), Mockito.eq("order-status:v1:5"), Mockito.eq("ordered-key"), Mockito.anyString(),
                 Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any());
         steps.verify(idempotencyRequestRepository)
@@ -442,7 +435,7 @@ class OrderServiceTests {
                 Mockito.eq(AuditActions.TARGET_ORDER), Mockito.eq(5L), Mockito.any());
         steps.verify(idempotencyRequestRepository)
                 .markSucceeded(Mockito.eq(77L), Mockito.eq("SUCCEEDED"), Mockito.eq(5L), Mockito.any(LocalDateTime.class));
-        Mockito.verifyNoMoreInteractions(orderRepository, idempotencyRequestRepository, idempotencyRequestInitializer);
+        Mockito.verifyNoMoreInteractions(orderRepository, idempotencyRequestRepository);
     }
 
 
@@ -458,13 +451,12 @@ class OrderServiceTests {
         orderService.idempotentCancelOrder(1L, 5L, "ordered-cancel-key");
 
         InOrder steps = Mockito.inOrder(
-                idempotencyRequestInitializer,
                 idempotencyRequestRepository,
                 orderRepository,
                 orderStatusHistoryService,
                 orderEventOutboxService
         );
-        steps.verify(idempotencyRequestInitializer).insertIfAbsent(
+        steps.verify(idempotencyRequestRepository).insertIfAbsent(
                 Mockito.eq(1L), Mockito.eq("order-cancel:v1:5"), Mockito.eq("ordered-cancel-key"), Mockito.anyString(),
                 Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any());
         steps.verify(idempotencyRequestRepository)
@@ -483,7 +475,7 @@ class OrderServiceTests {
         steps.verify(orderRepository).findPickedUpAt(5L);
         steps.verify(idempotencyRequestRepository)
                 .markSucceeded(Mockito.eq(77L), Mockito.eq("SUCCEEDED"), Mockito.eq(5L), Mockito.any(LocalDateTime.class));
-        Mockito.verifyNoMoreInteractions(orderRepository, idempotencyRequestRepository, idempotencyRequestInitializer);
+        Mockito.verifyNoMoreInteractions(orderRepository, idempotencyRequestRepository);
         Mockito.verifyNoInteractions(auditLogService);
     }
 
@@ -852,7 +844,7 @@ class OrderServiceTests {
      */
     private void stubFirstIdempotentAttempt(Long actorCustomerId, String key) {
         AtomicReference<String> insertedHash = new AtomicReference<>();
-        Mockito.when(idempotencyRequestInitializer.insertIfAbsent(
+        Mockito.when(idempotencyRequestRepository.insertIfAbsent(
                 Mockito.eq(actorCustomerId), Mockito.anyString(), Mockito.eq(key), Mockito.anyString(),
                 Mockito.eq("PROCESSING"), Mockito.any(), Mockito.any()
         )).thenAnswer(invocation -> {

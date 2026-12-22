@@ -2,7 +2,6 @@ package io.github.luc1ferxx.foodbank.model;
 
 
 import io.github.luc1ferxx.foodbank.exception.BadRequestException;
-import io.github.luc1ferxx.foodbank.exception.ConflictException;
 
 
 import java.util.Collections;
@@ -47,30 +46,6 @@ public enum OrderStatus {
             throw new BadRequestException("Checkout can only create PLACED or PAID orders");
         }
         return status;
-    }
-
-
-    /**
-     * True when some order command moves this status to {@code target}; staying in the same status is not a move.
-     */
-    public boolean canTransitionTo(OrderStatus target) {
-        // Read lazily: this enum's initialization must not depend on the machine, which is declared over it.
-        return OrderStateMachine.DEFINITION.canMove(this, target);
-    }
-
-
-    /**
-     * Accepts the same status and every move {@link #canTransitionTo} allows.
-     *
-     * @throws ConflictException "Invalid order status transition: X -> Y" for any other pair
-     */
-    public void validateTransitionTo(OrderStatus target) {
-        if (this == target) {
-            return;
-        }
-        if (!canTransitionTo(target)) {
-            throw new ConflictException("Invalid order status transition: " + this + " -> " + target);
-        }
     }
 
 

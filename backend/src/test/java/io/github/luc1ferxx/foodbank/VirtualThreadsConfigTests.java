@@ -28,8 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "spring.autoconfigure.exclude=org.springframework.boot.session.autoconfigure.SessionAutoConfiguration," +
-                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration",
-                "spring.cache.type=none"
+                        "org.springframework.boot.session.data.redis.autoconfigure.SessionDataRedisAutoConfiguration"
         }
 )
 @ActiveProfiles("h2")

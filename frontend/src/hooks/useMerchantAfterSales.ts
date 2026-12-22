@@ -7,7 +7,8 @@ import {
   offerMerchantAfterSales,
   rejectMerchantAfterSales,
 } from "../api/endpoints";
-import { errorCopy, formatMoney } from "../lib/format";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
+import { formatMoney } from "../lib/format";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -83,7 +84,9 @@ export function useMerchantAfterSales() {
   const [filter, setFilter] = useState<MerchantAfterSalesFilter>("ALL");
   const [polling, setPolling] = useState(true);
   const [pending, setPending] = useState<ReadonlyMap<number, MerchantAfterSalesCommand>>(new Map());
-  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, CommandFailure>>(
+    new Map(),
+  );
   const [notice, setNotice] = useState("");
   const cases = useLiveResource(filter, fetchCases, "Unable to load the refund requests.");
   const { reload, applyAndReload } = cases;
@@ -115,9 +118,10 @@ export function useMerchantAfterSales() {
             withEntry(
               map,
               caseId,
-              errorCopy(
+              commandFailure(
                 requestError,
                 `Unable to ${FAILED_COPY[given.command]} of ${caseOrderLabel(current)}.`,
+                current.status,
               ),
             ),
           );
@@ -156,5 +160,3 @@ export function useMerchantAfterSales() {
     answer,
   };
 }
-
-export type MerchantAfterSalesState = ReturnType<typeof useMerchantAfterSales>;

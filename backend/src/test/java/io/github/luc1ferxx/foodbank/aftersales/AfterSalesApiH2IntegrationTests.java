@@ -4,13 +4,11 @@ package io.github.luc1ferxx.foodbank.aftersales;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 
 
 /**
- * The customer's after-sales API on H2 (the {@code h2} profile): the same migrations, the H2 idempotency initializer
- * and outbox sequence allocator, and the same answers as on PostgreSQL.
+ * The customer's after-sales API on H2 (the {@code h2} profile): the same migrations, the H2 outbox sequence allocator
+ * and the same answers as on PostgreSQL.
  */
 @SpringBootTest(properties = {
         // Sessions live in the MockMvc session instead of Redis.
@@ -21,13 +19,4 @@ import org.springframework.test.context.DynamicPropertySource;
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
 class AfterSalesApiH2IntegrationTests extends AbstractAfterSalesApiIntegrationTests {
-
-    @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
-        registry.add("spring.cache.type", () -> "none");
-        registry.add("app.kafka.enabled", () -> "false");
-        registry.add("app.outbox.publisher-enabled", () -> "false");
-        registry.add("app.cleanup.enabled", () -> "false");
-        registry.add("app.security.rate-limit.enabled", () -> "false");
-    }
 }
