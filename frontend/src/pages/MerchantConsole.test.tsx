@@ -192,6 +192,36 @@ describe("merchant console", () => {
     expect(within(await card(7)).queryByRole("alert")).toBeNull();
   });
 
+  it("drops a card's error once the list shows that its command went through", async () => {
+    const backend = merchantBackend();
+    const [lost] = backend.state.merchantOrders;
+    if (!lost) {
+      throw new Error("missing fixture");
+    }
+    // Order 7 is accepted, but the answer is lost on the way back. Order 8's command never arrives.
+    backend.on("POST", "/merchant/orders/7/accept", () => {
+      lost.status = "ACCEPTED";
+      return apiError(502, "Bad gateway");
+    });
+    backend.on("POST", "/merchant/orders/8/preparing", () =>
+      apiError(503, "Order service unavailable"),
+    );
+    const user = renderApp();
+
+    const accepted = await card(7);
+    const waiting = await card(8);
+    await user.click(within(accepted).getByRole("button", { name: "Accept" }));
+    expect(await within(accepted).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+    await user.click(within(waiting).getByRole("button", { name: "Mark preparing" }));
+    expect(await within(waiting).findByRole("alert")).toHaveTextContent("503:");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await within(accepted).findByText("ACCEPTED")).toBeInTheDocument();
+    expect(within(accepted).queryByRole("alert")).toBeNull();
+    // Order 8 is still in the state its command was sent from.
+    expect(within(waiting).getByRole("alert")).toHaveTextContent("503: Order service unavailable");
+  });
+
   it("re-reads the list when an order changed meanwhile (409)", async () => {
     const backend = merchantBackend();
     const user = renderApp();
@@ -212,6 +242,8 @@ describe("merchant console", () => {
       "409: Invalid order status transition: CANCELLED -> ACCEPTED",
     );
     await waitFor(() => expect(within(paid).getByText("CANCELLED")).toBeInTheDocument());
+    // The refusal says why the command did nothing, so it stays beside the new state.
+    expect(within(paid).getByRole("alert")).toHaveTextContent("409:");
     expect(ordersRequests(backend).length).toBe(readsBefore + 1);
     expect(within(paid).queryByRole("button", { name: "Accept" })).toBeNull();
   });
@@ -642,6 +674,29 @@ describe("merchant after-sales", () => {
     expect(calls.map(requestJson)).toEqual([{ amount: 450 }]);
   });
 
+  it("drops a request's error once the list shows that the answer went through", async () => {
+    const backend = afterSalesBackend();
+    const [lost] = backend.state.afterSalesCases;
+    if (!lost) {
+      throw new Error("missing fixture");
+    }
+    backend.on("POST", "/merchant/after-sales/900/approve", () => {
+      lost.status = "REFUNDING";
+      lost.approved_amount = lost.requested_amount;
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    await openAfterSales(user);
+    const approved = await requestCard(101);
+    await user.click(within(approved).getByRole("button", { name: "Approve refund" }));
+    expect(await within(approved).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await within(approved).findByText("Refunding")).toBeInTheDocument();
+    expect(within(approved).queryByRole("alert")).toBeNull();
+  });
+
   it("re-reads the requests when the case moved on meanwhile (409)", async () => {
     const backend = afterSalesBackend();
     const user = renderApp();
@@ -664,6 +719,7 @@ describe("merchant after-sales", () => {
       "409: After-sales case is CLOSED; only PENDING_MERCHANT cases can be approved",
     );
     await waitFor(() => expect(within(waiting).getByText("Closed")).toBeInTheDocument());
+    expect(within(waiting).getByRole("alert")).toHaveTextContent("409:");
     expect(caseRequests(backend).length).toBe(readsBefore + 1);
     expect(within(waiting).queryByRole("button", { name: "Approve refund" })).toBeNull();
   });

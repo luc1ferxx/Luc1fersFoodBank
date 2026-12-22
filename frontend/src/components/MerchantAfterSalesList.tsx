@@ -6,6 +6,7 @@ import {
   caseOrderLabel,
 } from "../hooks/useMerchantAfterSales";
 import { useNow } from "../hooks/useNow";
+import { type CommandFailure, failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, timeLeft } from "../lib/format";
 import {
   amountInputExample,
@@ -264,7 +265,7 @@ function MerchantAfterSalesCard({
 interface MerchantAfterSalesListProps {
   cases: readonly MerchantAfterSalesCase[];
   pending: ReadonlyMap<number, MerchantAfterSalesCommand>;
-  commandErrors: ReadonlyMap<number, string>;
+  commandErrors: ReadonlyMap<number, CommandFailure>;
   locked: boolean;
   onAnswer: (current: MerchantAfterSalesCase, answer: MerchantAfterSalesAnswer) => Promise<boolean>;
 }
@@ -285,7 +286,7 @@ export function MerchantAfterSalesList({
           current={current}
           pending={pending.get(current.case_id)}
           locked={locked}
-          error={commandErrors.get(current.case_id) ?? ""}
+          error={failureCopy(commandErrors.get(current.case_id), current.status)}
           onAnswer={onAnswer}
         />
       ))}

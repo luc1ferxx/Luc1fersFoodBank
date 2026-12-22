@@ -7,7 +7,7 @@ import {
   markMerchantOrderPreparing,
   rejectMerchantOrder,
 } from "../api/endpoints";
-import { errorCopy } from "../lib/format";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -68,7 +68,9 @@ export function useMerchantOrders() {
   };
   const [polling, setPolling] = useState(true);
   const [pending, setPending] = useState<ReadonlyMap<number, MerchantCommand>>(new Map());
-  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, CommandFailure>>(
+    new Map(),
+  );
   const [notice, setNotice] = useState("");
   const fetchPage = useCallback(
     (_key: string, signal: AbortSignal) =>
@@ -129,7 +131,11 @@ export function useMerchantOrders() {
             withEntry(
               current,
               orderId,
-              errorCopy(requestError, `Unable to ${COMMAND_COPY[command].failed} ${label}.`),
+              commandFailure(
+                requestError,
+                `Unable to ${COMMAND_COPY[command].failed} ${label}.`,
+                order.status,
+              ),
             ),
           );
           if (

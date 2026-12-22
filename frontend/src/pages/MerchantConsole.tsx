@@ -19,6 +19,7 @@ import {
   type MerchantStatusFilter,
   useMerchantOrders,
 } from "../hooks/useMerchantOrders";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, lineTotal } from "../lib/format";
 import { AFTER_SALES_STATUS_LABELS, ORDER_STATUS_LABELS, orderLabel } from "../lib/labels";
 
@@ -312,7 +313,7 @@ function MerchantOrdersSection({
               order={order}
               pending={merchant.pending.get(order.order_id)}
               locked={locked}
-              error={merchant.commandErrors.get(order.order_id) ?? ""}
+              error={failureCopy(merchant.commandErrors.get(order.order_id), order.status)}
               onAccept={merchant.accept}
               onReject={merchant.reject}
               onPreparing={merchant.markPreparing}

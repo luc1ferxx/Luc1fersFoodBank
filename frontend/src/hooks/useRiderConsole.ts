@@ -8,6 +8,7 @@ import {
   markDeliveryPickedUp,
   updateRiderAvailability,
 } from "../api/endpoints";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy } from "../lib/format";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
@@ -50,7 +51,9 @@ export function useRiderConsole() {
   const [availabilityPending, setAvailabilityPending] = useState(false);
   const [availabilityError, setAvailabilityError] = useState("");
   const [pending, setPending] = useState<ReadonlyMap<number, RiderCommand>>(new Map());
-  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, CommandFailure>>(
+    new Map(),
+  );
   const [notice, setNotice] = useState("");
   const profile = useLiveResource("me", fetchProfile, "Unable to load your rider profile.");
   const deliveries = useLiveResource(filter, fetchDeliveries, "Unable to load your deliveries.");
@@ -116,7 +119,11 @@ export function useRiderConsole() {
             withEntry(
               current,
               deliveryId,
-              errorCopy(requestError, `Unable to update delivery #${deliveryId}.`),
+              commandFailure(
+                requestError,
+                `Unable to update delivery #${deliveryId}.`,
+                delivery.status,
+              ),
             ),
           );
           if (isForbidden(requestError)) {

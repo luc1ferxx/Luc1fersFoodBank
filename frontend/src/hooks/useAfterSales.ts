@@ -19,6 +19,7 @@ import {
   openAfterSalesCase,
   withdrawAfterSalesCase,
 } from "../api/endpoints";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy } from "../lib/format";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
@@ -125,7 +126,7 @@ export function useAfterSales(
   const { reload, applyAndReload } = overview;
   const data = overview.data ?? EMPTY_OVERVIEW;
   const [pending, setPending] = useState<ReadonlyMap<string, AfterSalesCommand>>(new Map());
-  const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const [errors, setErrors] = useState<ReadonlyMap<string, CommandFailure>>(new Map());
   const keysRef = useRef(new Map<string, { payload: string; key: string }>());
 
   usePolling(reload, {
@@ -141,6 +142,7 @@ export function useAfterSales(
       payload: string,
       send: (idempotencyKey: string) => Promise<AfterSalesCase>,
       failure: string,
+      sentFrom: string,
     ): Promise<boolean> => {
       const stored = keysRef.current.get(slot);
       const key = stored?.payload === payload ? stored.key : createIdempotencyKey();
@@ -156,7 +158,9 @@ export function useAfterSales(
           return true;
         })
         .catch((requestError: unknown) => {
-          setErrors((current) => withEntry(current, target, errorCopy(requestError, failure)));
+          setErrors((current) =>
+            withEntry(current, target, commandFailure(requestError, failure, sentFrom)),
+          );
           // The case or the order moved on meanwhile (a deadline, the restaurant): show it.
           if (
             requestError instanceof ApiError &&
@@ -173,7 +177,7 @@ export function useAfterSales(
     [applyAndReload, reload, onChanged],
   );
 
-  /** Forgets a target's last error: the customer closed the form it was about. */
+  /** Forgets a target's last error: the customer closed its form, or opens it again. */
   const dismissError = useCallback((target: string) => {
     setErrors((current) => withoutEntry(current, target));
   }, []);
@@ -188,6 +192,7 @@ export function useAfterSales(
         JSON.stringify(body),
         (key) => openAfterSalesCase(order.id, body, key),
         `Unable to request a refund for ${orderLabel(order)}.`,
+        String(attemptNo),
       );
     },
     [run],
@@ -208,6 +213,7 @@ export function useAfterSales(
         payload,
         send,
         failure,
+        afterSalesCase.status,
       ),
     [run],
   );
@@ -271,7 +277,10 @@ export function useAfterSales(
     reload,
     /** The command running per target (`orderTarget` / `caseTarget`). */
     pending,
-    /** The last command error per target, cleared when the next command starts or by `dismissError`. */
+    /**
+     * The last failed command per target, for `failureCopy`; cleared when the next command starts
+     * or by `dismissError`.
+     */
     errors,
     dismissError,
     open,

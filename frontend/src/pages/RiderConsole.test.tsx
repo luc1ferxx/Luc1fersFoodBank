@@ -147,6 +147,27 @@ describe("rider console", () => {
     );
   });
 
+  it("drops a delivery's error once the list shows that its command went through", async () => {
+    const backend = riderBackend();
+    const [lost] = backend.state.deliveries;
+    if (!lost) {
+      throw new Error("missing fixture");
+    }
+    backend.on("POST", "/rider/deliveries/5/picked-up", () => {
+      lost.status = "PICKED_UP";
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    const delivery = await deliveryCard(5);
+    await user.click(within(delivery).getByRole("button", { name: "Picked up" }));
+    expect(await within(delivery).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await within(delivery).findByRole("button", { name: "Delivered" })).toBeInTheDocument();
+    expect(within(delivery).queryByRole("alert")).toBeNull();
+  });
+
   it("explains a wrong-state command and re-reads the deliveries", async () => {
     const backend = riderBackend();
     const user = renderApp();
