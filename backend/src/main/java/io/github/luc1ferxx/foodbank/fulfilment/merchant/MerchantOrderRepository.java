@@ -200,14 +200,6 @@ public interface MerchantOrderRepository extends ListCrudRepository<MerchantOrde
     @Query("""
             SELECT *
             FROM merchant_orders
-            WHERE order_id = :orderId
-            """)
-    MerchantOrderEntity findByOrderId(Long orderId);
-
-
-    @Query("""
-            SELECT *
-            FROM merchant_orders
             WHERE restaurant_id = :restaurantId
               AND paid_at IS NOT NULL
             ORDER BY paid_at DESC, id DESC

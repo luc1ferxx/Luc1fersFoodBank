@@ -97,17 +97,8 @@ public class RestaurantService {
 
 
     /**
-     * Updates the restaurant's basic fields and evicts the cached restaurant list after the commit.
-     */
-    @Transactional
-    public CatalogRestaurantDto updateRestaurant(long restaurantId, UpdateRestaurantBody body) {
-        return updateRestaurant(restaurantId, body, AuditActor.system());
-    }
-
-
-    /**
-     * {@link #updateRestaurant(long, UpdateRestaurantBody)} recorded in the audit log as done by {@code actor}, in the
-     * same transaction.
+     * Updates the restaurant's basic fields and evicts the cached restaurant list after the commit, recorded in the
+     * audit log as done by {@code actor} in the same transaction.
      */
     @Transactional
     public CatalogRestaurantDto updateRestaurant(long restaurantId, UpdateRestaurantBody body, AuditActor actor) {

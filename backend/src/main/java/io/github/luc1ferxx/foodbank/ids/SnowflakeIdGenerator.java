@@ -60,7 +60,6 @@ public final class SnowflakeIdGenerator {
      * Exclusive upper bound of the first sequence value of a millisecond.
      */
     static final int SEQUENCE_START_BOUND = 1 << (SEQUENCE_BITS - 1);
-    static final Duration DEFAULT_MAX_CLOCK_BACKWARD = Duration.ofMillis(50);
 
     private final int workerId;
     private final long maxBackwardMillis;

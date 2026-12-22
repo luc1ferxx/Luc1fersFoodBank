@@ -1,9 +1,6 @@
 package io.github.luc1ferxx.foodbank.model;
 
 
-import io.github.luc1ferxx.foodbank.entity.RestaurantEntity;
-
-
 import java.util.List;
 
 
@@ -16,11 +13,6 @@ public record RestaurantDto(
         String currency,
         List<MenuItemDto> menuItems
 ) {
-
-
-    public RestaurantDto(RestaurantEntity entity, List<MenuItemDto> menuItems) {
-        this(entity.id(), entity.name(), entity.address(), entity.phone(), entity.imageUrl(), entity.currency(), menuItems);
-    }
 
 
     public RestaurantDto(CatalogRestaurantDto restaurant, List<MenuItemDto> menuItems) {
