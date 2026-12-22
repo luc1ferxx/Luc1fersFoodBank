@@ -168,7 +168,8 @@ Open:
 
 The demo seed (`backend/src/main/resources/db/demo`) also creates a merchant login per restaurant and three rider
 logins on duty; [docs/fulfilment.md](docs/fulfilment.md#provisioning-merchants-and-riders) lists them and how an admin
-provisions more.
+provisions more. The tabs of one browser share one login, so to play two roles at once use a second browser or a
+private window.
 
 **Without PostgreSQL and Kafka:** after step 2, `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs
 the backend on H2. Redis is still needed, and it keeps the sessions while the H2 database is new at every start, so

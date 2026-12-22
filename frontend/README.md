@@ -51,6 +51,8 @@ src/
 
 A user with several roles gets a switcher; a merchant or rider lands on their console, an admin who also orders on
 ordering. The shell is keyed by the signed-in user, so every workspace resets on login, logout or session expiry; a switch only hides the ordering page and the admin console (they stay mounted, keeping their forms and retry keys) and remounts the merchant and rider consoles.
+The tabs of a browser share one session, so a signed-in tab reads `GET /me` again whenever it is shown: when another
+tab signed in as someone else meanwhile, it opens as that user, without what was typed into its forms.
 
 The merchant, rider and admin consoles are lazy imports (`React.lazy` in `App.tsx`), each built as its own chunk in
 `build/static/` and fetched the first time its workspace is shown (a loading row meanwhile), so a customer downloads

@@ -50,11 +50,12 @@ interface WorkspacesProps {
 
 /**
  * The workspace switcher and the workspaces of one signed-in user (or the guest).
- * App keys it by the user, and the user is null in between two sign-ins, so the
- * workspace choice and all session-scoped state start fresh on every login, logout,
- * or session expiry, even when the same user signs in again. That includes the user's
- * one change-signal stream (ServerSignalsProvider): a workspace switch keeps it, a
- * logout or an expiry closes it, and a guest gets none.
+ * App keys it by the user, and the user is null in between two sign-ins of this tab, so
+ * the workspace choice and all session-scoped state start fresh on every login, logout,
+ * or session expiry, even when the same user signs in again, and when the tab finds that
+ * another tab signed in as someone else (useSession). That includes the user's one
+ * change-signal stream (ServerSignalsProvider): a workspace switch keeps it, a logout or
+ * an expiry closes it, and a guest gets none.
  */
 function Workspaces({ session, menu, ...ordering }: WorkspacesProps) {
   const { user } = session;
