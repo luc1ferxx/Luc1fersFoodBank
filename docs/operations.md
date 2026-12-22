@@ -2825,22 +2825,24 @@ A restored database goes back to an earlier moment, the restore point, while Kaf
 the events, sessions and prices of the minutes that are lost. The restore point in the commands is 2026-12-22 10:00 UTC:
 the recovery target, or the moment `pg_dump` started.
 
-1. Save the pods' logs if nothing else keeps them, because step 9 reads them and they go with the pods:
+1. Save the pods' logs if nothing else keeps them, because they go with the pods and step 9 needs them:
    `kubectl -n <ns> logs -l app.kubernetes.io/name=onlineorder --tail=-1 > lost-pods.log`.
    Then stop all pods, because a running one keeps writing and consuming:
    `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
    `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`.
-2. Save the order events since the restore point, because no table names the lost orders and the topic deletes its
-   events after a time (7 days by default). The second command ends with a `TimeoutException`, which is normal; repeat
-   it only together with the first, or it empties the file.
+2. Save the order and refund events since the restore point, because no table names what was lost and the topics delete
+   their events after a time (7 days by default). Each consumer ends with a `TimeoutException`, which is normal.
 
    ```sh
-   bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
-     --group restore-audit --topic order-events --reset-offsets --to-datetime 2026-12-22T10:00:00.000Z --execute
-   bin/kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --consumer.config client.properties \
-     --group restore-audit --topic order-events --timeout-ms 10000 > lost-events.jsonl
+   for topic in order-events after-sales-events; do
+     bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+       --group restore-audit --topic $topic --reset-offsets --to-datetime 2026-12-22T10:00:00.000Z --execute
+     bin/kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --consumer.config client.properties \
+       --group restore-audit --topic $topic --timeout-ms 10000 > lost-$topic.jsonl
+   done
    ```
-3. Restore into a new, empty database as the application's user, who has to own the tables (section 9):
+3. Keep the old database if it can still be read, because step 9 can look there. Restore into a new, empty one as the
+   application's user, who has to own the tables (section 9):
    `pg_restore --exit-on-error --no-owner --jobs=4 --dbname=onlineorder backup.dump`. Then run
    `psql -d onlineorder -c ANALYZE`, because a dump holds no planner statistics (a point-in-time recovery keeps them).
    `psql -d onlineorder -c 'SELECT max(created_at) FROM orders'` must show a time just before the restore point. If not,
@@ -2864,10 +2866,11 @@ the recovery target, or the moment `pg_dump` started.
      add it once more for each further restore of the same or an older backup.
    - The events of the last hour go out again, or a paid order whose event was still unread at the restore point never
      reaches its restaurant. Consumers skip what they applied before. Take longer if a group was further behind.
-   - The deadlines move by the length of the outage and 15 minutes for the steps up to the start; take more if these
-     need longer. Otherwise the start cancels the orders that waited for their restaurant, and the refund requests whose
-     answer fell due are paid. The `INSERT` adds a deadline that was still an unread event. An unpaid order whose first
-     event was still unread keeps its old deadline and is cancelled once that has passed, which moves no money.
+   - The deadlines move by the length of the outage and 15 minutes for the steps up to the `order.accepted` lines of
+     step 9; take more if these need longer. Otherwise the start cancels the orders that waited for their restaurant,
+     and the refund requests whose answer fell due are paid. The `INSERT` adds a deadline that was still an unread
+     event. An unpaid order whose first event was still unread keeps its old deadline and is cancelled once that has
+     passed, which moves no money.
 
    ```sql
    BEGIN;
@@ -2914,7 +2917,8 @@ the recovery target, or the moment `pg_dump` started.
    routing takes it for fresh (section 11). `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS=`
    overrides the ConfigMap, and `DATABASE_REPLICA_URLS-` in its place removes the override later. Set `DATABASE_URL` the
    same way if the database has a new address or name. Start with
-   `kubectl -n <ns> scale deployment/onlineorder --replicas=1`; the autoscaler takes over from there. Soon after,
+   `kubectl -n <ns> scale deployment/onlineorder --replicas=1`; the autoscaler takes over from there. Do the
+   cancellations of step 9 at once. Soon after the start,
    `psql -d onlineorder -f backend/src/main/resources/db/ops/missing_merchant_receipts.sql` must list nothing. If an
    order stays, a group was further behind: run the outbox statement of step 5 again with a longer time. The same goes
    for a refund request that the `SELECT` below lists. Repeat the block until it lists none: its `UPDATE` gives those
@@ -2927,25 +2931,28 @@ the recovery target, or the moment `pg_dump` started.
    UPDATE merchant_after_sales_cases m SET deadline_at = c.deadline_at
    FROM after_sales_cases c WHERE c.id = m.case_id AND m.deadline_at < c.deadline_at;
    ```
-9. Settle what was lost:
-   `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .aggregate_id] | @tsv' lost-events.jsonl | sort`
-   lists it, the order id last. The backup can have the orders of lines from before the restore point: look them up. Of
-   the lines from after it, one of sequence 1 is the first event of its order, so this order is gone. The others exist.
-   In this order:
+9. Settle what was lost. If the old database can still be read, look there first. Otherwise
+   `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .data.order_id // .aggregate_id, .data.case_id, .data.kind] | @tsv' lost-*.jsonl | sort`
+   lists it, with the id of the order and, for a refund, the id and the kind of its case last. The backup can have what
+   the lines from before the restore point say: look it up. Of the lines from after it, an `order.` line of sequence 1
+   is the first event of its order, so this order is gone. The others exist. In this order:
    - Cancel again, right after the start, each order that step 6 printed, whatever its lines say and also without any,
      unless it is `COMPLETED` or has an `order.completed` line. Then cancel the other existing ones with an
      `order.cancelled` line. Their restaurants see them open again, and nobody can cancel a `PREPARING` order.
-   - Take every other order that exists through the steps of its lines again, those with an `order.accepted` line first:
+   - Take every other order that exists through its `order.` lines again, those with an `order.accepted` line first:
      they wait for their restaurant again and are cancelled when the moved deadline passes. One that was marked as paid
      in these minutes but that the start cancelled (step 5) has to be placed again first.
-   - Settle the gone orders with their customers. One whose first line is `order.paid` was paid, but if it was cancelled
-     as well, the money may be back already: the log line `Refund ... of case ... (order ...) succeeded` names the case,
-     and so the refund key to look for in the provider's list.
+   - Do the same for the refund requests (`CUSTOMER_REQUEST`) and their `aftersales.` lines. One that was rejected, got
+     an offer or was withdrawn is open again and can be paid once its moved deadline passes. One with an
+     `aftersales.case_opened` line is gone: unless it was paid (`aftersales.case_refunded`), its customer has to make it
+     again.
+   - Settle the gone orders with their customers. One whose first line is `order.paid` was paid. Before you pay it back,
+     look for its refund in the provider's list. The case, and so the refund key, is in an `aftersales.case_refunded`
+     line or in the log line
+     `Refund ... of case ... (order ...) succeeded`.
 
-   An order whose event had not left the outbox is only in the application log (`Checkout completed`, with the order
-   id). A cancellation that left neither an event nor a refund is gone too, and so are sign-ups, refund requests, the
-   answers to them and admin changes: a login deactivated since is active again, and a request that was rejected waits
-   for its answer again.
+   What had not left the outbox is at most in the application log: a checkout is there as `Checkout completed`, with the
+   order id. Sign-ups and admin changes are undone too: a login deactivated since is active again.
 
 Rehearsed as written on 2026-12-22, twice from one backup, with PostgreSQL 16.16, Redis 7.4 and Kafka 3.9.2 in
 containers, while most consumer groups had not read the lost minutes: every waiting order reached its restaurant,
