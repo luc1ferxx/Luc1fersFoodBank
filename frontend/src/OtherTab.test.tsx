@@ -3,6 +3,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CartItem } from "./api/dto";
 import {
+  type FakeBackend,
   USD,
   apiError,
   customerUser,
@@ -28,6 +29,12 @@ const whopperLine: CartItem = {
 };
 
 const isSignedIn = (name: string) => screen.findByText(`${name} is signed in`);
+
+/** Casey's page, which already listens for the tab's return: the effect that reads the cart runs with that one. */
+const caseysPage = async (backend: FakeBackend) => {
+  await isSignedIn("Casey");
+  await waitFor(() => expect(backend.callsTo("GET", "/cart")).toHaveLength(1));
+};
 
 /** Starts to fill in the payment form, which is disabled until the cart is read. */
 const typeCardholder = async (user: UserEvent) => {
@@ -106,7 +113,7 @@ describe("the browser's other tabs, which share the session", () => {
   it("keeps the user when the check fails", async () => {
     const backend = installFakeBackend({ user: customerUser });
     renderApp();
-    await isSignedIn("Casey");
+    await caseysPage(backend);
 
     backend.on("GET", "/me", () => apiError(503, "Service temporarily unavailable"));
     visitAnotherTab();
@@ -119,7 +126,7 @@ describe("the browser's other tabs, which share the session", () => {
   it("drops the late answer of an older check", async () => {
     const backend = installFakeBackend({ user: customerUser });
     renderApp();
-    await isSignedIn("Casey");
+    await caseysPage(backend);
     const slow = deferred();
 
     // The other tab is the merchant's for a moment, and this check is slow; the next one is quick.
@@ -138,7 +145,7 @@ describe("the browser's other tabs, which share the session", () => {
   it("drops a check that answers during a sign-out", async () => {
     const backend = installFakeBackend({ user: customerUser });
     const user = renderApp();
-    await isSignedIn("Casey");
+    await caseysPage(backend);
     const check = deferred();
     const signOut = deferred();
     backend.on("GET", "/me", () => check.promise);
