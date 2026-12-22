@@ -431,7 +431,7 @@ describe("admin console: after-sales", () => {
 
     await decide(await viewCase(section, user, 900), user, "Full refund", "Both were cold");
     expect(
-      await within(section).findByText("Case #900 arbitrated: it is REFUNDING now."),
+      await within(section).findByText("Case #900 arbitrated: it is Refunding now."),
     ).toBeVisible();
     const full = within(section).getByRole("article", { name: "Case #900 details" });
     expect(full).toHaveTextContent("Full refund granted by the platform");
@@ -446,12 +446,12 @@ describe("admin console: after-sales", () => {
       "6.39",
     );
     expect(
-      await within(section).findByText("Case #901 arbitrated: it is REFUNDING now."),
+      await within(section).findByText("Case #901 arbitrated: it is Refunding now."),
     ).toBeVisible();
 
     await decide(await viewCase(section, user, 902), user, "Reject", "No evidence");
     expect(
-      await within(section).findByText("Case #902 arbitrated: it is CLOSED now."),
+      await within(section).findByText("Case #902 arbitrated: it is Closed now."),
     ).toBeVisible();
     expect(within(section).getByRole("article", { name: "Case #902 details" })).toHaveTextContent(
       "Rejected by the platform",
@@ -520,7 +520,7 @@ describe("admin console: after-sales", () => {
     expect(backend.callsTo("POST", "/admin/after-sales/900/arbitrate")).toHaveLength(0);
 
     await decide(details, user, "Partial refund", "Partly", "950");
-    expect(await screen.findByText("Case #900 arbitrated: it is REFUNDING now.")).toBeVisible();
+    expect(await screen.findByText("Case #900 arbitrated: it is Refunding now.")).toBeVisible();
     expect(backend.callsTo("POST", "/admin/after-sales/900/arbitrate").map(requestJson)).toEqual([
       { decision: "PARTIAL", amount: 950, note: "Partly" },
     ]);
@@ -546,7 +546,7 @@ describe("admin console: after-sales", () => {
     await decide(details, user, "Partial refund", "One was cold", "5");
     expect(await within(details).findByText(/Trace trace-2\./)).toBeVisible();
     await user.click(within(details).getByRole("button", { name: "Submit decision" }));
-    expect(await screen.findByText("Case #900 arbitrated: it is REFUNDING now.")).toBeVisible();
+    expect(await screen.findByText("Case #900 arbitrated: it is Refunding now.")).toBeVisible();
 
     const calls = backend.callsTo("POST", "/admin/after-sales/900/arbitrate");
     expect(calls.map(requestJson)).toEqual([
@@ -585,11 +585,11 @@ describe("admin console: after-sales", () => {
     // Each retry replays its own case's attempt, whatever was arbitrated in between.
     await decide(await viewCase(section, user, 900), user, "Full refund", "Both were cold");
     expect(
-      await within(section).findByText("Case #900 arbitrated: it is REFUNDING now."),
+      await within(section).findByText("Case #900 arbitrated: it is Refunding now."),
     ).toBeVisible();
     await decide(await viewCase(section, user, 901), user, "Reject", "No evidence");
     expect(
-      await within(section).findByText("Case #901 arbitrated: it is CLOSED now."),
+      await within(section).findByText("Case #901 arbitrated: it is Closed now."),
     ).toBeVisible();
 
     const firstKeys = idempotencyKeys(backend.callsTo("POST", "/admin/after-sales/900/arbitrate"));
@@ -597,6 +597,60 @@ describe("admin console: after-sales", () => {
     expect(firstKeys).toEqual([expect.any(String), firstKeys[0]]);
     expect(secondKeys).toEqual([expect.any(String), secondKeys[0]]);
     expect(secondKeys[0]).not.toBe(firstKeys[0]);
+  });
+
+  it("shows the case as it is now, and the refusal, when a decision comes too late", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900), escalatedCase(901)];
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    const details = await viewCase(section, user, 900);
+
+    // The customer withdraws the request while the admin writes the decision.
+    backend.state.afterSalesCases = [
+      escalatedCase(900, { status: "CLOSED", close_reason: "WITHDRAWN", deadline_at: null }),
+      escalatedCase(901),
+    ];
+    await decide(details, user, "Full refund", "Both were cold");
+
+    expect(await within(details).findByText("Closed", { selector: ".status-badge" })).toBeVisible();
+    expect(within(details).queryByRole("form")).toBeNull();
+    expect(within(details).getByRole("alert")).toHaveTextContent(
+      "409: After-sales case is CLOSED; only IN_ARBITRATION cases can be arbitrated",
+    );
+    const queue = within(section).getByRole("list", { name: "Refund requests" });
+    await waitFor(() =>
+      expect(within(queue).queryByRole("article", { name: "Case #900" })).toBeNull(),
+    );
+    expect(within(queue).getByRole("article", { name: "Case #901" })).toBeVisible();
+  });
+
+  it("drops a decision's error once the case shows that it went through", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [escalatedCase(900)];
+    // The decision is taken, but its answer is lost on the way back.
+    backend.on("POST", "/admin/after-sales/900/arbitrate", () => {
+      backend.state.afterSalesCases = [
+        escalatedCase(900, {
+          status: "REFUNDING",
+          approved_amount: 12.78,
+          resolution: "ARBITRATION_FULL",
+          deadline_at: null,
+        }),
+      ];
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    const details = await viewCase(section, user, 900);
+    await decide(details, user, "Full refund", "Both were cold");
+    expect(await within(details).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(details).findByText("Refunding", { selector: ".status-badge" }),
+    ).toBeVisible();
+    expect(within(details).queryByRole("alert")).toBeNull();
   });
 
   it("retries a failed refund, and re-reads the list when it is no longer failed", async () => {

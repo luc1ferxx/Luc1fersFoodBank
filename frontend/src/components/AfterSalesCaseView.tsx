@@ -242,7 +242,7 @@ export function AfterSalesCaseView({
         </p>
       ) : null}
       <Alert tone="neutral">{failed ? REFUND_FAILED_COPY : ""}</Alert>
-      {confirmingWithdraw ? null : <Alert tone="danger">{error}</Alert>}
+      {confirmingWithdraw && open ? null : <Alert tone="danger">{error}</Alert>}
 
       <div className="after-sales__actions">
         {status === "COUNTER_OFFERED" && afterSalesCase.offered_amount !== null ? (
@@ -333,7 +333,7 @@ export function AfterSalesCaseView({
         <AfterSalesHistory id={historyId} afterSalesCase={afterSalesCase} label={label} />
       ) : null}
 
-      {confirmingWithdraw ? (
+      {confirmingWithdraw && open ? (
         <ConfirmDialog
           title="Withdraw this refund request?"
           confirmLabel="Withdraw"

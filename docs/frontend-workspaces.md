@@ -30,7 +30,8 @@ refund cases are read every 10 seconds while the page is shown and a case is sti
 is read again whenever a notification
 read (on a signal or a poll) brings a notification the previous read did not, and the refund cases too when one of
 them is `order.completed`, `order.cancelled` or `aftersales.*` (or the read is a full page of new ones, which may hide
-one), so an order that completes gets "Request a refund" without a refresh; the admin's after-sales section reads when opened and on Refresh. A deactivated merchant or
+one), so an order that completes gets "Request a refund" without a refresh; the admin's after-sales section reads
+when opened, on Refresh and after a decision, a refused one included. A deactivated merchant or
 rider (the backend answers `403` on `/merchant/**` and `/rider/**`) gets a notice instead of the raw error, polling
 stops, and Refresh checks again. A request the rate limiter refused (`429 RATE_LIMITED`) says "Too many requests. Try
 again in N seconds." in every workspace, N from its `Retry-After`.

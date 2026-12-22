@@ -25,7 +25,7 @@ export function useOrders(
   const [cancelErrors, setCancelErrors] = useState<
     ReadonlyMap<number, { message: string; refused: boolean }>
   >(new Map());
-  const [cancelingOrderId, setCancelingOrderId] = useState<number | null>(null);
+  const [canceling, setCanceling] = useState<ReadonlySet<number>>(new Set());
   // One Idempotency-Key per order until its cancel succeeds, so retries are deduplicated.
   const cancelKeysRef = useRef(new Map<number, string>());
   const nextOrdersSignal = useLatestRequest();
@@ -66,7 +66,7 @@ export function useOrders(
 
       const key = cancelKeysRef.current.get(order.id) ?? createIdempotencyKey();
       cancelKeysRef.current.set(order.id, key);
-      setCancelingOrderId(order.id);
+      setCanceling((current) => new Set(current).add(order.id));
       setCancelErrors((current) => withoutEntry(current, order.id));
 
       return cancelOrder(order.id, key)
@@ -96,7 +96,7 @@ export function useOrders(
           );
         })
         .finally(() => {
-          setCancelingOrderId(null);
+          setCanceling((current) => new Set([...current].filter((id) => id !== order.id)));
         });
     },
     [load, onOrderChanged],
@@ -117,7 +117,7 @@ export function useOrders(
     [cancelErrors],
   );
 
-  return { orders, loaded, loading, error, cancelErrorOf, cancelingOrderId, load, reload, cancel };
+  return { orders, loaded, loading, error, cancelErrorOf, canceling, load, reload, cancel };
 }
 
 export type OrdersState = ReturnType<typeof useOrders>;

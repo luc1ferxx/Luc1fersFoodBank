@@ -23,16 +23,20 @@ const renderCase = (overrides: Partial<AfterSalesCase>) => {
     onWithdraw: vi.fn(() => Promise.resolve(true)),
   };
   const user = userEvent.setup();
-  render(
+  const view = (changes: Partial<AfterSalesCase>, error = "") => (
     <AfterSalesCaseView
-      afterSalesCase={afterSalesCaseFixture({ id: 900, order_id: 7, ...overrides })}
+      afterSalesCase={afterSalesCaseFixture({ id: 900, order_id: 7, ...overrides, ...changes })}
       label="Order #7391823564100000007"
       pending={undefined}
-      error=""
+      error={error}
       {...handlers}
-    />,
+    />
   );
-  return { user, ...handlers };
+  const { rerender } = render(view({}));
+  /** Shows the case as a later read brings it, with its last command's error. */
+  const update = (changes: Partial<AfterSalesCase>, error?: string) =>
+    rerender(view(changes, error));
+  return { user, update, ...handlers };
 };
 
 /** The case's own buttons, without the history toggle every case has. */
@@ -124,6 +128,29 @@ describe("AfterSalesCaseView", () => {
     await user.click(screen.getByRole("button", { name: "Withdraw" }));
     expect(onWithdraw).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("closes the withdrawal's confirmation once the restaurant approved the request", async () => {
+    const { user, update } = renderCase({ deadline_at: backendTimestamp(HOUR) });
+    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    const approved: Partial<AfterSalesCase> = {
+      status: "REFUNDING",
+      approved_amount: 6.39,
+      merchant_decision: "APPROVED",
+      resolution: "MERCHANT_APPROVED",
+      deadline_at: null,
+    };
+    update(approved);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Approved by the restaurant")).toBeInTheDocument();
+
+    // A withdrawal sent just before is refused: with the dialog gone, the card says so.
+    const refused =
+      "409: After-sales case is REFUNDING; only PENDING_MERCHANT cases can be withdrawn";
+    update(approved, refused);
+    expect(screen.getByRole("alert")).toHaveTextContent(refused);
   });
 
   // ADR 0002 section 27: only a first request withdrawn before a rejection leaves another.

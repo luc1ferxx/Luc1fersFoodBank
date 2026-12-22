@@ -234,7 +234,7 @@ export function OrdersPanel({
                 <OrderCard
                   key={order.id}
                   order={order}
-                  canceling={orders.cancelingOrderId === order.id}
+                  canceling={orders.canceling.has(order.id)}
                   cancelError={orders.cancelErrorOf(order)}
                   onCancel={orders.cancel}
                 >

@@ -15,8 +15,10 @@ import {
   getAdminRefunds,
   retryRefund as retryRefundRequest,
 } from "../api/endpoints";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy, formatMoney } from "../lib/format";
 import { amountInputRule, isPartialAmount, parseAmountInput } from "../lib/forms";
+import { AFTER_SALES_STATUS_LABELS } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLatestRequest } from "./useLatestRequest";
 
@@ -58,7 +60,9 @@ export function useAfterSalesAdmin() {
   const [arbitrating, setArbitrating] = useState<ReadonlyMap<number, ArbitrationDecision>>(
     new Map(),
   );
-  const [arbitrateErrors, setArbitrateErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [arbitrateErrors, setArbitrateErrors] = useState<ReadonlyMap<number, CommandFailure>>(
+    new Map(),
+  );
   const [notice, setNotice] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<number>>(new Set());
   const [refundError, setRefundError] = useState("");
@@ -191,8 +195,8 @@ export function useAfterSalesAdmin() {
       amountInput: string,
       noteInput: string,
     ): Promise<boolean> => {
-      const fail = (message: string) => {
-        setArbitrateErrors((errors) => withEntry(errors, current.id, message));
+      const fail = (message: string, sentFrom: string | null = current.status) => {
+        setArbitrateErrors((errors) => withEntry(errors, current.id, { message, sentFrom }));
         return false;
       };
       const note = noteInput.trim();
@@ -226,15 +230,29 @@ export function useAfterSalesAdmin() {
         const updated = await arbitrateAfterSalesCase(current.id, body, key);
         arbitrateKeysRef.current.delete(slot);
         applyCase(updated);
-        setNotice(`Case #${updated.id} arbitrated: it is ${updated.status} now.`);
+        setNotice(
+          `Case #${updated.id} arbitrated: it is ${AFTER_SALES_STATUS_LABELS[updated.status]} now.`,
+        );
         return true;
       } catch (requestError) {
-        return fail(errorCopy(requestError, "Unable to arbitrate the refund request."));
+        // The case moved on meanwhile (its deadline, a withdrawal): show it as it is now.
+        if (hasErrorCode(requestError, ERROR_CODES.afterSalesStatusConflict)) {
+          void loadQueue();
+          if (selectedIdRef.current === current.id) {
+            void select(current.id);
+          }
+        }
+        const { message, sentFrom } = commandFailure(
+          requestError,
+          "Unable to arbitrate the refund request.",
+          current.status,
+        );
+        return fail(message, sentFrom);
       } finally {
         setArbitrating((running) => withoutEntry(running, current.id));
       }
     },
-    [applyCase],
+    [applyCase, loadQueue, select],
   );
 
   /**
@@ -287,7 +305,10 @@ export function useAfterSalesAdmin() {
     refunds,
     /** The decision being sent, by case id. */
     arbitrating,
-    /** The last arbitration error by case id, cleared when that case's next arbitration starts or the admin leaves it. */
+    /**
+     * The last failed arbitration by case id, for `failureCopy`; cleared when that case's next
+     * arbitration starts or the admin leaves it.
+     */
     arbitrateErrors,
     notice,
     retrying,

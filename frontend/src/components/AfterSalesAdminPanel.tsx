@@ -7,6 +7,7 @@ import {
   parseAfterSalesStatus,
 } from "../api/dto";
 import { ARBITRATION_NOTE_MAX, type AfterSalesAdmin } from "../hooks/useAfterSalesAdmin";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, utcTimestamp } from "../lib/format";
 import {
   ACTOR_LABELS,
@@ -95,7 +96,9 @@ function ArbitrationForm({ current, admin }: { current: AfterSalesCase; admin: A
           onChange={(event) => setNote(event.target.value)}
         />
       </label>
-      <Alert tone="danger">{admin.arbitrateErrors.get(current.id)}</Alert>
+      <Alert tone="danger">
+        {failureCopy(admin.arbitrateErrors.get(current.id), current.status)}
+      </Alert>
       <button className="primary-button" type="submit" disabled={submitting}>
         {submitting ? "Submitting..." : "Submit decision"}
       </button>
@@ -216,7 +219,12 @@ function CaseDetails({ current, admin }: { current: AfterSalesCase; admin: After
 
       {current.status === "IN_ARBITRATION" ? (
         <ArbitrationForm key={current.id} current={current} admin={admin} />
-      ) : null}
+      ) : (
+        // A refused decision reads the case again, which may no longer wait for one.
+        <Alert tone="danger">
+          {failureCopy(admin.arbitrateErrors.get(current.id), current.status)}
+        </Alert>
+      )}
     </article>
   );
 }

@@ -409,7 +409,7 @@ describe("role-based workspaces", () => {
     // The retry after coming back is the same attempt: same form, same key.
     expect(within(form).getByLabelText(/Refund amount/)).toHaveValue("3.20");
     await user.click(within(form).getByRole("button", { name: "Submit decision" }));
-    expect(await screen.findByText("Case #900 arbitrated: it is REFUNDING now.")).toBeVisible();
+    expect(await screen.findByText("Case #900 arbitrated: it is Refunding now.")).toBeVisible();
 
     const calls = backend.callsTo("POST", "/admin/after-sales/900/arbitrate");
     expect(calls.map(requestJson)).toEqual([

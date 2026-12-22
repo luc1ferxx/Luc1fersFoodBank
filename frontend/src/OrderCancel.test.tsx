@@ -5,6 +5,7 @@ import { cancelOrder } from "./api/endpoints";
 import { PUSH_SIGNAL_COALESCE_MS } from "./hooks/useServerSignals";
 import {
   apiError,
+  deferred,
   demoUser,
   installFakeBackend,
   orderFixture,
@@ -21,6 +22,14 @@ const preparing = (id: number, orderId: number): OrderNotification => ({
   message: `Order #${orderNoFor(orderId)} is being prepared.`,
   created_at: "2026-10-16T12:00:00",
 });
+
+const cardOf = (orderId: number) => {
+  const card = screen.getByText(`Order #${orderNoFor(orderId)}`).closest("article");
+  if (!card) {
+    throw new Error(`no card for order ${orderId}`);
+  }
+  return card;
+};
 
 describe("cancelling an order", () => {
   afterEach(() => {
@@ -76,13 +85,6 @@ describe("cancelling an order", () => {
       return apiError(502, "Bad gateway");
     });
     const user = renderApp();
-    const cardOf = (orderId: number) => {
-      const card = screen.getByText(`Order #${orderNoFor(orderId)}`).closest("article");
-      if (!card) {
-        throw new Error(`no card for order ${orderId}`);
-      }
-      return card;
-    };
 
     await screen.findByText(`${demoUser.first_name} is signed in`);
     await user.click(screen.getByRole("button", { name: "Orders" }));
@@ -105,6 +107,31 @@ describe("cancelling an order", () => {
     ).toBeInTheDocument();
     expect(within(cardOf(7)).queryByRole("alert")).toBeNull();
     expect(within(cardOf(8)).getByRole("alert")).toHaveTextContent("503:");
+  });
+
+  it("keeps each of two running cancels pending until its own answer", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.orders = [
+      orderFixture({ id: 7, status: "PAID" }),
+      orderFixture({ id: 8, status: "PAID" }),
+    ];
+    const slow = deferred();
+    const quick = deferred();
+    backend.on("POST", "/orders/7/cancel", () => slow.promise);
+    backend.on("POST", "/orders/8/cancel", () => quick.promise);
+    const user = renderApp();
+
+    await screen.findByText(`${demoUser.first_name} is signed in`);
+    await user.click(screen.getByRole("button", { name: "Orders" }));
+    await screen.findAllByRole("button", { name: "Cancel order" });
+    await user.click(within(cardOf(7)).getByRole("button", { name: "Cancel order" }));
+    await user.click(within(cardOf(8)).getByRole("button", { name: "Cancel order" }));
+    expect(within(cardOf(7)).getByRole("button", { name: "Cancelling..." })).toBeDisabled();
+    expect(within(cardOf(8)).getByRole("button", { name: "Cancelling..." })).toBeDisabled();
+
+    quick.resolve(apiError(503, "Service temporarily unavailable"));
+    expect(await within(cardOf(8)).findByRole("button", { name: "Cancel order" })).toBeEnabled();
+    expect(within(cardOf(7)).getByRole("button", { name: "Cancelling..." })).toBeDisabled();
   });
 
   it("is refused by the fake backend as by the backend", async () => {
