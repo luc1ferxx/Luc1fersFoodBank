@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 
 
 /**
@@ -216,6 +217,21 @@ class RedisSessionFormatTests {
     }
 
 
+    /**
+     * A save that finds the session's key, loses it to a logout and then writes the changed field leaves this hash.
+     */
+    @Test
+    void halfDeletedSession_shouldCountAsNoSession() {
+        String sessionId = saveHalfDeletedSession();
+
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, get("/me", sessionId).getStatus());
+        Assertions.assertTrue(sessionHash(NAMESPACE, sessionId).isEmpty(), "the rest of the session is deleted");
+
+        String newSessionId = loginAndGetSessionId(cookieOf(saveHalfDeletedSession()));
+        Assertions.assertEquals(HttpStatus.OK, get("/me", newSessionId).getStatus());
+    }
+
+
     @Test
     void namespaceOverride_shouldKeepTheFormatVersion() {
         new ApplicationContextRunner()
@@ -229,10 +245,14 @@ class RedisSessionFormatTests {
 
 
     private String loginAndGetSessionId() {
+        return loginAndGetSessionId(new HttpHeaders());
+    }
+
+
+    private String loginAndGetSessionId(HttpHeaders headers) {
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("username", "demo@example.com");
         form.add("password", "demo123");
-        HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
 
         EntityExchangeResult<String> response = restTestClient.post()
@@ -267,15 +287,28 @@ class RedisSessionFormatTests {
     }
 
 
+    private String saveHalfDeletedSession() {
+        String sessionId = UUID.randomUUID().toString();
+        repositoryOf(NAMESPACE).getSessionRedisOperations().opsForHash()
+                .put(NAMESPACE + ":sessions:" + sessionId, "lastAccessedTime", System.currentTimeMillis());
+        return sessionId;
+    }
+
+
     private EntityExchangeResult<String> get(String path, String sessionId) {
+        return restTestClient.get()
+                .uri(url(path))
+                .headers(requestHeaders -> requestHeaders.addAll(cookieOf(sessionId)))
+                .exchange()
+                .returnResult(String.class);
+    }
+
+
+    private static HttpHeaders cookieOf(String sessionId) {
         HttpHeaders headers = new HttpHeaders();
         headers.add(HttpHeaders.COOKIE, "SESSION=" + Base64.getEncoder()
                 .encodeToString(sessionId.getBytes(StandardCharsets.UTF_8)));
-        return restTestClient.get()
-                .uri(url(path))
-                .headers(requestHeaders -> requestHeaders.addAll(headers))
-                .exchange()
-                .returnResult(String.class);
+        return headers;
     }
 
 

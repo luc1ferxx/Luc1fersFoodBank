@@ -48,6 +48,9 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.session.config.SessionRepositoryCustomizer;
+import org.springframework.session.data.redis.RedisSessionMapper;
+import org.springframework.session.data.redis.RedisSessionRepository;
 
 
 import java.io.IOException;
@@ -113,6 +116,24 @@ public class AppConfig {
                 .shouldObserveRequests(false) // withDefaults()'s value too; kept should that default change
                 .shouldObserveAuthorizations(false)
                 .build();
+    }
+
+
+    /**
+     * A session is saved in two steps: does its key exist, then write the changed fields. A logout or an expiry in
+     * between leaves a hash without creationTime. Spring Session's mapper throws on one, so every request that looked
+     * the session up, a login too, was a 500 until the hash expired. Here it is no session, and findById deletes it.
+     */
+    @Bean
+    SessionRepositoryCustomizer<RedisSessionRepository> sessionRepositoryCustomizer() {
+        RedisSessionMapper mapper = new RedisSessionMapper();
+        return repository -> repository.setRedisSessionMapper((sessionId, hash) -> {
+            try {
+                return mapper.apply(sessionId, hash);
+            } catch (IllegalStateException ex) {
+                return null;
+            }
+        });
     }
 
 

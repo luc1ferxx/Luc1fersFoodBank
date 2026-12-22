@@ -88,6 +88,8 @@ The test suite covers:
   and no session created for a request without one (`SessionCustomerIdTests`, through the form login and a Redis
   container; the branches in `CustomerServiceTests`), while a push stream takes its customer from the database
   (`PushStreamEndpointTests`)
+- what is left of a session when a logout deletes it in the middle of another request's save counting as no session:
+  `401`, the rest of it deleted, and a login sent with its cookie working (`RedisSessionFormatTests`)
 - CSRF without a token: a write the browser marks `same-site` or `cross-site` (`Sec-Fetch-Site`) answered `403`
   before its handler, the login or the logout runs, and the same write `same-origin` or without the header reaching
   the handler (`ApiContractIntegrationTests`)
