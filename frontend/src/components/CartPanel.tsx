@@ -29,7 +29,7 @@ function CartLine({
       <div className="stepper cart-line__stepper">
         <button
           type="button"
-          disabled={pending}
+          aria-disabled={pending}
           onClick={() => onSetQuantity(item, item.quantity - 1)}
           aria-label={`Decrease ${item.menu_item_name}`}
         >
@@ -38,7 +38,7 @@ function CartLine({
         <strong>{item.quantity}</strong>
         <button
           type="button"
-          disabled={pending}
+          aria-disabled={pending}
           onClick={() => onSetQuantity(item, item.quantity + 1)}
           aria-label={`Increase ${item.menu_item_name}`}
         >
@@ -47,7 +47,7 @@ function CartLine({
         <button
           className="danger-icon-button"
           type="button"
-          disabled={pending}
+          aria-disabled={pending}
           onClick={() => onSetQuantity(item, 0)}
           aria-label={`Remove ${item.menu_item_name}`}
         >
@@ -232,7 +232,8 @@ export function CartPanel({
                 <button
                   className="ghost-button"
                   type="button"
-                  disabled={cart.busy || checkout.pending}
+                  disabled={checkout.pending}
+                  aria-disabled={cart.busy}
                   onClick={cart.removeAll}
                 >
                   {cart.clearing ? "Clearing..." : "Clear cart"}

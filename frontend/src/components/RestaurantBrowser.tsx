@@ -144,7 +144,8 @@ export function RestaurantBrowser({
               item={item}
               signedIn={signedIn}
               quantity={cart.itemsByMenuId.get(item.id)?.quantity ?? 0}
-              pending={(signedIn && !cart.cart.cart_id) || cart.recovery !== null || cart.busy}
+              disabled={(signedIn && !cart.cart.cart_id) || cart.recovery !== null}
+              busy={cart.busy}
               error={cart.menuItemErrors.get(item.id)}
               onAdd={cart.addItem}
               onDecrease={cart.decreaseItem}

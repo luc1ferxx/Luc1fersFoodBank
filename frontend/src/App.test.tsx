@@ -214,14 +214,19 @@ describe("cart and checkout", () => {
     const others = [
       within(menuCard("Fries")).getByRole("button", { name: "Add to cart" }),
       within(menuCard("Whopper")).getByRole("button", { name: "Decrease Whopper" }),
-      ...["Decrease Whopper", "Increase Whopper", "Remove Whopper", "Clear cart", "Pay $12.78"].map(
-        (name) => within(tab).getByRole("button", { name }),
+      ...["Decrease Whopper", "Increase Whopper", "Remove Whopper", "Clear cart"].map((name) =>
+        within(tab).getByRole("button", { name }),
       ),
     ];
     for (const button of others) {
-      expect(button).toBeDisabled();
+      // Not `disabled`: a browser takes the keyboard focus from a button that becomes disabled.
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toBeEnabled();
       await user.click(button);
     }
+    const pay = within(tab).getByRole("button", { name: "Pay $12.78" });
+    expect(pay).toBeDisabled();
+    await user.click(pay);
     expect(backend.calls.filter((call) => call.method !== "GET")).toHaveLength(1);
 
     await act(async () => {
@@ -236,6 +241,48 @@ describe("cart and checkout", () => {
       expected_cart_version: 1,
     });
   });
+
+  it.each([
+    { where: "a menu card", method: "POST", path: "/cart" },
+    { where: "a cart line", method: "PUT", path: "/cart/items/501" },
+  ] as const)(
+    "keeps the keyboard focus on the + of $where while it adds, so a second press adds another",
+    async ({ where, method, path }) => {
+      const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+      const release = deferred();
+      backend.on(method, path, async (request) => {
+        await release.promise;
+        return backend.fetch(request.url, {
+          method,
+          headers: request.headers,
+          body: request.body,
+        });
+      });
+      const user = renderApp();
+      await screen.findByRole("button", { name: "Pay $12.78" });
+      const place =
+        where === "a menu card"
+          ? menuCard("Whopper")
+          : screen.getByRole("region", { name: "Cart and payment checkout" });
+      const more = within(place).getByRole("button", { name: "Increase Whopper" });
+
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      // A browser would take the focus from it if it were disabled now; jsdom does not.
+      expect(more).toBeEnabled();
+      await user.keyboard("{Enter}");
+      expect(backend.callsTo(method, path)).toHaveLength(1);
+
+      await act(async () => {
+        release.resolve(json({}));
+        await release.promise;
+      });
+      expect(await screen.findByRole("button", { name: "Pay $19.17" })).toBeInTheDocument();
+      expect(more).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("button", { name: "Pay $25.56" })).toBeInTheDocument();
+    },
+  );
 
   it("keeps an add's cart over a read that started before the add", async () => {
     const backend = installFakeBackend({ user: demoUser });

@@ -173,6 +173,12 @@ select:focus {
   box-shadow: 0 0 0 3px rgba(166, 66, 37, 0.13);
 }
 
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid #a64225;
+  outline-offset: 2px;
+}
+
 button {
   min-height: 40px;
   border: 1px solid transparent;
@@ -191,7 +197,8 @@ button:hover:not(:disabled) {
   transform: translateY(-1px);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.58;
 }

@@ -7,7 +7,10 @@ interface MenuCardProps {
   item: MenuItem;
   signedIn: boolean;
   quantity: number;
-  pending: boolean;
+  /** The cart is not loaded, or must be read again: nothing can be changed. */
+  disabled: boolean;
+  /** A cart command runs: a press is ignored, but the button keeps the keyboard focus. */
+  busy: boolean;
   /** Why this card's last add or decrease failed, shown on the card the customer used. */
   error?: string | undefined;
   onAdd: (item: MenuItem) => void;
@@ -18,7 +21,8 @@ export function MenuCard({
   item,
   signedIn,
   quantity,
-  pending,
+  disabled,
+  busy,
   error,
   onAdd,
   onDecrease,
@@ -45,7 +49,8 @@ export function MenuCard({
             <div className="stepper" role="group" aria-label={`${item.name} quantity`}>
               <button
                 type="button"
-                disabled={pending}
+                disabled={disabled}
+                aria-disabled={busy}
                 onClick={() => onDecrease(item.id)}
                 aria-label={`Decrease ${item.name}`}
               >
@@ -54,7 +59,8 @@ export function MenuCard({
               <strong>{quantity}</strong>
               <button
                 type="button"
-                disabled={pending}
+                disabled={disabled}
+                aria-disabled={busy}
                 onClick={() => onAdd(item)}
                 aria-label={`Increase ${item.name}`}
               >
@@ -65,7 +71,8 @@ export function MenuCard({
             <button
               className="primary-button"
               type="button"
-              disabled={pending}
+              disabled={disabled}
+              aria-disabled={busy}
               onClick={() => onAdd(item)}
             >
               {signedIn ? "Add to cart" : "Sign in to add"}

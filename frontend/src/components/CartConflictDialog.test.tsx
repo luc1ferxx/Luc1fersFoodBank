@@ -308,7 +308,7 @@ describe("the clear-cart dialog as a modal", () => {
     await user.click(screen.getByRole("button", { name: /Taco Town/ }));
     await screen.findByText("Fish Taco");
     const fishTaco = screen.getByRole("button", { name: "Add to cart" });
-    expect(fishTaco).toBeDisabled();
+    expect(fishTaco).toHaveAttribute("aria-disabled", "true");
     await user.click(fishTaco);
     expect(backend.callsTo("POST", "/cart")).toHaveLength(1);
 
