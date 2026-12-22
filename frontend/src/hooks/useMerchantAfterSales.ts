@@ -160,5 +160,3 @@ export function useMerchantAfterSales() {
     answer,
   };
 }
-
-export type MerchantAfterSalesState = ReturnType<typeof useMerchantAfterSales>;

@@ -638,12 +638,6 @@ export const AFTER_SALES_OPEN_STATUSES: ReadonlySet<AfterSalesStatus> = new Set<
   "IN_ARBITRATION",
 ]);
 
-/** The statuses a case never leaves. */
-export const AFTER_SALES_FINAL_STATUSES: ReadonlySet<AfterSalesStatus> = new Set<AfterSalesStatus>([
-  "REFUNDED",
-  "CLOSED",
-]);
-
 /** The AfterSalesStatus spelled by `value` (e.g. a <select> value), or null. */
 export const parseAfterSalesStatus = (value: string): AfterSalesStatus | null =>
   AFTER_SALES_STATUSES.find((status) => status === value) ?? null;
@@ -716,10 +710,6 @@ export type AfterSalesActorType = (typeof AFTER_SALES_ACTOR_TYPES)[number];
 /** A refund is FAILED once the executor gave up; an admin can retry it. SUCCEEDED is final. */
 export const REFUND_STATUSES = ["PENDING", "PROCESSING", "SUCCEEDED", "FAILED"] as const;
 export type RefundStatus = (typeof REFUND_STATUSES)[number];
-
-/** The RefundStatus spelled by `value`, or null. */
-export const parseRefundStatus = (value: string): RefundStatus | null =>
-  REFUND_STATUSES.find((status) => status === value) ?? null;
 
 /** A line of a case (AfterSalesLineDto): an order line and the quantity asked for. */
 export interface AfterSalesLine {

@@ -170,5 +170,3 @@ export function useRiderConsole() {
     markDelivered,
   };
 }
-
-export type RiderConsoleState = ReturnType<typeof useRiderConsole>;

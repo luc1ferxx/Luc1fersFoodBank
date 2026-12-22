@@ -130,7 +130,3 @@ export function useAccounts<TAccount, TCreate extends { email: string }>(
     setActive,
   };
 }
-
-export type AccountsState<TAccount, TCreate extends { email: string }> = ReturnType<
-  typeof useAccounts<TAccount, TCreate>
->;
