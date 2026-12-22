@@ -20,6 +20,7 @@ How OnlineOrder is observed, packaged, deployed and gated. Paths are relative to
 | Menu item stock (V15 rollout) | `backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java`, section 14 |
 | Login lookups (V16 rollout) | `backend/src/main/java/db/migration/V16__Add_lower_email_indexes.java`, section 15 |
 | Request and listener threads, the database pool, virtual threads | `VirtualThreadsConfig`, `application.yml` (`server.tomcat`, `spring.datasource.hikari`), section 16 |
+| Restoring the database while Kafka and Redis are ahead of it | section 19 |
 
 ## 1. Telemetry in the application
 
@@ -270,6 +271,15 @@ ONLINEORDER_SCRAPE_TARGETS=./prometheus/targets/compose \
   docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build
 ```
 
+Only the app and what it needs (PostgreSQL, Redis, Kafka, the collector and Tempo), the README's first command:
+
+```sh
+docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder
+```
+
+The app's container has the base pod's memory limit of 1 GiB: its heap is a share of the limit (section 3), and without
+one it would be a share of all the memory Docker has.
+
 Stack only, app on the host next to `backend/docker-compose.yml`:
 
 ```sh
@@ -440,8 +450,8 @@ Checkout failing (`OnlineOrderCheckoutErrors`):
 ## 3. Container image
 
 The release publishes the image of `backend/Dockerfile`, built from the jar CI built (section 6); the
-root `Dockerfile` builds the same runtime from source, and no workflow builds it, so build it once locally after
-changing it. The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
+root `Dockerfile` builds the same runtime from source, and of the workflows only `docker-quick-start.yml` builds it
+(section 5). The root `Dockerfile` builds the frontend in `node:24.22.3-bookworm-slim` (`npm ci`,
 `npm run build`), the jar in `gradle:9.9.3-jdk21-noble` (the npm-based `buildFrontend` task is skipped there and the
 stage's build output is embedded instead), extracts Spring Boot layers with `-Djarmode=tools`, and runs on
 `eclipse-temurin:21.0.13.1_2-jre-noble` as uid 10001 with `JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=55.0
@@ -671,6 +681,16 @@ are plaintext unless their TLS is turned on. For production:
   brokers' host names by default); a private CA through `SPRING_KAFKA_SSL_TRUST_STORE_LOCATION=file:<file>` with
   `SPRING_KAFKA_SSL_TRUST_STORE_TYPE=PEM`.
 
+**Ingress controller.** Both Ingresses are written for ingress-nginx (its class and its annotations), which was
+[retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/): no releases, bug fixes or
+security fixes any more, while the Ingress API itself stays. Choose a maintained controller or the Gateway API before
+the first real deployment. A replacement has to provide what the annotations and that controller's defaults give now:
+request bodies of at most 1 MiB, buffered before a pod gets them (section 16), the redirect to HTTPS, response buffering
+for `/` but neither buffering nor compression for `/events/stream` (section 13), whose read timeout stays well above the
+25 s between keepalives (120 s now), both Ingresses of the host merged into one server, an `X-Forwarded-For` that the
+proxy sets itself, from an address Tomcat believes (docs/correctness.md "Security and Abuse Controls"), and an idle
+timeout on its connections to the pods below Tomcat's 75 s (`SERVER_TOMCAT_KEEP_ALIVE_TIMEOUT` below).
+
 **Connection budget.** A pod keeps its whole pool open (`minimum-idle` is unset, so Hikari's pool has a fixed size), and
 with read replicas the replica lag monitor holds one connection more to the primary and to each replica. A rolling
 update (`maxSurge: 1`, `maxUnavailable: 0`) runs one pod more than the replica count, and Kubernetes starts the next new
@@ -792,7 +812,8 @@ The Gradle dependency cache (`~/.gradle/caches`) is kept with `actions/cache`, a
 resolve the test classpath (SpotBugs is the fastest) would save a cache without the test dependencies, and every shard
 would then download them from Maven Central on every run, which answers `429` now and then. So every other Gradle job,
 in `ci.yml` and in `codeql.yml`, restores it with `actions/cache/restore`, and a new job does the same (the dependency
-graph job of `dependency-review.yml` keeps the cache of `gradle/actions`). What only those jobs resolve would be missing
+graph job of `dependency-review.yml` keeps the cache of `gradle/actions`; `docker-quick-start` runs Gradle inside an
+image build, which no cache reaches, so it downloads everything every time). What only those jobs resolve would be missing
 from a cache that a test run filled, so every shard runs `resolveCiDependencies` (`backend/build.gradle`) before its
 tests: the task downloads the packaged jar's classpath (`org.jetbrains:annotations` is 13.0 there and 17.0.0 on the test
 classpath), JaCoCo's report libraries and the SpotBugs engine with its SLF4J provider, and a job that resolves another
@@ -823,7 +844,7 @@ five minutes on `429` or "Could not resolve" from `repo.maven.apache.org` ran no
 
 Every job of the workflows has `timeout-minutes: 20`, and a new job gets the same line. The exceptions are the jobs
 that call a workflow, which cannot carry the key: the release's `ci` job (the six jobs it starts have their own) and
-the rehearsal's `release` job (the release's jobs have theirs). The limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
+the rehearsal's two jobs (the jobs they start have theirs). The limit counts from the moment a runner starts the job, so the wait for a runner (up to 16 minutes so far) is not part
 of it. No job has run longer than about 10 minutes and a test shard takes 2 to 5, so the limit only ends a hung job,
 which GitHub would otherwise let run for six hours. A job that hits the limit ends as cancelled, not as failed.
 
@@ -843,6 +864,11 @@ Other workflows:
   activity, its other triggers included (section 6, the rehearsal).
 - `dependency-review.yml`: submits the Gradle dependency graph, then fails pull requests that add dependencies with
   known HIGH or CRITICAL vulnerabilities. Pull requests from forks cannot submit the Gradle graph.
+- `docker-quick-start.yml`: runs the README's Docker command on a clean runner, the only build of the root `Dockerfile`
+  in any workflow, and checks that the page and the demo restaurants answer and that the application reaches Redis and
+  Kafka. It runs for a pull request that changes a file in its `paths` (a new file the image build needs goes there, the
+  sources aside) and every Monday, called by the release rehearsal (section 6), because base images and packages change
+  without a commit here. It has no schedule of its own, for the reason CodeQL has none.
 - Dependabot is off since 2026-11-26: `.github/dependabot.yml` was removed, and its alerts and security updates are
   off in the repository settings. Nothing proposes dependency updates any more; they are made by hand.
   `dependency-review.yml` still fails a pull request that adds a dependency with a known HIGH or CRITICAL
@@ -876,7 +902,7 @@ Code scanning results (CodeQL, the release's Trivy SARIF) need a public reposito
    `overlays/prod`. Configure the `production` environment with required reviewers so the job waits for an approval,
    and give it its own `KUBE_CONFIG`.
 
-Every Monday at 05:41 UTC `.github/workflows/release-rehearsal.yml` runs this workflow on `master` as a rehearsal:
+Every Monday `.github/workflows/release-rehearsal.yml` runs this workflow on `master` as a rehearsal:
 CI, the image build, the Trivy gate and the SBOM, but no login to GHCR, no push, no code-scanning upload and no
 deployment. It fails as the next release would, for example on a HIGH or CRITICAL vulnerability with a fix in one of
 the jar's libraries, before a tag finds it. Trivy knows such a fix only once GitHub has reviewed its advisory, which
@@ -886,7 +912,7 @@ the published ones (section 3); so a green rehearsal says nothing about the imag
 are those of the day it was built. GitHub mails a failed scheduled run to whoever last changed the `cron` line. In a
 public repository it turns a scheduled workflow off after 60 days without activity, with every other trigger of that
 workflow, which is why the schedule is not in `release.yml`: only the rehearsal stops then (Actions > Release
-rehearsal > Enable workflow turns it on again).
+rehearsal > Enable workflow turns it on again). Its other job calls `docker-quick-start.yml` (section 5).
 
 Sessions across a rollout or rollback: pods of the old and the new release run side by side and share Redis.
 Sessions are JDK-serialized under a versioned namespace (`onlineorder:session:v2` since Spring Boot 4; Spring Boot
@@ -911,7 +937,7 @@ A session also remembers its login's customer id (`CustomerService.getCustomerId
 a stored session (`RedisSessionFormatTests`), so the namespace stays `v2`, and pods of the previous release ignore
 them. A session answers from that id without asking the database for up to 5 minutes after its last database read,
 plus however far the clock of the pod that read runs ahead of the answering pod's. So after restoring the database
-from a backup or recreating it, or after changing a login's email or deleting a customer by hand, keep the
+from a backup (section 19) or recreating it, or after changing a login's email or deleting a customer by hand, keep the
 application stopped for 5 minutes or delete the session keys (`onlineorder:session:v2:*` in Redis) before it serves
 requests again; otherwise a session can be served as the customer that now holds its old id.
 
@@ -1500,6 +1526,34 @@ Inspect the leases with `SELECT worker_id, owner, lease_until, issued_until_ms F
 IS NOT NULL ORDER BY worker_id`. Several clusters sharing one database share the table as well; clusters with their
 own databases but one Kafka topology and shared order numbers would need disjoint static ranges instead.
 
+### Query times at 2,000,000 orders
+
+Measured on 2026-12-22 on PostgreSQL 16 with generated data: 2,000,000 orders of 300,000 customers at 1,000
+restaurants, 7.95 million history rows, 6.0 million notifications and 1.98 million deliveries, 8.4 GB in all. One
+restaurant had 100,000 of the orders, one customer 5,000 and one rider 50,000 deliveries. The orders are spread evenly
+over two years, 114 an hour, and no event was waiting in the outbox: the pollers, the monitors and the cleanups depend
+on that, not on the total (the receipt monitor took 7 ms at 10 orders a second, section 17). Of the statements the
+application runs on PostgreSQL, 173, among them all 149 written in `@Query`, were prepared, executed 3 to 9 times and
+then timed with `EXPLAIN (ANALYZE)`, in two runs. The admin's delivery list, changed since, and checkout's payment
+insert, missing from both runs, were timed on a third load (under 0.1 ms each):
+
+| Statement | Average owner | Largest owner |
+| --- | --- | --- |
+| 170 of the 173, checkout, the pollers, the monitors and every list but one among them | under 0.3 ms | under 0.5 ms unless a row below says more; 1.9-2.1 ms to mark a full claim of 200 outbox events |
+| A customer's order page: the orders, then their lines | 0.02 ms each | 0.02 ms, then 0.06-0.2 ms |
+| A merchant's queue, its pages and its waiting count | 0.01-0.03 ms | 0.01-0.03 ms |
+| A customer's orders that may still be refunded (`GET /after-sales/cases`) | 0.03 ms | 1.0-2.2 ms |
+| A rider's Delivered list, 4,756 and 50,000 deliveries | 2.0-2.2 ms | 25-26 ms; 0.1-1 s on a first read |
+| Hourly cleanup of idempotency records (220-470 of 32,880 rows) | 3.6-4.1 ms | |
+| Hourly cleanup of published outbox rows (250-690 rows) | 0.3-0.9 ms | |
+
+These are execution times on a laptop, without planning, on one connection, with the pages a statement reads in memory
+(not the whole database: the container had 3 GB), autovacuum and `fsync` off and every write rolled back, so no commit
+is in them. They show that the indexes serve the statements at this size, not what a loaded server answers in. The
+cleanup of idempotency records has no index to use: it reads its whole table, three days of records. The largest tables
+were `order_notifications` (1,564 MB with its indexes), `order_status_history` (1,514 MB), `merchant_orders` (1,084 MB)
+and `order_history_items` (1,021 MB); `orders` itself took 562 MB.
+
 ## 10. Money with currency (V11)
 
 V11 (`backend/src/main/java/db/migration/V11__Money_with_currency.java`) gives every amount a currency and a fixed
@@ -1786,7 +1840,7 @@ side.
 
 V19 adds the reconciliation column and seeds `simulated_refund_ledger` from successful refunds. Stop older
 refund workers before migration and keep them off after the switch. The ledger shares the database. A real
-provider would need a key unique across environment restores and an authoritative lookup contract.
+provider would need a key unique across environments and an authoritative lookup contract.
 See [refund execution](after-sales.md#refund-execution) for failure modes and a lost-response exercise.
 
 The settings with their variables and defaults, what startup refuses and the demo profile are under
@@ -1837,7 +1891,7 @@ the list may be up to `max-lag` behind (section 11).
 | Gateway rejection | Permanent failure or the last confirmed rejection | Resolve the cause and retry the same key |
 | Unknown outcome after repeated lookups | An earlier call may have credited the customer | Compare the ledger and payment before any manual action. Retry starts with a lookup. |
 | Receipt mismatch | The returned reference, order, payment, amount or currency disagrees | Stop automatic submission and reconcile the records manually |
-| "Case ... is ..., not REFUNDING", "The refund of ... is not the approved amount ...", "Order ... has no captured payment", "The refund names the payment ... but order ... was paid by ...", "The refund of ... exceeds the ... captured by payment ..." | the refund does not match its case or the order's payment; checked before every call, so nothing was paid | a retry fails the same way: correct the data, or refund the customer by hand |
+| "Case ... is ..., not REFUNDING", "The refund of ... is not the approved amount ...", "Order ... has no captured payment", "The refund names the payment ... but order ... was paid by ...", "The refund of ... exceeds the ... captured by payment ..." | the refund does not match its case or the order's payment; checked before every call, so nothing was paid | a retry fails the same way: correct the data, or refund the customer by hand, but do neither for a payment marked `(refunded before the restore)` (section 19) |
 | "10 claims failed in a row; the last one: The claim of attempt N failed: ..." | its claim transaction failed `max-claim-failures` times in a row before any call, so nothing was paid (see "Refunds that keep backing off" below) | fix that cause, then retry |
 
 Then retry it:
@@ -1930,11 +1984,13 @@ refunds whose calls were cut off are reclaimed once their leases end, with the s
 
 **An undercaptured cancellation** (`OnlineOrderCancellationsUndercaptured`). A paid order was cancelled with a total
 above what its `order_payments` row captured. Checkout records the order's total as captured, so this points at a row
-changed outside the application. The `ORDER_CANCELLED` case is opened anyway, and the WARN "Order <id> was cancelled
-with a refund of ... but its payment ... captured only ...; the refund of case <case> will be given up ..." names the
-order, the payment and the case. The refund becomes `FAILED` at its first claim with "The refund of ... exceeds the ...
-captured by payment ..." (`OnlineOrderRefundsGivenUp` fires too), and a retry fails the same check. Refund the customer
-by hand, outside the application; the case stays `REFUNDING` and its refund `FAILED`, since no endpoint closes either.
+changed outside the application. If the payment is marked `(refunded before the restore)`, step 6 of section 19 changed
+it, and its customer has the money: nothing is left to do. The `ORDER_CANCELLED` case is opened anyway, and the WARN
+"Order <id> was cancelled with a refund of ... but its payment ... captured only ...; the refund of case <case> will be
+given up ..." names the order, the payment and the case. The refund becomes `FAILED` at its first claim with "The refund
+of ... exceeds the ... captured by payment ..." (`OnlineOrderRefundsGivenUp` fires too), and a retry fails the same
+check. Refund the customer by hand, outside the application; the case stays `REFUNDING` and its refund `FAILED`, since
+no endpoint closes either.
 
 **Paid orders without a payment record.** Checkout writes `order_payments` (`CAPTURED`, provider reference `SIMPAY-...`)
 in the transaction that creates a `PAID` order. Orders paid before V12 have no row, nor do orders checked out as
@@ -2762,3 +2818,149 @@ Compare [local measurements](checkout-benchmarks.md) before changing defaults. T
 - For refund settings and the reopening alert, see section 12. For broker quorum, minimum ISR, consumer
   ownership and checks on outbox recovery, see [Kafka failover](../load-tests/resilience/kafka/README.md).
   These exercises use their own isolated deployment and leave the default Compose topology unchanged.
+
+## 19. Restoring the database
+
+A restored database goes back to an earlier moment, the restore point, while Kafka and Redis stay where they are, with
+the events, sessions and prices of the minutes that are lost. The restore point in the commands is 2026-12-22 10:00 UTC:
+the recovery target, or the moment `pg_dump` started.
+
+1. Save the pods' logs if nothing else keeps them, because they go with the pods and step 9 needs them:
+   `kubectl -n <ns> logs -l app.kubernetes.io/name=onlineorder --tail=-1 > lost-pods.log`.
+   Then stop all pods, because a running one keeps writing and consuming:
+   `kubectl -n <ns> scale deployment/onlineorder --replicas=0`, then
+   `kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/name=onlineorder --timeout=120s`.
+2. Save the order and refund events since the restore point, because no table names what was lost and the topics delete
+   their events after a time (7 days by default). Each consumer ends with a `TimeoutException`, which is normal, and the
+   `grep` drops the notice that the scripts of Kafka 4.2 and later print first.
+
+   ```sh
+   for topic in order-events after-sales-events; do
+     bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+       --group restore-audit --topic $topic --reset-offsets --to-datetime 2026-12-22T10:00:00.000Z --execute
+     bin/kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --consumer.config client.properties \
+       --group restore-audit --topic $topic --timeout-ms 10000 | grep '^{' > lost-$topic.jsonl
+   done
+   ```
+3. Keep the old database if it can still be read, because step 9 can look there. Restore into a new, empty one as the
+   application's user, who has to own the tables (section 9):
+   `pg_restore --exit-on-error --no-owner --jobs=4 --dbname=onlineorder backup.dump`. Then run
+   `psql -d onlineorder -c ANALYZE`, because a dump holds no planner statistics (a point-in-time recovery keeps them).
+   `psql -d onlineorder -c 'SELECT max(created_at) FROM orders'` must show a time just before the restore point. If not,
+   this is another database, or the restore point is a local time instead of UTC, and step 5 could cancel orders.
+4. Set every consumer group to the end of its topic, because one that had not read the lost minutes would apply them.
+   Repeat the loop while a group prints `Error:`: it still has a consumer and was not moved.
+
+   ```sh
+   for pair in order-events/onlineorder order-events/onlineorder-merchant order-events/onlineorder-timeout \
+       order-events/onlineorder-dispatch order-events.dlt/onlineorder-dlt merchant-events/onlineorder-timeout-merchant \
+       delivery-events/onlineorder-order-delivery delivery-events/onlineorder-notification-delivery \
+       after-sales-events/onlineorder-merchant-aftersales after-sales-events/onlineorder-aftersales-notification; do
+     bin/kafka-consumer-groups.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config client.properties \
+       --topic "${pair%/*}" --group "${pair#*/}" --reset-offsets --to-latest --execute
+   done
+   ```
+5. In `psql -d onlineorder`, move what came back past the lost minutes. Once the block has printed `COMMIT`, do not run
+   it again, or the deadlines move twice.
+   - The sequences go above every id used so far, or new orders get the ids that events of lost ones still carry, and
+     new cases their [refund keys](after-sales.md#refund-execution). Take more than 1000000 if more ids were used, and
+     add it once more for each further restore of the same or an older backup.
+   - The events of the last hour go out again, or a paid order whose event was still unread at the restore point never
+     reaches its restaurant. Consumers skip what they applied before. Take longer if a group was further behind.
+   - The deadlines move by the length of the outage and 15 minutes for the steps up to the `order.accepted` lines of
+     step 9; take more if these need longer. Otherwise the start cancels the orders that waited for their restaurant,
+     and the refund requests whose answer fell due are paid. The `INSERT` adds a deadline that was still an unread
+     event. An unpaid order whose first event was still unread keeps its old deadline and is cancelled once that has
+     passed, which moves no money.
+
+   ```sql
+   BEGIN;
+   SELECT setval(format('%I.%I', schemaname, sequencename)::regclass, coalesce(last_value, 0) + 1000000)
+   FROM pg_sequences WHERE schemaname = 'public';
+   UPDATE outbox_events SET status = 'PENDING', attempts = 0, published_at = NULL, updated_at = now() AT TIME ZONE 'utc'
+   WHERE status = 'PUBLISHED' AND published_at > timestamp '2026-12-22 10:00:00' - interval '1 hour';
+   SELECT now() AT TIME ZONE 'utc' - timestamp '2026-12-22 10:00:00' + interval '15 minutes' AS shift \gset
+   UPDATE order_deadlines SET due_at = due_at + interval :'shift';
+   UPDATE merchant_orders SET accept_by = accept_by + interval :'shift' WHERE status = 'PAID';
+   INSERT INTO order_deadlines (order_id, deadline_type, due_at, created_at, updated_at)
+   SELECT order_id, 'ACCEPT', accept_by, now() AT TIME ZONE 'utc', now() AT TIME ZONE 'utc'
+   FROM merchant_orders WHERE status = 'PAID' AND accept_by IS NOT NULL ON CONFLICT DO NOTHING;
+   UPDATE after_sales_cases SET deadline_at = deadline_at + interval :'shift' WHERE deadline_at IS NOT NULL;
+   UPDATE merchant_after_sales_cases SET deadline_at = deadline_at + interval :'shift' WHERE deadline_at IS NOT NULL;
+   COMMIT;
+   ```
+6. Mark the payments that the refund provider has paid back since the restore point, because the database has forgotten
+   it. An order that was cancelled and refunded in the lost minutes is paid again here. Cancelling it once more, by hand
+   or by its deadline, opens a new case and so a new refund key, and the provider would pay a second time. Put the
+   provider's refunds since the restore point whose key begins with `after-sales-case:` (a longer list does no harm)
+   into this statement:
+
+   ```sql
+   UPDATE order_payments SET amount = 0, provider_reference = provider_reference || ' (refunded before the restore)'
+   FROM (VALUES
+     ('<payment reference>', '<refund key, after-sales-case:...>')
+   ) AS refunded (payment, refund_key)
+   WHERE provider_reference = payment AND NOT EXISTS (SELECT 1 FROM refunds WHERE gateway_key = refund_key)
+   RETURNING order_id;
+   ```
+
+   With nothing left of the payment, the application gives a further refund of it up before it asks the provider
+   (section 12), also when an admin retries it, and refuses the customer another request. A refund that came back with
+   the database keeps its key and is not paid twice, so the statement leaves its payment alone. Refunds made by hand
+   have no such key: check those orders one by one. If the list is not there yet, hold all refunds back: set
+   `AFTER_SALES_POLLER_ENABLED=false` in step 8 as well, and remove it once this statement has run
+   (`OnlineOrderDeadlinesOverdue` may fire meanwhile). The simulated provider has no such list: its ledger went back
+   with the database.
+7. Delete the sessions, which remember customer ids (section 6), and the catalog cache, which can hold later prices:
+   `redis-cli --scan --pattern 'onlineorder:session:v2:*' | xargs -r redis-cli UNLINK`, then the same with
+   `onlineorder:cache:*`.
+8. Switch the read replicas off until they are rebuilt from this primary: one of the lost primary is ahead of it, so the
+   routing takes it for fresh (section 11). `kubectl -n <ns> set env deployment/onlineorder DATABASE_REPLICA_URLS=`
+   overrides the ConfigMap, and `DATABASE_REPLICA_URLS-` in its place removes the override later. Set `DATABASE_URL` the
+   same way if the database has a new address or name. Start with
+   `kubectl -n <ns> scale deployment/onlineorder --replicas=1`; the autoscaler takes over from there. Do the
+   cancellations of step 9 at once. Soon after the start,
+   `psql -d onlineorder -f backend/src/main/resources/db/ops/missing_merchant_receipts.sql` must list nothing. If an
+   order stays, a group was further behind: run the outbox statement of step 5 again with a longer time. The same goes
+   for a refund request that the `SELECT` below lists. Repeat the block until it lists none: its `UPDATE` gives those
+   that reached their restaurant only now the moved deadline, or the page takes them for late and they are paid without
+   the restaurant's answer:
+
+   ```sql
+   SELECT c.id, c.order_id FROM after_sales_cases c WHERE c.kind = 'CUSTOMER_REQUEST'
+   AND NOT EXISTS (SELECT 1 FROM merchant_after_sales_cases m WHERE m.case_id = c.id);
+   UPDATE merchant_after_sales_cases m SET deadline_at = c.deadline_at
+   FROM after_sales_cases c WHERE c.id = m.case_id AND m.deadline_at < c.deadline_at;
+   ```
+9. Settle what was lost. If the old database can still be read, look there first. Otherwise
+   `jq -r '[.occurred_at, .data.order_no, .sequence, .event_type, .data.customer_id, .data.total_price, .data.order_id // .aggregate_id, .data.case_id, .data.kind] | @tsv' lost-*.jsonl | sort`
+   lists it, with the id of the order and, for a refund, the id and the kind of its case last. The backup can have what
+   the lines from before the restore point say: look it up. Of the lines from after it, an `order.` line of sequence 1
+   is the first event of its order, so this order is gone. The others exist. In this order:
+   - Cancel again, right after the start, each order that step 6 printed, whatever its lines say and also without any,
+     unless it is `COMPLETED` or has an `order.completed` line. Then cancel the other existing ones with an
+     `order.cancelled` line. Their restaurants see them open again, and nobody can cancel a `PREPARING` order.
+   - Take every other order that exists through its `order.` lines again, those with an `order.accepted` line first:
+     they wait for their restaurant again and are cancelled when the moved deadline passes. One that was marked as paid
+     in these minutes but that the start cancelled (step 5) has to be placed again first.
+   - Do the same for the refund requests (`CUSTOMER_REQUEST`) and their `aftersales.` lines. One that was rejected, got
+     an offer or was withdrawn is open again and can be paid once its moved deadline passes. One with an
+     `aftersales.case_opened` line is gone: unless it was paid (`aftersales.case_refunded`), its customer has to make it
+     again.
+   - Settle the gone orders with their customers. One whose first line is `order.paid` was paid. Before you pay it back,
+     look for its refund in the provider's list. The case, and so the refund key, is in its `aftersales.` lines or in
+     the log line
+     `Refund ... of case ... (order ...) succeeded`.
+
+   What had not left the outbox is at most in the application log: a checkout is there as `Checkout completed`, with the
+   order id. Sign-ups and admin changes are undone too: a login deactivated since is active again.
+
+Rehearsed as written on 2026-12-22, twice from one backup, with PostgreSQL 16.16, Redis 7.4 and Kafka 3.9.2 in
+containers, while most consumer groups had not read the lost minutes: every waiting order reached its restaurant,
+nothing was notified twice and no dead letter appeared. With the offsets left alone instead, two lost orders stood at
+their restaurants, three orders had another status there than their own, and five dead letters appeared. Without step 6,
+an order refunded in the lost minutes was refunded again when its deadline passed (for this the simulated provider kept
+its ledger over the restore, and its rule of one refund per payment was off). Not rehearsed: `kubectl`, the Kafka
+scripts themselves (a stand-in made their client calls), a point-in-time recovery from WAL, and read replicas.
+`pg_dump`, `pg_restore` and `ANALYZE` of 2,000,000 orders (a dump of 866 MB) took 14.5 s, 34.7 s and 7.4 s on a laptop
+with `fsync` off; these are not recovery times.

@@ -49,12 +49,13 @@ class DeliveryPagePostgresTests {
         jdbc.update("INSERT INTO riders (id, name) SELECT i, 'Rider ' || i FROM generate_series(1, 100) AS i");
         jdbc.update("""
                 INSERT INTO deliveries (id,order_id,customer_id,restaurant_id,rider_id,status,assigned_at,updated_at)
-                SELECT i,i,1,1,i,'ASSIGNED',TIMESTAMP '2026-01-01 10:00:00',CURRENT_TIMESTAMP FROM generate_series(1, 100) AS i
+                SELECT i,i,1,1,i,'ASSIGNED',TIMESTAMP '2026-01-01 10:00:00' + i * INTERVAL '1 second',CURRENT_TIMESTAMP
+                FROM generate_series(1, 100) AS i
                 """);
         for (int size : List.of(1, 50, 100)) {
             List<DeliveryDto> page = check(null, null, size, size);
             for (int i = 0; i < size; i++) {
-                Assertions.assertEquals(100L - i, page.get(i).orderId());
+                Assertions.assertEquals(100L - i, page.get(i).orderId(), "newest first");
                 Assertions.assertEquals("Rider " + (100 - i), page.get(i).riderName());
             }
         }

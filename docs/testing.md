@@ -195,6 +195,7 @@ acceptance tests without starting the fault lab. A passing Java build alone prov
 | Race buyers for one limited item | `BASE_URL=http://localhost:18080 STOCK=100 BUYERS=400 k6 run load-tests/stock-race.js`, against the stack of `load-tests/catalog-bench.compose.yml` (usage and options in the script's header) |
 | Backend CI gates | `cd backend && ./gradlew test jacocoTestReport jacocoTestCoverageVerification spotbugsMain -x buildFrontend -x syncFrontendBuild --no-daemon` |
 | One CI test shard (of 4); the shard is an input of `test`, so another shard or a full run after it runs again | `cd backend && ./gradlew test -PtestShard=2/4 -x buildFrontend -x syncFrontendBuild --no-daemon` |
+| Demo with Docker only (http://localhost:8080) | `docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder` |
 | Observability stack + app | `ONLINEORDER_SCRAPE_TARGETS=./prometheus/targets/compose docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build` (Grafana on 3001) |
 | Build the image | `docker build -t onlineorder:local .` |
 | Render Kubernetes manifests | `kubectl kustomize deploy/k8s/overlays/staging` |

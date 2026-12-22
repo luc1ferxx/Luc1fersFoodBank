@@ -7,6 +7,7 @@ import { TopBar } from "./components/TopBar";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { type MenuBrowser, useMenu } from "./hooks/useMenu";
 import { type Session, useSession } from "./hooks/useSession";
+import { ignoreStrayClick } from "./lib/strayClick";
 import {
   WORKSPACE_LABELS,
   type Workspace,
@@ -121,7 +122,7 @@ function App() {
   const [activePanel, setActivePanel] = useState<OperationsTab>("cart");
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" onClickCapture={ignoreStrayClick}>
       <TopBar
         user={session.user}
         status={session.status}

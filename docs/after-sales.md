@@ -223,8 +223,10 @@ The gateway checks order ID, payment reference, amount, currency and the expecte
 Stop old refund pollers before applying V19. The migration copies earlier successful simulations into the
 ledger. Earlier failed refunds still need an admin retry. Once all writers support lookups, resume the pollers.
 An old executor would ignore the lookup marker. A real provider needs durable per-key idempotency and lookup,
-including a way to distinguish a missing record from an unavailable lookup. Give each environment and restored
-database a distinct key namespace before connecting a shared provider account, since case IDs can repeat.
+including a way to distinguish a missing record from an unavailable lookup. Give each environment, and a restored copy
+that runs beside production, a distinct key namespace before connecting a shared provider account, since case IDs can
+repeat. A restored production database keeps its keys, so that a refund still open asks under the same one, and moves
+its sequences past the used IDs instead ([operations.md](operations.md#19-restoring-the-database)).
 
 ## After-sales APIs
 
@@ -381,5 +383,6 @@ for the key.
 What `h2` cannot show: with Kafka off there is no outbox publisher and no consumer. The merchant's after-sales inbox is
 filled from `after-sales-events`, so it stays empty and merchants cannot answer a request (their commands are `404`);
 the merchant timeout still approves the request when its deadline passes, because the poller fires it from the
-database. No notifications are written either. Run the full stack (Quick Start), with `SPRING_PROFILES_ACTIVE=demo` for
-the same short limits, to see the merchant's side, the counter-offer and the arbitration.
+database. No notifications are written either. Run the full stack from source (the README's Quick Start), with
+`SPRING_PROFILES_ACTIVE=demo` for the same short limits, to see the merchant's side, the counter-offer and the
+arbitration.

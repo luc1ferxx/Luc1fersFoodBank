@@ -52,7 +52,7 @@ cluster exists. Every measurement below comes from local runs on one laptop.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
   Browser[React app] -- REST + SSE --> API[Spring Boot API]
   API --> DB[(PostgreSQL)]
   API --> Redis[(Redis: sessions, cache, rate limits, push fan-out)]
@@ -72,40 +72,68 @@ flowchart LR
 
 ---
 
+## The path of one order
+
+Each step commits its change and its event together in PostgreSQL; the outbox publisher then sends the event to Kafka,
+and the next module of the same app reacts to it. Left out here are preparing, pickup, notifications and deadlines: see
+[all events](docs/fulfilment.md#event-flow). [The checkout](docs/correctness.md#checkout) has a diagram of its own.
+
+```mermaid
+%%{init: {"sequence": {"actorMargin": 30}}}%%
+sequenceDiagram
+  actor C as Customer
+  participant O as Order module
+  participant DB as PostgreSQL
+  participant K as Kafka
+  participant F as Merchant, dispatch
+  C->>O: pays
+  O->>DB: order, payment<br/>+ order.paid,<br/>stock last
+  O-->>C: PAID
+  DB->>K: order.paid
+  K->>F: merchant inbox,<br/>repeats dropped
+  F->>O: merchant accepts
+  O->>DB: ACCEPTED<br/>+ order.accepted
+  DB->>K: order.accepted
+  K->>F: assign a rider
+  F->>DB: rider delivers: DELIVERED + delivery.delivered
+  DB->>K: delivery.delivered
+  K->>O: complete the order
+  O->>DB: COMPLETED<br/>+ order.completed
+```
+
+### Where to read the code
+
+| Step | Class | Look at |
+| --- | --- | --- |
+| 1 | [`CartService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/CartService.java) | `checkoutWithIdempotency` and `checkoutInternal`: cart lock, replay, version check, the writes |
+| 2 | [`StockService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/StockService.java) | `reserve`: why the last portion is sold once |
+| 3 | [`OrderEventOutboxService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/OrderEventOutboxService.java), [`OutboxEventPublisher`](backend/src/main/java/io/github/luc1ferxx/foodbank/messaging/OutboxEventPublisher.java) | `enqueueOrderEvent` stores the event with the order, `publishPendingEvents` sends it after the commit |
+| 4 | [`MerchantInboxService`](backend/src/main/java/io/github/luc1ferxx/foodbank/fulfilment/merchant/MerchantInboxService.java) | `handle`: a consumer that a repeated or late event cannot harm |
+| 5 | [`OrderStateMachine`](backend/src/main/java/io/github/luc1ferxx/foodbank/model/OrderStateMachine.java), [`OrderService`](backend/src/main/java/io/github/luc1ferxx/foodbank/service/OrderService.java) | the declared transitions, and `applyTransition`, the only place that changes an order's status |
+| 6 | the test [`StockPostgresIntegrationTests`](backend/src/test/java/io/github/luc1ferxx/foodbank/StockPostgresIntegrationTests.java) | `twoCheckoutsOfTheLastOne_shouldSellItOnce`: a race run in both orders by row locks, not by timing |
+
+---
+
 ## Checkout under contention
 
-[Cart edits and checkout](docs/cart-confirmation.md) carry the cart ID and version. A retried add uses the same
-key. Switching restaurants replaces the old lines and adds the new item in one transaction. Pickup and cancellation serialize on the order row, so the refund and
-stock decision applies immediately even if delivery events lag. The ordering page requests summaries
-and one menu, and checkout reads all stock limits in one query before the final conditional updates.
-The [merchant queue](docs/fulfilment.md) pages by deadline. [Refund recovery](docs/after-sales.md) checks
-an independent simulated ledger after a lost reply. A replayed dead letter can fail only its own attempt.
-See [measurements and reproduction](docs/checkout-benchmarks.md) and the [receipt alerts and optional admission limits](docs/operations.md#17-merchant-receipts-and-admission).
-
-Four hundred buyers paying at the same instant for the last 100 portions of one dish got exactly 100 paid orders and
-300 `409 OUT_OF_STOCK` in each of nine stock-race runs ([Stock](docs/correctness.md#stock)). Behind 100,000 pending
-events and stale table statistics, an outbox claim takes 0.4-0.5 ms instead of 3.5 s, and a PostgreSQL probe of 100
-deliveries measured 101 SELECTs before batching and 2 after.
-
-Optional adaptive admission trades checkouts for receipt time. With 500 virtual users logging in every iteration it
-cut merchant inbox P95 from 19.97 s to 0.59 s, while successful checkouts fell from 158.1/s to 133.3/s and login P99
-rose from 542 ms to 1,621 ms (medians of three local runs; the hash-worker limit did all of it). On one overloaded
-pod its checkout gate refused about one checkout in five and kept inbox P95 at 0.9 s, while the same pod without the
-gate fell further behind for as long as the overload lasted.
-Admission stays off by default. See the [workload](docs/checkout-benchmarks.md#adaptive-admission-with-guarded-edits-2026-12-12),
-the [rerun](docs/checkout-benchmarks.md#rerun-with-and-without-the-checkout-gate-2026-12-17) and the
-[pod runs](docs/checkout-benchmarks.md#sustained-overload-of-one-pod-with-and-without-the-gate-2026-12-17).
-
-The [multi-instance exercise](docs/resilience.md) fixes the total PostgreSQL connection budget at 30
-and reconciles paid orders against merchant receipts. It also tests a hot menu item alongside normal
-orders, a Redis Sentinel election, Kafka leader loss, partition reassignment and a failing refund provider.
-The [runner](load-tests/resilience/README.md) uses disposable local containers. In one mixed burst,
-a 250 ms wait for an admission slot rejected 289 of 460 checkouts. With a two-second wait and a later
-build, 100 buyers paid for the last 100 portions, 300 saw sold out and all 60 ordinary orders paid.
-Ordinary checkout P99 was 501 ms. Hot-item P99 including backoff was 1.89 s. Rerun on one commit (the arm without
-the gate is a second build of it), the burst passed with the two-second wait and with no gate at all, and failed
-again at 250 ms: in a burst the gate only moves the queue out of the connection pool (the slowest cart read took
-0.1 s instead of 0.4 s to 0.6 s). Admission remains opt-in.
+- **The last portion is sold once.** A conditional `UPDATE` at the end of the checkout transaction takes the stock: 400
+  buyers paying at the same instant for the last 100 portions got exactly 100 paid orders and 300 `409 OUT_OF_STOCK` in
+  each of nine runs ([Stock](docs/correctness.md#stock)).
+- **Nobody pays for a cart they did not see.** The page sends the cart's ID and version with every cart edit and with
+  the checkout; a cart that changed on another device answers `409 CART_CHANGED`
+  ([Cart confirmation](docs/cart-confirmation.md)).
+- **A retry does not order twice.** The result is stored under the `Idempotency-Key` in the order's own transaction, so
+  a retry gets the same order back ([Checkout](docs/correctness.md#checkout)).
+- **The merchant hears of every paid order.** The event commits with the order, so a Kafka outage only delays it. Behind
+  100,000 pending events with stale table statistics, the publisher's claim takes 0.4-0.5 ms instead of 3.5 s
+  ([Outbox](docs/correctness.md#outbox-and-kafka),
+  [measurement](docs/operations.md#8-event-contracts-and-per-aggregate-order-v9-v9_2-v13-v14)).
+- **Faults were tried**: a Redis election, the loss of a Kafka leader, a killed consumer and a failing refund provider.
+  At the end of a run the paid orders were reconciled against the merchant's inbox, and none was missing
+  ([Fault lab](docs/resilience.md)).
+- **Load shedding is there and off by default.** It refuses some checkouts and slows sign-ins so that merchants hear of
+  the other orders in time ([when it pays](docs/operations.md#17-merchant-receipts-and-admission),
+  [measurements](docs/checkout-benchmarks.md)).
 
 ## Measured
 
@@ -127,7 +155,7 @@ before and after those two changes.
 | A signed-in browser's public reads (the page, its files, the catalog, a `404`), before vs after they stopped reading the session (2026-12-11) | 6 session commands to Redis each → 0, while `/me` and `/cart` keep their 4; with Redis paused, the JS bundle and a menu still in the L1 cache answer `200` in 2-3 ms instead of `500` after 2 s, and `/cart` fails after 0.5 s instead of 1.5 s | same |
 | Order flow (login, menus, cart, checkout, order list), 300 VUs | 820 req/s, p95 82 ms, p99 270 ms, no failed request | [Connections: listener threads and the pool](docs/operations.md#connections-listener-threads-and-the-pool) |
 | The same at 500 VUs | 1,120 req/s; the machine's CPU is the limit, with 20 or 30 database connections alike | same |
-| Consumer threads per listener, 500 VUs | a paid order reaches the merchant inbox in 2.2 s (p95) with 3 threads, in 44 s with 1 | same |
+| Consumer threads per listener, 500 VUs (2026-10-21, Java 17, older build) | a paid order reaches the merchant inbox in 2.2 s (p95) with 3 threads, in 44 s with 1 | same |
 | Requests on virtual threads vs Tomcat's 200 threads, Java 21, one run each (2026-12-01) | the same req/s and 189 platform threads instead of 369; 500 VUs: p95 480 → 199 ms through faster logins, but cart, checkout and order-list p99 up 41-66%; 700 VUs: menu p99 260 → 110 ms, but cart, checkout and order-list p99 about 360 → 1,000 ms and 3 requests got `503` waiting for a connection (none in a second run); JFR saw no pinned park, and 79 monitor waits of 1-17 ms, all in library code | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
 | Password hashing on its own threads and the customer id kept in the session, before vs after (2026-12-03) | one 2-CPU container, 50 VUs signing in every iteration (two runs before, one after): every request but the login p95 133-155 → 5 ms and p99 228-319 → 24 ms, logins p95 213-241 → 145 ms, 131 → 141 req/s; on kept sessions at 28 iterations/s nothing waited in either build (p99 7.4 ms) and the pool lent 17% fewer connections; 500 VUs on the laptop's 15 busy CPUs (two pairs): cart, checkout and order-list p99 down 29-44%, but menu p99 up 29-37%, the login median up, and a paid order reached the merchant inbox in 42-45 s (p95) instead of 5.6-7.0 s | [Request threads: virtual threads](docs/operations.md#request-threads-virtual-threads) |
 | Stock race: 400 buyers pay at the same instant for the last 100 units of one dish (rerun 2026-12-03) | exactly 100 paid and 300 got `409 OUT_OF_STOCK` in each of 3 runs of two builds, as in the first 3 runs on Java 17 (no other error, 0 left); all 400 answered within 0.22-0.34 s on the newer build (0.28-0.41 s on the older) | [Stock](docs/correctness.md#stock) |
@@ -142,7 +170,23 @@ before and after those two changes.
 
 ## Quick Start
 
-You need Java 21, Node 24.15+ on the 24 line (22.22.2+ on the 22 line or 26+ also work; Node 23 and 25 do not) and Docker.
+### With Docker only
+
+```sh
+docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder
+```
+
+In a clone of this repository, this builds the app from source and starts it with PostgreSQL, Redis, Kafka and the demo
+data; the first run downloads about 1 GB. Open [http://localhost:8080](http://localhost:8080) for the page and
+[http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html) for the API. Ports 8080 and
+8081 (the app) and 4317, 4318 and 3200 (tracing) must be free, or choose others with `APP_HTTP_PORT`,
+`APP_MANAGEMENT_PORT`, `OTEL_GRPC_PORT`, `OTEL_HTTP_PORT` and `TEMPO_PORT`, in that order. To stop it, run
+`docker compose -f deploy/observability/docker-compose.yml --profile app down`; the database stays until `down -v`.
+
+### From source
+
+You need Java 21, Node 24.15+ on the 24 line (22.22.2+ on the 22 line or 26+ also work; Node 23 and 25 do not) and
+Docker. Stop the stack above first: both use port 8080.
 
 ```sh
 # 1. PostgreSQL (5433), Redis (6379) and Kafka (9092)
@@ -151,16 +195,25 @@ You need Java 21, Node 24.15+ on the 24 line (22.22.2+ on the 22 line or 26+ als
 # 2. Frontend dependencies, first: starting the backend builds the frontend
 (cd frontend && npm ci)
 
-# 3. Backend with demo restaurants and accounts
+# 3. Backend with demo restaurants and accounts; it also serves the page, and keeps running
 (cd backend && FLYWAY_LOCATIONS=classpath:db/migration,classpath:db/demo ./gradlew bootRun)
 
-# 4. Frontend dev server
+# 4. Optional, in a second terminal: frontend dev server on 3000, which only adds live reload
 (cd frontend && npm start)
 ```
 
 Open:
-- [http://localhost:3000](http://localhost:3000) for the app;
+- [http://localhost:8080](http://localhost:8080) for the app, and [http://localhost:3000](http://localhost:3000) too if
+  step 4 runs;
 - [http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html) for the API.
+
+**Without PostgreSQL and Kafka:** after step 2, `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs
+the backend on H2. Kafka is off in this mode, so an order never reaches the merchant or rider console; use the Docker
+command to see those. Redis is still needed, and it keeps the sessions while the H2 database is new at every start, so
+sign out and in again after a restart. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
+[docs/after-sales.md](docs/after-sales.md#after-sales-demo).
+
+### Demo logins
 
 | Demo login | Password | Roles |
 | --- | --- | --- |
@@ -170,11 +223,6 @@ The demo seed (`backend/src/main/resources/db/demo`) also creates a merchant log
 logins on duty; [docs/fulfilment.md](docs/fulfilment.md#provisioning-merchants-and-riders) lists them and how an admin
 provisions more. The tabs of one browser share one login, so to play two roles at once use a second browser or a
 private window.
-
-**Without PostgreSQL and Kafka:** after step 2, `(cd backend && SPRING_PROFILES_ACTIVE=h2 ./gradlew bootRun)` runs
-the backend on H2. Redis is still needed, and it keeps the sessions while the H2 database is new at every start, so
-sign out and in again after a restart. Add the `demo` profile (`h2,demo`) for short after-sales deadlines; see
-[docs/after-sales.md](docs/after-sales.md#after-sales-demo).
 
 ### What each role sees
 
@@ -203,7 +251,9 @@ A user with several roles switches between workspaces with tabs. Details:
 CI runs the backend's 2,000+ tests in four shards (PostgreSQL, Kafka and Redis in Testcontainers), then coverage gates
 (95% of lines, 86% of branches), SpotBugs, CodeQL and config linting. The release workflow scans the image with Trivy
 and fails on a fixable HIGH or CRITICAL finding, keeps an SBOM with the run, and rehearses every Monday on master
-without pushing. See [docs/testing.md](docs/testing.md) for every command.
+without pushing. A workflow of its own builds and starts the app with the Docker command above, every Monday and for a
+pull request that changes the image's build files, and checks that the page and the demo restaurants answer. See
+[docs/testing.md](docs/testing.md) for every command.
 
 ---
 

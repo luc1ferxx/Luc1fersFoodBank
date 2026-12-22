@@ -99,7 +99,7 @@ cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm ru
 - 订单状态集合和 order-data 契约都不变（加 `REFUNDED` 会是 BREAKING 变更）。
 
 **D5 每个订单至多一张售后单**
-- 约束 `UNIQUE(order_id)`。撤销或关闭后不能再申请（见"待决策"1）。
+- 约束 `UNIQUE(order_id)`。撤销或关闭后不能再申请（见"待决策"1）。（**已更正**：撤销后可以再申请一次，约束改为 `UNIQUE (order_id, kind, attempt_no)`，见第 20 节第 1 条；哪些撤销之后可以再申请，见实施记录第 27 节后续事项第 24 条。D10、8.3 的 `findEligibleOrders`、11.1、11.2、I27、第 14 节和第 16 节第 5 条里按"一单一售后单"写的句子，同样以第 20 节第 1 条为准。）
 - 已支付订单被取消后的自动退款，也建模为一张售后单：`kind = ORDER_CANCELLED`，由 SYSTEM 创建，**直接进入 `REFUNDING`**。
 - `COMPLETED` 与 `CANCELLED` 互斥，因此两类售后单不会冲突。
 - 结论：一单至多一笔退款；退款金额由 D16 的支付记录封顶，并由第 19 节的组合外键把 `refunds.amount` 绑到售后单的 `approved_amount`。
@@ -564,6 +564,8 @@ record AfterSalesDecision(AfterSalesCasePayload snapshot, boolean changed) { }
 
 ### 8.1 `R/db/migration/V12__after_sales.sql`
 
+（**已更正**：下面是设计时的草稿，实际的表结构以仓库里的 `V12__after_sales.sql` 为准。例如 `after_sales_cases` 没有 `UNIQUE (order_id)`，多了 `attempt_no`；`refunds` 多了 `payment_reference`，并用组合外键绑定批准金额，后来的 V12_3 和 V19 又给它加了 `claim_failures` 和 `reconciliation_attempts`。）
+
 ```sql
 -- After-sales (io.github.luc1ferxx.foodbank.aftersales, order domain). One case per order (uq_after_sales_case_order):
 -- a customer refund request on a COMPLETED order, or the automatic refund of a paid order that was cancelled.
@@ -924,7 +926,7 @@ sealed interface RefundGatewayResult {
 - `case_closed`：`close_reason != WITHDRAWN` 时才发，标题 "After-sales request closed"，带原因。
 - 不发通知的：`case_opened` 和 `case_escalated`，因为都是客户自己的动作。
 
-**去重**：按 D5，每个订单的每个事件类型至多出现一次，所以 `uq_notification_order_event` 足够，不需要迁移。
+**去重**：按 D5，每个订单的每个事件类型至多出现一次，所以 `uq_notification_order_event` 足够，不需要迁移。（**已更正**：撤销后可以再申请，同一个事件类型会出现第二次，所以 V12 把这个唯一键换成了 `(order_id, event_type, dedup_scope)`，见第 20 节第 1 条。）
 
 **取消通知文案**（`B/service/OrderNotificationService.java:28,187-200`）：把 `PAYMENT_SUPPORT_NOTE` 换成 `"Your payment will be refunded automatically."`。
 

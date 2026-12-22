@@ -1,0 +1,45 @@
+name: Docker quick start
+
+# The README's Docker command on a clean runner, the only run that builds the root Dockerfile: for a pull request that
+# changes how the image is built (not for one that changes only sources) or the compose file, and every Monday, called
+# by release-rehearsal.yml, since base images and packages change without a commit here. No schedule in this file:
+# after 60 days without activity in the repository GitHub would turn it off, the pull-request trigger included.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - backend/*.gradle
+      - backend/gradle.properties
+      - frontend/*
+      - "!frontend/README.md"
+      - frontend/scripts/**
+      - deploy/observability/docker-compose.yml
+      - .github/workflows/docker-quick-start.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-quick-start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: The README's command
+        run: docker compose -f deploy/observability/docker-compose.yml --profile app up -d --build onlineorder
+      - name: The page and the demo restaurants answer
+        run: |
+          curl -fsS --retry 60 --retry-delay 2 --retry-all-errors -o restaurants.json http://localhost:8080/restaurants
+          jq -e 'length > 0' restaurants.json
+          curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
+      - name: Redis and Kafka are connected
+        # The health answer is 503 without Redis but knows nothing of Kafka: a consumer gets its partitions only from a
+        # broker that the application reaches.
+        run: |
+          curl -fsS -o /dev/null http://localhost:8081/actuator/health
+          timeout 60 bash -c 'until docker compose -f deploy/observability/docker-compose.yml --profile app logs onlineorder | grep -q "onlineorder-merchant: partitions assigned: \[order-events"; do sleep 2; done'
+      - name: Application log
+        if: failure() || cancelled()
+        run: docker compose -f deploy/observability/docker-compose.yml --profile app logs --tail 200 onlineorder
