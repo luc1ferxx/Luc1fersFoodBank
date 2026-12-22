@@ -12,7 +12,7 @@ A customer confirms a restaurant switch on a phone. In the meantime, a second se
 | Command | Where to send both fields | Other inputs |
 | --- | --- | --- |
 | `POST /cart` | JSON body | `menu_id`, `Idempotency-Key` header and optional `replace_cart` |
-| `PUT /cart/items/{id}` | JSON body | `quantity`, with zero meaning removal |
+| `PUT /cart/items/{id}` | JSON body | `quantity` from 0 to 1,000,000, with zero meaning removal |
 | `DELETE /cart/items/{id}` | Query parameters | Cart line ID in the path |
 | `DELETE /cart` | Query parameters | None |
 | `POST /payments/checkout` | JSON body | Demo payment fields and `Idempotency-Key` header |

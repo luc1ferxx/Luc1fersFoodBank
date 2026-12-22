@@ -137,9 +137,9 @@ would be stale by the time it is read.
   (`app.fulfilment.payment-timeout`, 15m, which needs Kafka). No payment is needed to place such an order, so
   `POST /cart/checkout` is admin-only (`AppConfig`; the UI never calls it): unpaid orders are an admin's tool, for
   example for a phone order. Open to every login, it would let any account take an item off sale for free, since one
-  cart line can ask for the whole remainder (cart quantities have no upper bound) and hold it until the payment
-  timeout, which never comes on `h2`. A customer's attempt is `403` and takes nothing, so a customer holds stock only
-  with a paid order.
+  cart line can ask for the whole remainder (a line can hold 1,000,000 units, the largest limit an admin can set) and
+  hold it until the payment timeout, which never comes on `h2`. A customer's attempt is `403` and takes nothing, so a
+  customer holds stock only with a paid order.
 - **Admin API.** `GET`, `PUT` (`{"remaining": 10}`, from 0 to 1,000,000) and `DELETE` on
   `/admin/menu-items/{menuItemId}/stock` read, set and remove a limit ([API](api.md#admin-and-recovery-apis)). A limit
   is an absolute value: how many can still be ordered. The three are admin-only (`/admin/menu-items/*/stock` in

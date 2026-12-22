@@ -351,6 +351,28 @@ class ApiContractIntegrationTests {
     }
 
 
+    /**
+     * A quantity over StockService.MAX_STOCK is refused before the cart is looked at. The bound itself passes: the 404 is
+     * for a line this customer does not have.
+     */
+    @Test
+    void updateCartItem_whenTheQuantityIsOverTheLargestStockLimit_shouldAnswer400() throws Exception {
+        MockHttpSession session = signUpAndLogIn("cart-quantity-");
+
+        mockMvc.perform(put("/cart/items/{orderItemId}", 1)
+                        .session(session)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 1000001}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        mockMvc.perform(put("/cart/items/{orderItemId}", 1)
+                        .session(session)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 1000000}"))
+                .andExpect(status().isNotFound());
+    }
+
+
     @Test
     void addToCart_whenCartHoldsAnotherRestaurant_shouldReturnConflictWithCartRestaurantCode() throws Exception {
         String email = "cart-contract-" + System.nanoTime() + "@example.com";
