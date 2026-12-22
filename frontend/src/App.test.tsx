@@ -100,11 +100,7 @@ describe("guest browsing and auth", () => {
       "username=demo%40example.com&password=demo123",
     );
 
-    const [logoutButton] = screen.getAllByRole("button", { name: "Logout" });
-    if (!logoutButton) {
-      throw new Error("No logout button");
-    }
-    await user.click(logoutButton);
+    await user.click(screen.getByRole("button", { name: "Logout" }));
     expect(await screen.findByText("Signed out.")).toBeInTheDocument();
     expect(screen.getByText("Guest browsing")).toBeInTheDocument();
     expect(screen.getByText("Sign in to load and edit your cart.")).toBeInTheDocument();
@@ -486,6 +482,31 @@ describe("cart and checkout", () => {
     expect(await screen.findByRole("button", { name: "Notifications (1)" })).toBeInTheDocument();
   });
 
+  it("confirms an order in a status region that was there, empty, before the payment", async () => {
+    const backend = installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
+    const user = renderApp();
+
+    const pay = await screen.findByRole("button", { name: "Pay $12.78" });
+    const cartTab = screen.getByRole("region", { name: "Cart and payment checkout" });
+    const region = within(cartTab).getByRole("status");
+    expect(region).toBeEmptyDOMElement();
+    await fillPaymentForm(user);
+    const latestCart = deferred();
+    backend.on("GET", "/cart", () => latestCart.promise);
+    await user.click(pay);
+
+    // The same element through both views of the tab: a new one would not be announced.
+    expect(await screen.findByText("Loading the latest cart…")).toBeInTheDocument();
+    expect(region).toBeInTheDocument();
+    expect(region).toHaveTextContent(`Order #${orderNoFor(100)}`);
+    latestCart.resolve(json(backend.state.cart));
+    expect(
+      await screen.findByText("Your cart is empty. Checkout is disabled."),
+    ).toBeInTheDocument();
+    expect(region).toBeInTheDocument();
+    expect(region).toHaveTextContent(`Order #${orderNoFor(100)}`);
+  });
+
   it("does not call an order paid in its confirmation once it was cancelled", async () => {
     installFakeBackend({ user: demoUser, cartItems: [whopperLine] });
     const user = renderApp();
@@ -517,7 +538,7 @@ describe("cart and checkout", () => {
     await user.click(await screen.findByRole("button", { name: "Notifications (1)" }));
     const panel = await screen.findByRole("region", { name: "Order notifications" });
     const card = await within(panel).findByRole("article");
-    expect(card).toHaveTextContent(`Order #${orderNo} was paid successfully.`);
+    expect(card).toHaveTextContent(`Order #${orderNo} was paid successfully with 2 item(s).`);
     expect(card).toHaveTextContent(`Order #${orderNo} ·`);
 
     await user.click(screen.getByRole("button", { name: "Orders" }));
@@ -1453,7 +1474,7 @@ describe("after-sales", () => {
     // came a moment before it, so the poll brings both.
     backend.state.orders = [completedOrder];
     backend.state.notifications.unshift(
-      notice(43, "order.completed", "Order completed", "is completed and ready."),
+      notice(43, "order.completed", "Order completed", "is completed."),
       notice(42, "delivery.delivered", "Order delivered", "was delivered. Enjoy your meal!"),
     );
     act(() => {
@@ -1490,7 +1511,7 @@ describe("after-sales", () => {
 
     backend.state.orders = [completedOrder];
     backend.state.notifications = [
-      notice(42, "order.completed", "Order completed", "is completed and ready."),
+      notice(42, "order.completed", "Order completed", "is completed."),
     ];
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
@@ -1528,7 +1549,7 @@ describe("after-sales", () => {
     backend.state.notifications.splice(
       1,
       0,
-      notice(42, "order.completed", "Order completed", "is completed and ready."),
+      notice(42, "order.completed", "Order completed", "is completed."),
     );
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
@@ -1660,7 +1681,7 @@ describe("after-sales", () => {
     backend.state.orders = [completedOrder];
     backend.state.notifications.unshift(
       ...otherOrders(53, NOTIFICATION_LIMIT),
-      notice(52, "order.completed", "Order completed", "is completed and ready."),
+      notice(52, "order.completed", "Order completed", "is completed."),
     );
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
@@ -1896,9 +1917,7 @@ describe("menu loading", () => {
     const user = renderApp();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("503: Catalog unavailable");
-    expect(
-      screen.queryByText("No restaurants are available from the backend."),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("No restaurants are available right now.")).not.toBeInTheDocument();
     expect(screen.queryByText("No menu items are listed.")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -1914,9 +1933,11 @@ describe("menu loading", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("503: Menu unavailable");
     expect(screen.queryByText("No menu items are listed.")).not.toBeInTheDocument();
+    expect(screen.queryByText("0 dishes")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Whopper")).toBeInTheDocument();
+    expect(screen.getByText("1 dish")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(backend.callsTo("GET", "/restaurant/1/menu")).toHaveLength(2);
     expect(backend.callsTo("GET", "/restaurants")).toHaveLength(1);
@@ -1993,7 +2014,7 @@ describe.each([
     tab: "Notifications (0)",
     path: "/notifications",
     loadingText: "Loading notifications...",
-    emptyText: "No notifications yet. They may lag checkout or status updates.",
+    emptyText: "No notifications yet. An update can take a moment to arrive.",
   },
 ])("the first read of $path", ({ tab, path, loadingText, emptyText }) => {
   it("shows its error without saying the list is empty", async () => {

@@ -35,7 +35,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     return (
       <div className="alert alert--danger error-fallback" role="alert">
-        <strong>{this.props.label || "This section"} failed to render.</strong>
+        <strong>{this.props.label || "This section"} could not be shown.</strong>
         <p>Try again, or reload the page if the problem continues.</p>
         <div className="error-fallback__actions">
           <button className="ghost-button" type="button" onClick={this.handleRetry}>

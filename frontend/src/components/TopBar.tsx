@@ -32,7 +32,7 @@ export function TopBar({ user, status, error, onLogout }: TopBarProps) {
         </div>
         <div>
           <p className="brand-name">Luc1fer&apos;s Food Bank</p>
-          <h1>Operational food ordering MVP</h1>
+          <h1>Order food online</h1>
         </div>
       </div>
 
@@ -40,7 +40,9 @@ export function TopBar({ user, status, error, onLogout }: TopBarProps) {
         <span className={`status-dot status-dot--${user ? "ok" : "muted"}`} />
         <div>
           <strong>{sessionLabel(user, status)}</strong>
-          <span>{user ? user.email : "Public restaurant and menu browsing stays available."}</span>
+          <span>
+            {user ? user.email : "You can browse restaurants and menus without an account."}
+          </span>
           {user ? <Alert tone="danger">{error}</Alert> : null}
         </div>
         {user ? (

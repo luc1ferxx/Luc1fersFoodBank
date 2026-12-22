@@ -14,7 +14,7 @@ export function NotificationsPanel({
     <section className="panel-body" aria-label="Order notifications">
       <div className="panel-heading">
         <p className="section-kicker">Notifications</p>
-        <h2>Async order lifecycle updates</h2>
+        <h2>Updates about your orders</h2>
         <button
           className="ghost-button"
           type="button"
@@ -47,13 +47,12 @@ export function NotificationsPanel({
           ) : null}
           {!notifications.loaded ? null : notifications.notifications.length === 0 ? (
             <div className="empty-state">
-              No notifications yet. They may lag checkout or status updates.
+              No notifications yet. An update can take a moment to arrive.
             </div>
           ) : (
             <div className="notification-list">
               {notifications.notifications.map((notification) => (
                 <article className="notification-card" key={notification.id}>
-                  <span>{notification.event_type}</span>
                   <h3>{notification.title}</h3>
                   <p>{notification.message}</p>
                   <small>

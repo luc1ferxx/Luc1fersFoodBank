@@ -35,11 +35,8 @@ export function MenuCard({
       </div>
       <div className="menu-card__body">
         <div>
-          <p className="menu-card__meta">
-            Item #{item.id} · Restaurant #{item.restaurant_id}
-          </p>
           <h3>{item.name}</h3>
-          <p>{item.description || "No description provided by the backend."}</p>
+          <p>{item.description || "No description available."}</p>
         </div>
 
         <Alert tone="danger">{error}</Alert>

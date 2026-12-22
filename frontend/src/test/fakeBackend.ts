@@ -547,13 +547,14 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
         state.orders.unshift(order);
         paid.set(key, { fingerprint, order });
         recordStatusChange(order.id, null, "PAID", "CUSTOMER");
+        const portions = order.items.reduce((sum, item) => sum + item.quantity, 0);
         addNotification({
           id: order.id,
           order_id: order.id,
           order_no: order.order_no,
           event_type: "order.paid",
           title: "Order paid",
-          message: `Order #${order.order_no ?? order.id} was paid successfully.`,
+          message: `Order #${order.order_no ?? order.id} was paid successfully with ${portions} item(s).`,
           created_at: order.created_at,
         });
         state.cart.order_items = [];

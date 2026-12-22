@@ -204,7 +204,7 @@ export function OrdersPanel({
     <section className="panel-body" aria-label="Order history">
       <div className="panel-heading">
         <p className="section-kicker">Order history</p>
-        <h2>Newest first from /orders</h2>
+        <h2>Your orders, newest first</h2>
         <button
           className="ghost-button"
           type="button"

@@ -169,6 +169,13 @@ export function CartPanel({
 }) {
   const lines = cart.cart.order_items;
   const total = formatMoney(cart.cart.total_price, cart.cart.currency);
+  // A screen reader announces only what changes in a region it already knows, and a payment
+  // switches between the two views below: the key keeps this one element through both.
+  const confirmation = (
+    <div key="confirmation" role="status">
+      {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
+    </div>
+  );
 
   if (cart.recovery === "account") {
     return (
@@ -184,7 +191,7 @@ export function CartPanel({
   if (cart.recovery) {
     return (
       <section className="panel-body" aria-label="Cart and payment checkout">
-        {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
+        {confirmation}
         <Alert tone="danger">{checkout.error}</Alert>
         {cart.recovery === "loading" ? (
           <div className="loading-row" role="status">
@@ -241,18 +248,18 @@ export function CartPanel({
           ) : (
             <div className="empty-state">Your cart is empty. Checkout is disabled.</div>
           )}
-
-          {checkout.confirmation ? <OrderConfirmation order={checkout.confirmation} /> : null}
-
-          <CheckoutForm
-            checkout={checkout}
-            itemCount={cart.itemCount}
-            total={total}
-            disabled={!lines.length}
-            cartBusy={cart.busy}
-          />
         </>
       )}
+      {confirmation}
+      {signedIn ? (
+        <CheckoutForm
+          checkout={checkout}
+          itemCount={cart.itemCount}
+          total={total}
+          disabled={!lines.length}
+          cartBusy={cart.busy}
+        />
+      ) : null}
     </section>
   );
 }

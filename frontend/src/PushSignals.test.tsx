@@ -83,7 +83,7 @@ const notice = (id: number, orderId: number, title: string): OrderNotification =
   order_no: orderNoFor(orderId),
   event_type: "order.completed",
   title,
-  message: `Order #${orderNoFor(orderId)} is completed and ready.`,
+  message: `Order #${orderNoFor(orderId)} is completed.`,
   created_at: "2026-10-16T12:00:00",
 });
 
@@ -540,11 +540,7 @@ describe("push signals", () => {
     await screen.findByText("Demo is signed in");
     const first = await connectEventStream();
 
-    const [logout] = screen.getAllByRole("button", { name: "Logout" });
-    if (!logout) {
-      throw new Error("No logout button");
-    }
-    await user.click(logout);
+    await user.click(screen.getByRole("button", { name: "Logout" }));
     expect(await screen.findByText("Signed out.")).toBeInTheDocument();
     // The shell closes the stream in an effect cleanup, which may run after the text is on screen.
     await waitFor(() => expect(first.closedByClient).toBe(true));

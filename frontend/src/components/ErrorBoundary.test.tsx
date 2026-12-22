@@ -25,7 +25,7 @@ describe("ErrorBoundary", () => {
       </>,
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent("The menu failed to render.");
+    expect(screen.getByRole("alert")).toHaveTextContent("The menu could not be shown.");
     expect(screen.getByText("Sibling stays visible")).toBeInTheDocument();
     expect(consoleError).toHaveBeenCalled();
 

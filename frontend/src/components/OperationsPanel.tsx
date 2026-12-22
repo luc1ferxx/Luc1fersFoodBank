@@ -38,7 +38,7 @@ export function OperationsPanel({
   ];
 
   return (
-    <section className="operations-panel">
+    <section className="operations-panel" id="operations-panel">
       <div className="panel-tabs" role="group" aria-label="Customer operations">
         {tabs.map(([key, label]) => (
           <button

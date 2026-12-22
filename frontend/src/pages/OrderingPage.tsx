@@ -111,6 +111,19 @@ export function OrderingPage({
 
   return (
     <main className="mvp-grid">
+      {signedIn ? (
+        <a
+          className="ghost-button jump-link"
+          href="#operations-panel"
+          onClick={() => onPanelChange("cart")}
+        >
+          {cart.recovery ? "Cart" : `Cart (${cart.itemCount})`}
+        </a>
+      ) : (
+        <a className="ghost-button jump-link" href="#auth-panel">
+          Login or signup
+        </a>
+      )}
       <ErrorBoundary label="The menu">
         <RestaurantBrowser
           menu={menu}

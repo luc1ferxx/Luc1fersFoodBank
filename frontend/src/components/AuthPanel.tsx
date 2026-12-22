@@ -93,17 +93,17 @@ function SignupForm({
 }
 
 export function AuthPanel({ session }: { session: Session }) {
-  const { user, status, mode, pending, message, error, setMode, login, signup, logout } = session;
+  const { user, status, mode, pending, message, error, setMode, login, signup } = session;
 
   return (
     <section className="auth-panel" id="auth-panel">
       <div className="panel-heading">
-        <p className="section-kicker">Session gate</p>
-        <h2>{user ? "Account restored" : "Login or signup"}</h2>
+        <p className="section-kicker">Account</p>
+        <h2>{user ? "You are signed in" : "Login or signup"}</h2>
       </div>
 
       {status === "loading" ? (
-        <div className="loading-row">Checking /me...</div>
+        <div className="loading-row">Checking whether you are signed in...</div>
       ) : user ? (
         <>
           <Alert tone="success">{message}</Alert>
@@ -112,9 +112,6 @@ export function AuthPanel({ session }: { session: Session }) {
               {user.first_name} {user.last_name}
             </strong>
             <span>{user.email}</span>
-            <button className="ghost-button" type="button" onClick={logout}>
-              Logout
-            </button>
           </div>
         </>
       ) : (

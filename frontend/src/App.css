@@ -179,7 +179,8 @@ input[type="radio"]:focus-visible {
   outline-offset: 2px;
 }
 
-button {
+button,
+.jump-link {
   min-height: 40px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -193,7 +194,8 @@ button {
     transform 160ms ease;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.jump-link:hover {
   transform: translateY(-1px);
 }
 
@@ -346,8 +348,7 @@ button[aria-disabled="true"] {
 }
 
 .meta-row span,
-.status-badge,
-.notification-card span {
+.status-badge {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
@@ -399,12 +400,6 @@ button[aria-disabled="true"] {
 
 .menu-card__body > .alert {
   margin: 0;
-}
-
-.menu-card__meta {
-  color: #798272;
-  font-size: 12px;
-  font-weight: 800;
 }
 
 .menu-actions {
@@ -660,12 +655,6 @@ button[aria-disabled="true"] {
 .status-badge--CANCELLED {
   background: #fff0ec;
   color: #90301e;
-}
-
-.notification-card span {
-  width: fit-content;
-  background: #edf4f8;
-  color: #244e66;
 }
 
 .notification-card small {
@@ -1002,6 +991,10 @@ button[aria-disabled="true"] {
   padding: 0 14px;
 }
 
+.jump-link {
+  display: none;
+}
+
 @media (max-width: 1120px) {
   .topbar,
   .mvp-grid,
@@ -1011,6 +1004,15 @@ button[aria-disabled="true"] {
 
   .side-workbench {
     position: static;
+  }
+
+  /* In one column the login form and the cart sit under every dish. */
+  .jump-link {
+    display: grid;
+    place-items: center;
+    justify-self: start;
+    padding: 0 14px;
+    text-decoration: none;
   }
 }
 
