@@ -88,9 +88,7 @@ describe("guest browsing and auth", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await signedInLabel()).toBeInTheDocument();
-    expect(
-      screen.getByText("Signed in. Cart, orders, and notifications are now active."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Signed in.")).toBeInTheDocument();
     await waitFor(() => {
       expect(backend.callsTo("GET", "/cart")).toHaveLength(1);
       expect(backend.callsTo("GET", "/orders")).toHaveLength(1);
@@ -236,6 +234,22 @@ describe("cart and checkout", () => {
       menu_id: 10,
       expected_cart_version: 1,
     });
+  });
+
+  it("keeps the keyboard focus on a dish's button while the first add turns it into the +", async () => {
+    installFakeBackend({ user: demoUser });
+    const user = renderApp();
+    await screen.findByText("Whopper");
+    const add = within(menuCard("Whopper")).getByRole("button", { name: "Add to cart" });
+    await waitFor(() => expect(add).toBeEnabled());
+
+    act(() => add.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Pay $6.39" })).toBeInTheDocument();
+    expect(add).toHaveAccessibleName("Increase Whopper");
+    expect(add).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Pay $12.78" })).toBeInTheDocument();
   });
 
   it.each([
@@ -517,12 +531,12 @@ describe("cart and checkout", () => {
     await screen.findByText("Order confirmation");
     await user.click(screen.getByRole("button", { name: "Orders" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Cart (0)" }));
     const cartTab = screen.getByRole("region", { name: "Cart and payment checkout" });
     expect(cartTab).toHaveTextContent(`Order confirmationOrder #${orderNoFor(100)}`);
-    expect(cartTab).not.toHaveTextContent("PAID");
+    expect(cartTab).not.toHaveTextContent(/\bpaid\b/i);
   });
 
   it("names the order by its public order number in the confirmation, orders, and notifications", async () => {
@@ -781,7 +795,7 @@ describe("cart and checkout", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("500: Database unavailable");
 
     await user.click(screen.getByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/orders/7/cancel"));
     expect(keys).toHaveLength(2);
@@ -1451,7 +1465,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("ACCEPTED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Accepted", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(notificationReads()).toBe(1));
     await flushPromises();
     expect([orderReads(), overviewReads()]).toEqual([1, 1]);
@@ -1464,7 +1478,7 @@ describe("after-sales", () => {
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
     });
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await flushPromises();
     expect(screen.queryByRole("button", { name: "Request a refund" })).toBeNull();
     expect([orderReads(), overviewReads()]).toEqual([2, 1]);
@@ -1482,7 +1496,7 @@ describe("after-sales", () => {
     });
 
     expect(await screen.findByRole("button", { name: "Request a refund" })).toBeInTheDocument();
-    expect(screen.getByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.getByText("Completed", { selector: ".status-badge" })).toBeInTheDocument();
     expect([orderReads(), overviewReads()]).toEqual([3, 2]);
 
     // Polls that bring nothing newer read nothing else.
@@ -1505,7 +1519,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
     await flushPromises();
 
@@ -1530,7 +1544,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
     await flushPromises();
 
@@ -1543,7 +1557,7 @@ describe("after-sales", () => {
     act(() => {
       vi.advanceTimersByTime(NOTIFICATION_POLL_MS);
     });
-    expect(await screen.findByText("COMPLETED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Completed", { selector: ".status-badge" })).toBeInTheDocument();
 
     // Then 42 commits, below 43 by its time.
     backend.state.notifications.splice(
@@ -1622,7 +1636,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PAID", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Paid", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
 
     // Cancelled by someone else (the fake's admin route opens the refund like the
@@ -1639,7 +1653,7 @@ describe("after-sales", () => {
     });
 
     expect(await screen.findByText("Automatic refund $9.00: Refunding")).toBeInTheDocument();
-    expect(screen.getByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.getByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
     expect(backend.callsTo("GET", "/after-sales/cases")).toHaveLength(2);
   });
 
@@ -1661,7 +1675,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(notificationReads()).toBe(1));
     await flushPromises();
     expect([orderReads(), overviewReads()]).toEqual([1, 1]);
@@ -1704,7 +1718,7 @@ describe("after-sales", () => {
 
     await signedInLabel();
     fireEvent.click(screen.getByRole("button", { name: "Orders" }));
-    expect(await screen.findByText("PAID", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Paid", { selector: ".status-badge" })).toBeInTheDocument();
     await waitFor(() => expect(backend.callsTo("GET", "/notifications")).toHaveLength(1));
 
     // A new notification starts an order read, which answers only after the cancel.
@@ -1719,7 +1733,7 @@ describe("after-sales", () => {
     await waitFor(() => expect(backend.callsTo("GET", "/orders")).toHaveLength(2));
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     // The read from before the cancel carries the PAID order: it must not come back.
     await act(async () => {
@@ -1727,8 +1741,8 @@ describe("after-sales", () => {
       await slowRead.promise;
     });
     await flushPromises();
-    expect(screen.getByText("CANCELLED", { selector: ".status-badge" })).toBeInTheDocument();
-    expect(screen.queryByText("PAID", { selector: ".status-badge" })).toBeNull();
+    expect(screen.getByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.queryByText("Paid", { selector: ".status-badge" })).toBeNull();
   });
 
   it("shows the automatic refund of a paid order the customer cancelled", async () => {

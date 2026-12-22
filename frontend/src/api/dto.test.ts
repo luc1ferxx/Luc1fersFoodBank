@@ -28,7 +28,7 @@ describe("order numbers", () => {
           order_id: 42,
           order_no: "7391823564100000042",
           event_type: "order.paid",
-          title: "Order paid",
+          title: "Payment confirmed",
           message: "Order #7391823564100000042 was paid successfully with 1 item(s).",
         },
         "notification",

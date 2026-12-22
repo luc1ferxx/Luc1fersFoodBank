@@ -15,6 +15,7 @@ import {
   setMerchantAccountActive,
   setRiderAccountActive,
 } from "../api/endpoints";
+import { type CommandFailure, commandFailure } from "../lib/commandFailure";
 import { errorCopy } from "../lib/format";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -62,7 +63,7 @@ export function useAccounts<TAccount, TCreate extends { email: string }>(
   const [createError, setCreateError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState<ReadonlyMap<number, boolean>>(new Map());
-  const [rowErrors, setRowErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [rowErrors, setRowErrors] = useState<ReadonlyMap<number, CommandFailure>>(new Map());
 
   const create = useCallback(
     async (body: TCreate): Promise<boolean> => {
@@ -105,7 +106,11 @@ export function useAccounts<TAccount, TCreate extends { email: string }>(
           withEntry(
             current,
             id,
-            errorCopy(requestError, `Unable to update ${api.noun} ${api.describe(account)}.`),
+            commandFailure(
+              requestError,
+              `Unable to update ${api.noun} ${api.describe(account)}.`,
+              String(!active),
+            ),
           ),
         );
       } finally {
@@ -126,6 +131,7 @@ export function useAccounts<TAccount, TCreate extends { email: string }>(
     notice,
     create,
     pending,
+    /** The last failed (de)activation by account id, for `failureCopy` with the account's `active`. */
     rowErrors,
     setActive,
   };

@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
 import type { MerchantAccount, Restaurant, RiderAccount } from "../api/dto";
 import { merchantAccountsApi, riderAccountsApi, useAccounts } from "../hooks/useAccounts";
+import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime } from "../lib/format";
 import { formText } from "../lib/forms";
 import { Alert } from "./Alert";
@@ -192,7 +193,12 @@ export function MerchantAccounts({
                       pending={merchants.pending.has(account.merchant_id)}
                       onChange={(active) => void merchants.setActive(account, active)}
                     />
-                    <Alert tone="danger">{merchants.rowErrors.get(account.merchant_id)}</Alert>
+                    <Alert tone="danger">
+                      {failureCopy(
+                        merchants.rowErrors.get(account.merchant_id),
+                        String(account.active),
+                      )}
+                    </Alert>
                   </td>
                 </tr>
               ))}
@@ -305,7 +311,9 @@ export function RiderAccounts() {
                       pending={riders.pending.has(account.rider_id)}
                       onChange={(active) => void riders.setActive(account, active)}
                     />
-                    <Alert tone="danger">{riders.rowErrors.get(account.rider_id)}</Alert>
+                    <Alert tone="danger">
+                      {failureCopy(riders.rowErrors.get(account.rider_id), String(account.active))}
+                    </Alert>
                   </td>
                 </tr>
               ))}

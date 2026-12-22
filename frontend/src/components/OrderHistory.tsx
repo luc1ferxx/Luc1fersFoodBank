@@ -1,7 +1,7 @@
 import type { OrderStatus } from "../api/dto";
 import { useOrderHistory } from "../hooks/useOrderHistory";
 import { formatDateTime, utcTimestamp } from "../lib/format";
-import { ACTOR_LABELS } from "../lib/labels";
+import { ACTOR_LABELS, CUSTOMER_ORDER_STATUS_LABELS, orderReasonCopy } from "../lib/labels";
 import { Alert } from "./Alert";
 
 /**
@@ -43,10 +43,11 @@ export function OrderHistory({
           {history.entries.map((entry, index) => (
             <li key={`${entry.occurred_at}:${entry.to_status}:${index}`}>
               <strong>
-                {entry.from_status ? `${entry.from_status} → ${entry.to_status}` : entry.to_status}
+                {entry.from_status ? `${CUSTOMER_ORDER_STATUS_LABELS[entry.from_status]} → ` : ""}
+                {CUSTOMER_ORDER_STATUS_LABELS[entry.to_status]}
               </strong>
               <span>by {ACTOR_LABELS[entry.actor_type]}</span>
-              {entry.reason ? <span>Reason: {entry.reason}</span> : null}
+              {entry.reason ? <span>{orderReasonCopy(entry.reason)}</span> : null}
               <time dateTime={utcTimestamp(entry.occurred_at)}>
                 {formatDateTime(entry.occurred_at)}
               </time>

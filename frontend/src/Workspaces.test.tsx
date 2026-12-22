@@ -239,7 +239,7 @@ describe("role-based workspaces", () => {
     await openWorkspace(user, "Admin console");
     await openWorkspace(user, "Order food");
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
-    expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
+    expect(await screen.findByText("Cancelled", { selector: ".status-badge" })).toBeInTheDocument();
 
     const keys = idempotencyKeys(backend.callsTo("POST", "/orders/7/cancel"));
     expect(keys).toHaveLength(2);

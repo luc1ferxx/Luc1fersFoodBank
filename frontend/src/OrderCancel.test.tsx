@@ -57,7 +57,7 @@ describe("cancelling an order", () => {
 
     const refused = /^409: This order can no longer be cancelled\.$/;
     expect(await screen.findByRole("alert")).toHaveTextContent(refused);
-    expect(screen.getByText("PREPARING", { selector: ".status-badge" })).toBeInTheDocument();
+    expect(screen.getByText("Preparing", { selector: ".status-badge" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel unavailable" })).toBeDisabled();
 
     // The restaurant's move also writes a notification, whose signal reads the orders again.
@@ -103,7 +103,7 @@ describe("cancelling an order", () => {
     const history = screen.getByRole("region", { name: "Order history" });
     await user.click(within(history).getByRole("button", { name: "Refresh" }));
     expect(
-      await within(cardOf(7)).findByText("CANCELLED", { selector: ".status-badge" }),
+      await within(cardOf(7)).findByText("Cancelled", { selector: ".status-badge" }),
     ).toBeInTheDocument();
     expect(within(cardOf(7)).queryByRole("alert")).toBeNull();
     expect(within(cardOf(8)).getByRole("alert")).toHaveTextContent("503:");

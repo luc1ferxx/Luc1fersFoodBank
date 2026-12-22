@@ -5,7 +5,7 @@ import { useNow } from "../hooks/useNow";
 import { CANCELLABLE_STATUSES, type OrdersState } from "../hooks/useOrders";
 import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, timeLeft } from "../lib/format";
-import { orderLabel } from "../lib/labels";
+import { CUSTOMER_ORDER_STATUS_LABELS, orderLabel, orderReasonCopy } from "../lib/labels";
 import { AfterSalesCaseView, AutomaticRefund } from "./AfterSalesCaseView";
 import { AfterSalesRequestForm } from "./AfterSalesRequestForm";
 import { Alert } from "./Alert";
@@ -147,7 +147,9 @@ function OrderCard({
           <p className="section-kicker">{orderLabel(order)}</p>
           <h3>{formatMoney(order.total_price, order.currency)}</h3>
         </div>
-        <span className={`status-badge status-badge--${order.status}`}>{order.status}</span>
+        <span className={`status-badge status-badge--${order.status}`}>
+          {CUSTOMER_ORDER_STATUS_LABELS[order.status]}
+        </span>
       </div>
       <p>{formatDateTime(order.created_at)}</p>
       <ul>
@@ -157,7 +159,7 @@ function OrderCard({
           </li>
         ))}
       </ul>
-      {order.cancel_reason ? <p>Cancelled: {order.cancel_reason}</p> : null}
+      {order.cancel_reason ? <p>{orderReasonCopy(order.cancel_reason)}</p> : null}
       <div className="order-card__actions">
         <button
           className="ghost-button"

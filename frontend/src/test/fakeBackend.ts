@@ -553,7 +553,7 @@ export function createFakeBackend({ user = null, cartItems = [] }: FakeBackendOp
           order_id: order.id,
           order_no: order.order_no,
           event_type: "order.paid",
-          title: "Order paid",
+          title: "Payment confirmed",
           message: `Order #${order.order_no ?? order.id} was paid successfully with ${portions} item(s).`,
           created_at: order.created_at,
         });

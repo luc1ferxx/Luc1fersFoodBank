@@ -473,7 +473,8 @@ button[aria-disabled="true"] {
 
 .panel-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* At least as wide as the small title, or a long heading covers it. */
+  grid-template-columns: minmax(min-content, 1fr) auto;
   gap: 10px;
   align-items: start;
   margin-bottom: 12px;

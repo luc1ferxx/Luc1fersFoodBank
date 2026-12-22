@@ -65,7 +65,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         user: action.user,
         status: "signed-in",
         pending: false,
-        message: "Signed in. Cart, orders, and notifications are now active.",
+        message: "Signed in.",
         error: "",
       };
     case "signedUp":

@@ -132,7 +132,9 @@ describe("merchant console", () => {
 
     expect(await screen.findByText(`${orderName(7)} accepted.`)).toBeInTheDocument();
     const accepted = await card(7);
-    expect(within(accepted).getByText("ACCEPTED")).toBeInTheDocument();
+    expect(
+      within(accepted).getByText("Accepted", { selector: ".status-badge" }),
+    ).toBeInTheDocument();
     await user.click(within(accepted).getByRole("button", { name: "Mark preparing" }));
 
     expect(await screen.findByText(`${orderName(7)} marked as preparing.`)).toBeInTheDocument();
@@ -168,8 +170,10 @@ describe("merchant console", () => {
       reason: "Out of buns",
     });
     const rejected = await card(7);
-    expect(within(rejected).getByText("CANCELLED")).toBeInTheDocument();
-    expect(rejected).toHaveTextContent("Cancelled: MERCHANT_REJECTED: Out of buns");
+    expect(
+      within(rejected).getByText("Cancelled", { selector: ".status-badge" }),
+    ).toBeInTheDocument();
+    expect(rejected).toHaveTextContent("Rejected by the restaurant: Out of buns");
     expect(within(rejected).queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
@@ -228,7 +232,9 @@ describe("merchant console", () => {
     expect(await within(waiting).findByRole("alert")).toHaveTextContent("503:");
 
     await user.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await within(accepted).findByText("ACCEPTED")).toBeInTheDocument();
+    expect(
+      await within(accepted).findByText("Accepted", { selector: ".status-badge" }),
+    ).toBeInTheDocument();
     expect(within(accepted).queryByRole("alert")).toBeNull();
     // Order 8 is still in the state its command was sent from.
     expect(within(waiting).getByRole("alert")).toHaveTextContent("503: Order service unavailable");
@@ -253,7 +259,11 @@ describe("merchant console", () => {
     expect(await within(paid).findByRole("alert")).toHaveTextContent(
       "409: Invalid order status transition: CANCELLED -> ACCEPTED",
     );
-    await waitFor(() => expect(within(paid).getByText("CANCELLED")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        within(paid).getByText("Cancelled", { selector: ".status-badge" }),
+      ).toBeInTheDocument(),
+    );
     // The refusal says why the command did nothing, so it stays beside the new state.
     expect(within(paid).getByRole("alert")).toHaveTextContent("409:");
     expect(ordersRequests(backend).length).toBe(readsBefore + 1);
@@ -345,7 +355,7 @@ describe("merchant console", () => {
     });
     await flushPromises();
 
-    expect(within(paid).getByText("ACCEPTED")).toBeInTheDocument();
+    expect(within(paid).getByText("Accepted", { selector: ".status-badge" })).toBeInTheDocument();
     expect(within(paid).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(ordersRequests(backend)[1]?.signal?.aborted).toBe(true);
   });

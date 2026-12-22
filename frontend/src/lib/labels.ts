@@ -27,6 +27,24 @@ export const ORDER_STATUS_LABELS: Readonly<Record<OrderStatus, string>> = {
   CANCELLED: "Cancelled",
 };
 
+/** The same statuses as the order's customer reads them. */
+export const CUSTOMER_ORDER_STATUS_LABELS = { ...ORDER_STATUS_LABELS, PAID: "Paid" };
+
+const ORDER_REASON_LABELS: ReadonlyMap<string, string> = new Map([
+  ["MERCHANT_REJECTED", "Rejected by the restaurant"],
+  ["MERCHANT_TIMEOUT", "The restaurant did not accept it in time"],
+  ["PAYMENT_TIMEOUT", "It was not paid in time"],
+  ["CUSTOMER_CANCELLED", "Cancelled by the customer"],
+  ["ADMIN_CANCELLED", "Cancelled by the platform"],
+  ["DELIVERED", "Delivered"],
+]);
+
+/** An order's cancel or history reason ("CODE" or "CODE: note") in words; other text stays as it is. */
+export const orderReasonCopy = (reason: string): string => {
+  const [code = "", ...note] = reason.split(": ");
+  return [ORDER_REASON_LABELS.get(code) ?? code, ...note].join(": ");
+};
+
 export const DELIVERY_STATUS_LABELS: Readonly<Record<DeliveryStatus, string>> = {
   ASSIGNED: "Assigned",
   PICKED_UP: "Picked up",

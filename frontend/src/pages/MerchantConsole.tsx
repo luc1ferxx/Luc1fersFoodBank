@@ -21,7 +21,12 @@ import {
 } from "../hooks/useMerchantOrders";
 import { failureCopy } from "../lib/commandFailure";
 import { formatDateTime, formatMoney, lineTotal } from "../lib/format";
-import { AFTER_SALES_STATUS_LABELS, ORDER_STATUS_LABELS, orderLabel } from "../lib/labels";
+import {
+  AFTER_SALES_STATUS_LABELS,
+  ORDER_STATUS_LABELS,
+  orderLabel,
+  orderReasonCopy,
+} from "../lib/labels";
 
 const REJECT_REASON_MAX = 200;
 
@@ -113,7 +118,9 @@ function MerchantOrderCard({
           <p className="section-kicker">{label}</p>
           <h3>{formatMoney(order.total_price, order.currency)}</h3>
         </div>
-        <span className={`status-badge status-badge--${order.status}`}>{order.status}</span>
+        <span className={`status-badge status-badge--${order.status}`}>
+          {ORDER_STATUS_LABELS[order.status]}
+        </span>
       </div>
       <p>Paid {formatDateTime(order.paid_at)}</p>
       {order.status === "PAID" ? (
@@ -133,7 +140,7 @@ function MerchantOrderCard({
           </li>
         ))}
       </ul>
-      {order.cancel_reason ? <p>Cancelled: {order.cancel_reason}</p> : null}
+      {order.cancel_reason ? <p>{orderReasonCopy(order.cancel_reason)}</p> : null}
       <Alert tone="danger">{error}</Alert>
 
       {order.status === "PAID" && !rejecting ? (

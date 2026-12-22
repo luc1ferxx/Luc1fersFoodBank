@@ -8,8 +8,7 @@ import {
   markDeliveryPickedUp,
   updateRiderAvailability,
 } from "../api/endpoints";
-import { type CommandFailure, commandFailure } from "../lib/commandFailure";
-import { errorCopy } from "../lib/format";
+import { type CommandFailure, commandFailure, failureCopy } from "../lib/commandFailure";
 import { orderLabel } from "../lib/labels";
 import { withEntry, withoutEntry } from "../lib/maps";
 import { useLiveResource } from "./useLiveResource";
@@ -49,7 +48,7 @@ export function useRiderConsole() {
   const [filter, setFilter] = useState<RiderDeliveryFilter>("ACTIVE");
   const [polling, setPolling] = useState(true);
   const [availabilityPending, setAvailabilityPending] = useState(false);
-  const [availabilityError, setAvailabilityError] = useState("");
+  const [availabilityFailure, setAvailabilityFailure] = useState<CommandFailure>();
   const [pending, setPending] = useState<ReadonlyMap<number, RiderCommand>>(new Map());
   const [commandErrors, setCommandErrors] = useState<ReadonlyMap<number, CommandFailure>>(
     new Map(),
@@ -76,11 +75,13 @@ export function useRiderConsole() {
   const setOnDuty = useCallback(
     (onDuty: boolean) => {
       setAvailabilityPending(true);
-      setAvailabilityError("");
+      setAvailabilityFailure(undefined);
       return updateRiderAvailability(onDuty)
         .then((updated) => applyProfile(() => updated))
         .catch((requestError: unknown) => {
-          setAvailabilityError(errorCopy(requestError, "Unable to change your availability."));
+          setAvailabilityFailure(
+            commandFailure(requestError, "Unable to change your availability.", String(!onDuty)),
+          );
           if (isForbidden(requestError)) {
             // Deactivated meanwhile? The profile read turns that into the console's notice.
             reloadProfile();
@@ -152,7 +153,7 @@ export function useRiderConsole() {
     forbidden,
     profileError: profile.errorStatus === FORBIDDEN ? "" : profile.error,
     availabilityPending,
-    availabilityError,
+    availabilityError: failureCopy(availabilityFailure, String(profile.data?.on_duty)),
     setOnDuty,
     filter,
     setFilter,

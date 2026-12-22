@@ -15,7 +15,7 @@ import {
   getAdminRefunds,
   retryRefund as retryRefundRequest,
 } from "../api/endpoints";
-import { type CommandFailure, commandFailure } from "../lib/commandFailure";
+import { type CommandFailure, commandFailure, failureCopy } from "../lib/commandFailure";
 import { errorCopy, formatMoney } from "../lib/format";
 import { amountInputRule, isPartialAmount, parseAmountInput } from "../lib/forms";
 import { AFTER_SALES_STATUS_LABELS } from "../lib/labels";
@@ -65,7 +65,15 @@ export function useAfterSalesAdmin() {
   );
   const [notice, setNotice] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<number>>(new Set());
-  const [refundError, setRefundError] = useState("");
+  const [refundFailure, setRefundFailure] = useState<{
+    refundId: number;
+    failure: CommandFailure;
+  }>();
+  // A refund that a read no longer lists as FAILED was retried after all: only a refusal (409) still shows.
+  const refundCopy = failureCopy(
+    refundFailure?.failure,
+    refunds.data?.some((refund) => refund.id === refundFailure?.refundId) ? "FAILED" : "",
+  );
   // The status of the list on screen, for the reads that keep it (`loadQueue()`).
   const statusRef = useRef<AfterSalesStatus>("IN_ARBITRATION");
   // The case whose details are on screen or loading, for the answers that may replace them.
@@ -262,7 +270,7 @@ export function useAfterSalesAdmin() {
   const retryRefund = useCallback(
     async (refund: Refund) => {
       setRetrying((current) => new Set(current).add(refund.id));
-      setRefundError("");
+      setRefundFailure(undefined);
       setNotice("");
       try {
         const retried = await retryRefundRequest(refund.id);
@@ -277,12 +285,13 @@ export function useAfterSalesAdmin() {
             ? { ...current, data: { ...current.data, refund: retried } }
             : current,
         );
-        setNotice(`Refund #${retried.id} is ${retried.status} again; the executor will retry it.`);
+        setNotice(`Refund #${retried.id} will be tried again.`);
       } catch (requestError) {
         // Above the list: a refund that is no longer FAILED leaves it on the re-read.
-        setRefundError(
-          `Refund #${refund.id}: ${errorCopy(requestError, "Unable to retry the refund.")}`,
-        );
+        setRefundFailure({
+          refundId: refund.id,
+          failure: commandFailure(requestError, "Unable to retry the refund.", "FAILED"),
+        });
         if (hasErrorCode(requestError, ERROR_CODES.refundStatusConflict)) {
           void loadRefunds();
         }
@@ -312,7 +321,7 @@ export function useAfterSalesAdmin() {
     arbitrateErrors,
     notice,
     retrying,
-    refundError,
+    refundError: refundCopy && `Refund #${refundFailure?.refundId}: ${refundCopy}`,
     loadQueue,
     select,
     loadRefunds,

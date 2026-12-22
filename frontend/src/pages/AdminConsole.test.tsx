@@ -185,6 +185,34 @@ describe("admin console: merchant accounts", () => {
     );
     expect(row).toHaveTextContent("Active");
   });
+
+  it("drops a row's error once the list shows that the deactivation went through", async () => {
+    const backend = adminBackend();
+    // The account is deactivated, but the answer is lost on the way back.
+    backend.on("PATCH", "/admin/merchants/3", () => {
+      backend.state.merchantAccounts.forEach((account) => {
+        account.active = false;
+      });
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    const section = await openAdmin(user);
+    await user.click(
+      await within(section).findByRole("button", {
+        name: "Deactivate merchant.burgerbarn@example.com",
+      }),
+    );
+    expect(await within(section).findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(
+      await within(section).findByRole("button", {
+        name: "Activate merchant.burgerbarn@example.com",
+      }),
+    ).toBeVisible();
+    expect(within(section).queryByRole("alert")).toBeNull();
+  });
 });
 
 describe("admin console: rider accounts", () => {
@@ -401,7 +429,7 @@ describe("admin console: after-sales", () => {
     expect(history).toHaveTextContent("Restaurant · Looked fine when it left");
     expect(history).toHaveTextContent("Customer · Both burgers were cold");
     expect(details).toHaveTextContent("2 x Whopper · $12.78");
-    expect(details).toHaveTextContent("REJECTED: Looked fine when it left");
+    expect(details).toHaveTextContent("Rejected: Looked fine when it left");
     expect(within(details).getByRole("form", { name: "Arbitrate case #900" })).toBeVisible();
 
     // Another status, and a case whose refund failed: staff see its last error.
@@ -662,9 +690,7 @@ describe("admin console: after-sales", () => {
     const failed = within(section).getByRole("region", { name: "Failed refunds" });
 
     await user.click(await within(failed).findByRole("button", { name: "Retry refund #906" }));
-    expect(
-      await within(section).findByText("Refund #906 is PENDING again; the executor will retry it."),
-    ).toBeVisible();
+    expect(await within(section).findByText("Refund #906 will be tried again.")).toBeVisible();
     expect(within(failed).queryByRole("row", { name: /Refund #906/ })).toBeNull();
     expect(
       backend.callsTo("POST", "/admin/refunds/906/retry")[0]?.headers.get("Idempotency-Key"),
@@ -682,6 +708,30 @@ describe("admin console: after-sales", () => {
     );
     await waitFor(() => expect(backend.callsTo("GET", "/admin/refunds")).toHaveLength(reads + 1));
     expect(await within(failed).findByText("No failed refunds.")).toBeVisible();
+  });
+
+  it("drops a retry's error once the refund is no longer listed as failed", async () => {
+    const backend = installFakeBackend({ user: demoUser });
+    backend.state.afterSalesCases = [failedRefundCase(905, 906)];
+    // The refund is queued again, but the answer is lost on the way back.
+    backend.on("POST", "/admin/refunds/906/retry", () => {
+      const refund = backend.state.afterSalesCases[0]?.refund;
+      if (refund) {
+        refund.status = "PENDING";
+      }
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+    const section = await openAfterSales(user);
+    const failed = within(section).getByRole("region", { name: "Failed refunds" });
+    await user.click(await within(failed).findByRole("button", { name: "Retry refund #906" }));
+    expect(await within(failed).findByRole("alert")).toHaveTextContent(
+      "Refund #906: 502: Bad gateway",
+    );
+
+    await user.click(within(section).getByRole("button", { name: "Refresh" }));
+    expect(await within(failed).findByText("No failed refunds.")).toBeVisible();
+    expect(within(failed).queryByRole("alert")).toBeNull();
   });
 
   it("drops a slow case response once another case is selected", async () => {

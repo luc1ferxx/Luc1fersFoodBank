@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   AFTER_SALES_STATUSES,
   type AfterSalesCase,
+  type AfterSalesMerchantDecision,
   ARBITRATION_DECISIONS,
   type ArbitrationDecision,
   parseAfterSalesStatus,
@@ -21,6 +22,12 @@ import {
 } from "../lib/labels";
 import { Alert } from "./Alert";
 import { Countdown } from "./Countdown";
+
+const MERCHANT_DECISION_LABELS: Readonly<Record<AfterSalesMerchantDecision, string>> = {
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  OFFERED: "Offered a partial refund",
+};
 
 const DECISION_LABELS: Readonly<Record<ArbitrationDecision, string>> = {
   FULL: "Full refund",
@@ -149,7 +156,7 @@ function CaseDetails({ current, admin }: { current: AfterSalesCase; admin: After
           <>
             <dt>Restaurant</dt>
             <dd>
-              {current.merchant_decision}
+              {MERCHANT_DECISION_LABELS[current.merchant_decision]}
               {current.merchant_note ? `: ${current.merchant_note}` : ""}
             </dd>
           </>

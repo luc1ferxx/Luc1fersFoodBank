@@ -27,6 +27,7 @@ export function MenuCard({
   onAdd,
   onDecrease,
 }: MenuCardProps) {
+  const stepping = signedIn && quantity > 0;
   return (
     <article className="menu-card">
       <div className="menu-card__media">
@@ -42,39 +43,37 @@ export function MenuCard({
         <Alert tone="danger">{error}</Alert>
 
         <div className="menu-actions">
-          {signedIn && quantity > 0 ? (
-            <div className="stepper" role="group" aria-label={`${item.name} quantity`}>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-disabled={busy}
-                onClick={() => onDecrease(item.id)}
-                aria-label={`Decrease ${item.name}`}
-              >
-                -
-              </button>
-              <strong>{quantity}</strong>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-disabled={busy}
-                onClick={() => onAdd(item)}
-                aria-label={`Increase ${item.name}`}
-              >
-                +
-              </button>
-            </div>
-          ) : (
+          <div
+            className={stepping ? "stepper" : undefined}
+            role={stepping ? "group" : undefined}
+            aria-label={stepping ? `${item.name} quantity` : undefined}
+          >
+            {stepping ? (
+              <>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-disabled={busy}
+                  onClick={() => onDecrease(item.id)}
+                  aria-label={`Decrease ${item.name}`}
+                >
+                  -
+                </button>
+                <strong>{quantity}</strong>
+              </>
+            ) : null}
+            {/* One element in both forms, so the first add does not take the keyboard focus away. */}
             <button
-              className="primary-button"
+              className={stepping ? undefined : "primary-button"}
               type="button"
               disabled={disabled}
               aria-disabled={busy}
               onClick={() => onAdd(item)}
+              aria-label={stepping ? `Increase ${item.name}` : undefined}
             >
-              {signedIn ? "Add to cart" : "Sign in to add"}
+              {stepping ? "+" : signedIn ? "Add to cart" : "Sign in to add"}
             </button>
-          )}
+          </div>
         </div>
       </div>
     </article>

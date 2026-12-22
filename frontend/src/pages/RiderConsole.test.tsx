@@ -86,6 +86,25 @@ describe("rider console", () => {
     expect(screen.getByRole("switch", { name: "On duty" })).toBeEnabled();
   });
 
+  it("drops the switch's error once a read shows that the change went through", async () => {
+    const backend = riderBackend();
+    // The change is stored, but its answer is lost on the way back.
+    backend.on("PUT", "/rider/me/availability", () => {
+      if (backend.state.riderProfile) {
+        backend.state.riderProfile.on_duty = true;
+      }
+      return apiError(502, "Bad gateway");
+    });
+    const user = renderApp();
+
+    await user.click(await screen.findByRole("switch", { name: "On duty" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("502: Bad gateway");
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "On duty" })).toBeChecked());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("picks up and delivers an assigned delivery", async () => {
     const backend = riderBackend();
     const user = renderApp();
