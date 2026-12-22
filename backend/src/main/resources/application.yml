@@ -275,9 +275,10 @@ app:
     dispatch-group: ${FULFILMENT_DISPATCH_GROUP:onlineorder-dispatch}
     order-delivery-group: ${FULFILMENT_ORDER_DELIVERY_GROUP:onlineorder-order-delivery}
     notification-delivery-group: ${FULFILMENT_NOTIFICATION_DELIVERY_GROUP:onlineorder-notification-delivery}
-    # A PAID order the merchant has not accepted within accept-timeout of payment is cancelled (MERCHANT_TIMEOUT);
-    # a PLACED order not paid within payment-timeout is cancelled (PAYMENT_TIMEOUT). Measured from the event time;
-    # a changed value applies to orders paid or placed after the change.
+    # A PAID order the merchant has not accepted within accept-timeout is cancelled (MERCHANT_TIMEOUT). The merchant
+    # inbox sets that deadline when it receives the order (accept_by): accept-timeout after the payment or the receipt,
+    # whichever is later. A PLACED order not paid within payment-timeout of its order time is cancelled
+    # (PAYMENT_TIMEOUT). A changed value applies to the order events handled after the change.
     accept-timeout: ${FULFILMENT_ACCEPT_TIMEOUT:10m}
     payment-timeout: ${FULFILMENT_PAYMENT_TIMEOUT:15m}
     # Only orders of a staffed restaurant (at least one active merchant account when the merchant inbox received the
