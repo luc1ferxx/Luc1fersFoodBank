@@ -1,7 +1,7 @@
 package io.github.luc1ferxx.foodbank.service;
 
 
-import io.github.luc1ferxx.foodbank.messaging.OrderEventEnvelope;
+import io.github.luc1ferxx.foodbank.messaging.EventEnvelope;
 import io.github.luc1ferxx.foodbank.repository.ProcessedEventRepository;
 import org.springframework.stereotype.Service;
 
@@ -20,7 +20,7 @@ public class ProcessedEventService {
     }
 
 
-    public boolean markIfUnseen(String consumerName, OrderEventEnvelope event) {
+    public boolean markIfUnseen(String consumerName, EventEnvelope event) {
         if (event == null) {
             throw new IllegalArgumentException("Event envelope is required");
         }

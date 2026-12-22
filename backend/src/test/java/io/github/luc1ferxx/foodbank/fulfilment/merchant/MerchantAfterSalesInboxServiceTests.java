@@ -80,8 +80,7 @@ class MerchantAfterSalesInboxServiceTests {
 
         ArgumentCaptor<String> lines = ArgumentCaptor.forClass(String.class);
         InOrder steps = Mockito.inOrder(processedEventService, sequenceTracker, repository);
-        steps.verify(processedEventService).markIfUnseen(
-                CONSUMER, opened.eventId(), opened.eventId(), opened.eventType(), "AFTER_SALES_CASE", CASE_ID);
+        steps.verify(processedEventService).markIfUnseen(CONSUMER, opened);
         steps.verify(sequenceTracker).advance(CONSUMER, opened);
         steps.verify(repository).insertIfAbsent(
                 Mockito.eq(CASE_ID),
@@ -145,9 +144,7 @@ class MerchantAfterSalesInboxServiceTests {
     void aDuplicateEvent_shouldChangeNothing() {
         AfterSalesEventEnvelope opened = event(FulfilmentEvents.AFTER_SALES_CASE_OPENED, "CUSTOMER_REQUEST",
                 "PENDING_MERCHANT", 0L, 1L);
-        Mockito.when(processedEventService.markIfUnseen(
-                CONSUMER, opened.eventId(), opened.eventId(), opened.eventType(), "AFTER_SALES_CASE", CASE_ID))
-                .thenReturn(false);
+        Mockito.when(processedEventService.markIfUnseen(CONSUMER, opened)).thenReturn(false);
 
         service.handle(opened);
 
@@ -159,9 +156,7 @@ class MerchantAfterSalesInboxServiceTests {
     void aStaleEvent_shouldBeSkippedAfterItsMark() {
         AfterSalesEventEnvelope opened = event(FulfilmentEvents.AFTER_SALES_CASE_OPENED, "CUSTOMER_REQUEST",
                 "PENDING_MERCHANT", 0L, 1L);
-        Mockito.when(processedEventService.markIfUnseen(
-                CONSUMER, opened.eventId(), opened.eventId(), opened.eventType(), "AFTER_SALES_CASE", CASE_ID))
-                .thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen(CONSUMER, opened)).thenReturn(true);
         Mockito.when(sequenceTracker.advance(CONSUMER, opened)).thenReturn(false);
 
         service.handle(opened);
@@ -209,9 +204,7 @@ class MerchantAfterSalesInboxServiceTests {
 
 
     private void stubUnseenAndCurrent(AfterSalesEventEnvelope event) {
-        Mockito.when(processedEventService.markIfUnseen(
-                CONSUMER, event.eventId(), event.eventId(), event.eventType(), "AFTER_SALES_CASE", CASE_ID))
-                .thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen(CONSUMER, event)).thenReturn(true);
         Mockito.when(sequenceTracker.advance(CONSUMER, event)).thenReturn(true);
     }
 

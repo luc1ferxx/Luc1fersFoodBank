@@ -38,8 +38,8 @@ class DeliveryCompletionServiceTests {
 
     @Test
     void deliveryDelivered_shouldCompleteTheOrder() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.delivered", "DELIVERY", 7L)).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", event("delivery.delivered")))
+                .thenReturn(true);
         Mockito.when(orderLifecycleCommands.completeDeliveredOrder(10L, OrderActor.rider(4L)))
                 .thenReturn(OrderLifecycleCommands.DeliveryCompletion.COMPLETED);
 
@@ -56,16 +56,15 @@ class DeliveryCompletionServiceTests {
      */
     @Test
     void deliveryDelivered_shouldMarkTheEventBeforeCompletingTheOrder() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.delivered", "DELIVERY", 7L)).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", event("delivery.delivered")))
+                .thenReturn(true);
         Mockito.when(orderLifecycleCommands.completeDeliveredOrder(10L, OrderActor.rider(4L)))
                 .thenReturn(OrderLifecycleCommands.DeliveryCompletion.COMPLETED);
 
         service.handle(event("delivery.delivered"));
 
         InOrder steps = Mockito.inOrder(processedEventService, orderLifecycleCommands);
-        steps.verify(processedEventService).markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.delivered", "DELIVERY", 7L);
+        steps.verify(processedEventService).markIfUnseen("order-delivery-consumer", event("delivery.delivered"));
         steps.verify(orderLifecycleCommands).completeDeliveredOrder(10L, OrderActor.rider(4L));
         Mockito.verifyNoMoreInteractions(processedEventService, orderLifecycleCommands);
     }
@@ -73,14 +72,14 @@ class DeliveryCompletionServiceTests {
 
     @Test
     void deliveryDeliveredWithoutARider_shouldCompleteTheOrderAsSystem() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.delivered", "DELIVERY", 7L)).thenReturn(true);
+        DeliveryEventEnvelope withoutARider = new DeliveryEventEnvelope(
+                "evt-1", 1, "delivery.delivered", "DELIVERY", 7L, LocalDateTime.of(2026, 4, 4, 12, 30), "evt-1", null,
+                new DeliveryEventPayload(10L, 3L, 2L, null, null, "DELIVERED"));
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", withoutARider)).thenReturn(true);
         Mockito.when(orderLifecycleCommands.completeDeliveredOrder(10L, OrderActor.system()))
                 .thenReturn(OrderLifecycleCommands.DeliveryCompletion.COMPLETED);
 
-        service.handle(new DeliveryEventEnvelope(
-                "evt-1", 1, "delivery.delivered", "DELIVERY", 7L, LocalDateTime.of(2026, 4, 4, 12, 30), "evt-1", null,
-                new DeliveryEventPayload(10L, 3L, 2L, null, null, "DELIVERED")));
+        service.handle(withoutARider);
 
         Mockito.verify(orderLifecycleCommands).completeDeliveredOrder(10L, OrderActor.system());
     }
@@ -88,8 +87,8 @@ class DeliveryCompletionServiceTests {
 
     @Test
     void duplicateDeliveryDelivered_shouldCompleteTheOrderOnce() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.delivered", "DELIVERY", 7L)).thenReturn(false);
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", event("delivery.delivered")))
+                .thenReturn(false);
 
         service.handle(event("delivery.delivered"));
 
@@ -113,15 +112,14 @@ class DeliveryCompletionServiceTests {
      */
     @Test
     void deliveryPickedUp_shouldRecordThePickupAtTheEventTime() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.picked_up", "DELIVERY", 7L)).thenReturn(true);
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", event("delivery.picked_up")))
+                .thenReturn(true);
         Mockito.when(orderLifecycleCommands.recordPickup(10L, LocalDateTime.of(2026, 4, 4, 12, 30), OrderActor.rider(4L))).thenReturn(true);
 
         service.handle(event("delivery.picked_up"));
 
         InOrder steps = Mockito.inOrder(processedEventService, orderLifecycleCommands);
-        steps.verify(processedEventService).markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.picked_up", "DELIVERY", 7L);
+        steps.verify(processedEventService).markIfUnseen("order-delivery-consumer", event("delivery.picked_up"));
         steps.verify(orderLifecycleCommands).recordPickup(10L, LocalDateTime.of(2026, 4, 4, 12, 30), OrderActor.rider(4L));
         Mockito.verifyNoMoreInteractions(processedEventService, orderLifecycleCommands);
     }
@@ -129,8 +127,8 @@ class DeliveryCompletionServiceTests {
 
     @Test
     void duplicateDeliveryPickedUp_shouldRecordThePickupOnce() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.picked_up", "DELIVERY", 7L)).thenReturn(false);
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", event("delivery.picked_up")))
+                .thenReturn(false);
 
         service.handle(event("delivery.picked_up"));
 
@@ -140,12 +138,12 @@ class DeliveryCompletionServiceTests {
 
     @Test
     void deliveryPickedUpWithoutItsTime_shouldBeRefused() {
-        Mockito.when(processedEventService.markIfUnseen(
-                "order-delivery-consumer", "evt-1", "evt-1", "delivery.picked_up", "DELIVERY", 7L)).thenReturn(true);
-
-        Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(new DeliveryEventEnvelope(
+        DeliveryEventEnvelope withoutItsTime = new DeliveryEventEnvelope(
                 "evt-1", 1, "delivery.picked_up", "DELIVERY", 7L, null, "evt-1", null,
-                new DeliveryEventPayload(10L, 3L, 2L, 4L, "Alice", "PICKED_UP"))));
+                new DeliveryEventPayload(10L, 3L, 2L, 4L, "Alice", "PICKED_UP"));
+        Mockito.when(processedEventService.markIfUnseen("order-delivery-consumer", withoutItsTime)).thenReturn(true);
+
+        Assertions.assertThrows(IllegalArgumentException.class, () -> service.handle(withoutItsTime));
         Mockito.verifyNoInteractions(orderLifecycleCommands);
     }
 

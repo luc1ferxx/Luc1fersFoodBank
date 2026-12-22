@@ -130,21 +130,11 @@ public class OrderDeadlineService {
         if (event == null || !FulfilmentEvents.MERCHANT_ORDER_RECEIVED.equals(event.eventType())) {
             return;
         }
-        if (event.eventId() == null || event.eventId().isBlank()) {
-            throw new IllegalArgumentException("Event id is required");
-        }
         MerchantEventPayload data = event.data();
         if (data == null || data.orderId() == null) {
             throw new IllegalArgumentException("Merchant event is missing the order id");
         }
-        if (!processedEventService.markIfUnseen(
-                MERCHANT_TIMEOUT_CONSUMER,
-                event.eventId(),
-                event.eventId(),
-                event.eventType(),
-                event.aggregateType(),
-                event.aggregateId()
-        )) {
+        if (!processedEventService.markIfUnseen(MERCHANT_TIMEOUT_CONSUMER, event)) {
             return;
         }
         if (!acceptTimeoutEnabled) {

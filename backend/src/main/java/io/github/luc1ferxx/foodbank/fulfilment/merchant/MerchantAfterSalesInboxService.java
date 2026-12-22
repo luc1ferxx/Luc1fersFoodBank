@@ -69,14 +69,7 @@ public class MerchantAfterSalesInboxService {
         if (data == null || !CUSTOMER_REQUEST.equals(data.kind()) || data.restaurantId() == null) {
             return;
         }
-        if (!processedEventService.markIfUnseen(
-                MERCHANT_AFTER_SALES_CONSUMER,
-                event.eventId(),
-                event.eventId(),
-                event.eventType(),
-                event.aggregateType(),
-                event.aggregateId()
-        )) {
+        if (!processedEventService.markIfUnseen(MERCHANT_AFTER_SALES_CONSUMER, event)) {
             return;
         }
         if (!sequenceTracker.advance(MERCHANT_AFTER_SALES_CONSUMER, event)) {
