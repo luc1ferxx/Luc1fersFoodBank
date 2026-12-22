@@ -5,7 +5,6 @@ import type { CheckoutState } from "../hooks/useCheckout";
 import { formatDateTime, formatMoney, lineTotal } from "../lib/format";
 import { ignoreHeldEnter } from "../lib/heldKey";
 import { orderLabel } from "../lib/labels";
-import { ignoreStrayClick } from "../lib/strayClick";
 import { Alert } from "./Alert";
 import { MediaImage } from "./MediaImage";
 
@@ -28,11 +27,7 @@ function CartLine({
         <span>{formatMoney(item.price, item.currency)} each</span>
         <span>Subtotal {formatMoney(lineTotal(item.price, item.quantity), item.currency)}</span>
       </div>
-      <div
-        className="stepper cart-line__stepper"
-        onKeyDown={ignoreHeldEnter}
-        onClickCapture={ignoreStrayClick}
-      >
+      <div className="stepper cart-line__stepper" onKeyDown={ignoreHeldEnter}>
         <button
           type="button"
           aria-disabled={pending}
